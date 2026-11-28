@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=ghcr.io/ublue-os/silverblue-main@sha256:1cb729bab64ce9abfb1b04965eb72fe0f4e44809b26b48b3862b60131b656d87
+ARG BASE_IMAGE=ghcr.io/ublue-os/silverblue-main@sha256:809d949f2b2bf4d36ff8c477092a28d47c9485693e4252dca154c88b8c67bd4c
 ARG AKMODS_IMAGE=${BASE_IMAGE}
 
 # Allow build scripts to be referenced without being copied into the final image
