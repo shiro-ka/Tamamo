@@ -15,7 +15,7 @@ env:
   IMAGE_REGISTRY: "ghcr.io/${{ github.repository_owner }}"  # do not edit
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}-${{ inputs.brand_name}}-${{ inputs.stream_name }}
+  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -62,11 +62,17 @@ jobs:
           echo "IMAGE_NAME=${IMAGE_NAME}" >> $GITHUB_ENV
 
       - name: NVIDIA akmods
-        if: matrix.nvidia == '1'
         run: |
+          set -euo pipefail
           BASE_IMAGE=$(sed -n 's/^ARG BASE_IMAGE=//p' Containerfile)
           KERNEL=$(skopeo inspect --retry-times 3 "docker://${BASE_IMAGE}" | jq -r '.Labels["ostree.linux"]')
-          echo "AKMODS_IMAGE=ghcr.io/ublue-os/akmods-nvidia-open:main-45-${KERNEL}" >> $GITHUB_ENV
+          FEDORA=$(sed -nE 's/.*\.fc([0-9]+)\..*/\1/p' <<< "${KERNEL}")
+          test -n "${FEDORA}"
+          AKMODS_IMAGE="ghcr.io/ublue-os/akmods-nvidia-open:main-${FEDORA}-${KERNEL}"
+          skopeo inspect --retry-times 3 --raw "docker://${AKMODS_IMAGE}" > /dev/null
+          if [[ "${{ matrix.nvidia }}" == "1" ]]; then
+            echo "AKMODS_IMAGE=${AKMODS_IMAGE}" >> $GITHUB_ENV
+          fi
 
       - name: Default Tag
         id: gen-default-tag
@@ -96,16 +102,6 @@ jobs:
           just ostree-rechunk \
             ${IMAGE_NAME} \
             ${DEFAULT_TAG}
-
-      # If you are feeling adventurous, use the new distro agnostic rechunker
-      # https://github.com/coreos/chunkah
-      # You can delete the Rechunk with rpm-ostree portion then if you use this
-      #- name: Rechunk with Chunkah
-      #  id: rechunk
-      #  run: |
-      #    just rechunk \
-      #      ${IMAGE_NAME} \
-      #      ${DEFAULT_TAG}
 
       - name: Generate Build Tags
         id: gen-build-tags
@@ -145,9 +141,8 @@ jobs:
           ALIAS_TAGS: ${{ steps.gen-build-tags.outputs.alias_tags }}
         run: |
           set -euox pipefail
-          for tag in ${ALIAS_TAGS}; do
-            podman push --digestfile=/tmp/digestfile ${IMAGE_NAME}:${tag} ${IMAGE_REGISTRY}/${IMAGE_NAME}:${tag}
-          done
+          read -r first _ <<< "${ALIAS_TAGS}"
+          podman push --digestfile=/tmp/digestfile ${IMAGE_NAME}:${first} ${IMAGE_REGISTRY}/${IMAGE_NAME}:${first}
 
           digest=$(< /tmp/digestfile)
 
@@ -177,3 +172,14 @@ jobs:
           # use old bundle format, so we can use newer cosign 3.X.X instead of 2.X.X
           cosign sign -y --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY ${IMAGE_REGISTRY}/${IMAGE_NAME}@${DIGEST}
 
+      - name: Tag signed image
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          ALIAS_TAGS: ${{ steps.gen-build-tags.outputs.alias_tags }}
+          DIGEST: ${{ steps.push-image.outputs.digest }}
+        run: |
+          set -euox pipefail
+          read -r _ rest <<< "${ALIAS_TAGS}"
+          for tag in ${rest}; do
+            skopeo copy --retry-times 3 --preserve-digests docker://${IMAGE_REGISTRY}/${IMAGE_NAME}@${DIGEST} docker://${IMAGE_REGISTRY}/${IMAGE_NAME}:${tag}
+          done
