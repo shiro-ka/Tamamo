@@ -21,17 +21,22 @@ pub fn run(arena: Allocator, io: Io, out: *Io.Writer) !void {
     const tz = try localtime.load(arena, io);
     const now = Io.Clock.real.now(io).toSeconds();
 
+    const staged = ostree.staged(deployments);
+    const rollback = ostree.rollback(deployments);
+    var pairs: std.ArrayList(ostree.Pair) = .empty;
+    if (staged) |value| try pairs.append(arena, .{ .from = booted, .to = value });
+    if (rollback) |value| try pairs.append(arena, .{ .from = value, .to = booted });
+    const changes = try ostree.diffs(arena, io, pairs.items);
+
     var groups: std.ArrayList([]const Item) = .empty;
     const booted_ago = try format.agoText(arena, booted.imageTimestamp(), now);
     try groups.append(arena, try deploymentItems(arena, io, tz, "Now", booted, booted_ago, null));
-    if (ostree.staged(deployments)) |staged| {
-        const changes = try ostree.diff(arena, io, booted, staged);
-        try groups.append(arena, try deploymentItems(arena, io, tz, "Next", staged, "reboot to apply", changes));
+    if (staged) |value| {
+        try groups.append(arena, try deploymentItems(arena, io, tz, "Next", value, "reboot to apply", changes[0]));
     }
-    if (ostree.rollback(deployments)) |rollback| {
-        const changes = try ostree.diff(arena, io, rollback, booted);
-        const rollback_ago = try format.agoText(arena, rollback.imageTimestamp(), now);
-        try groups.append(arena, try deploymentItems(arena, io, tz, "Prev", rollback, rollback_ago, changes));
+    if (rollback) |value| {
+        const rollback_ago = try format.agoText(arena, value.imageTimestamp(), now);
+        try groups.append(arena, try deploymentItems(arena, io, tz, "Prev", value, rollback_ago, changes[changes.len - 1]));
     }
 
     try out.writeAll(header);

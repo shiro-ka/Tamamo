@@ -84,24 +84,54 @@ const notable_packages = [_]struct { package: []const u8, label: []const u8 }{
     .{ .package = "systemd", .label = "systemd" },
 };
 
-pub fn diff(arena: Allocator, io: Io, from: Deployment, to: Deployment) !Diff {
-    const result = try std.process.run(arena, io, .{
-        .argv = &.{ "rpm-ostree", "db", "diff", "--format=json", from.checksum, to.checksum },
-    });
-    if (!result.term.success()) return error.RpmOstreeFailed;
-    return parseDiff(arena, result.stdout);
+pub const Pair = struct { from: Deployment, to: Deployment };
+
+pub fn diffs(arena: Allocator, io: Io, pairs: []const Pair) ![]Diff {
+    const children = try arena.alloc(std.process.Child, pairs.len);
+    var spawned: usize = 0;
+    defer for (children[0..spawned]) |*child| child.kill(io);
+    for (pairs, children) |pair, *child| {
+        child.* = try std.process.spawn(io, .{
+            .argv = &.{ "rpm-ostree", "db", "diff", "--format=json", pair.from.checksum, pair.to.checksum },
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .ignore,
+        });
+        spawned += 1;
+    }
+
+    const results = try arena.alloc(Diff, pairs.len);
+    for (children, results) |*child, *result| {
+        var buffer: [4096]u8 = undefined;
+        var reader = child.stdout.?.readerStreaming(io, &buffer);
+        const json = try reader.interface.allocRemaining(arena, .limited(16 << 20));
+        if (!(try child.wait(io)).success()) return error.RpmOstreeFailed;
+        result.* = try parseDiff(arena, json);
+    }
+    return results;
 }
 
+const Package = struct { []const u8, []const u8, []const u8 };
+
+const PackageChange = struct {
+    PreviousPackage: ?Package = null,
+    NewPackage: ?Package = null,
+};
+
+const DiffEntry = struct { []const u8, u8, PackageChange };
+
+const DiffJson = struct {
+    pkgdiff: []const DiffEntry,
+};
+
 fn parseDiff(arena: Allocator, json: []const u8) !Diff {
-    const root = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
-    const pkgdiff = root.object.get("pkgdiff") orelse return error.InvalidDiff;
+    const parsed = try std.json.parseFromSliceLeaky(DiffJson, arena, json, .{ .ignore_unknown_fields = true });
 
     var result: Diff = .{};
     var found: [notable_packages.len]?Change = @splat(null);
-    for (pkgdiff.array.items) |entry| {
-        const fields = entry.array.items;
-        const name = fields[0].string;
-        switch (fields[1].integer) {
+    for (parsed.pkgdiff) |entry| {
+        const name, const kind, const packages = entry;
+        switch (kind) {
             0 => result.added += 1,
             1 => result.removed += 1,
             2 => result.upgraded += 1,
@@ -110,11 +140,10 @@ fn parseDiff(arena: Allocator, json: []const u8) !Diff {
         }
         for (notable_packages, 0..) |notable, i| {
             if (!std.mem.eql(u8, name, notable.package)) continue;
-            const packages = fields[2].object;
             found[i] = .{
                 .label = notable.label,
-                .old = if (packages.get("PreviousPackage")) |package| package.array.items[1].string else null,
-                .new = if (packages.get("NewPackage")) |package| package.array.items[1].string else null,
+                .old = if (packages.PreviousPackage) |package| package[1] else null,
+                .new = if (packages.NewPackage) |package| package[1] else null,
             };
         }
     }
@@ -218,4 +247,16 @@ test parseDiff {
     try std.testing.expectEqualStrings("kernel", result.notable[0].label);
     try std.testing.expectEqualStrings("7.3.4-200.fc45", result.notable[0].new.?);
     try std.testing.expectEqualStrings("mesa", result.notable[1].label);
+}
+
+test "parseDiff rejects an unexpected shape" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectError(error.InvalidCharacter, parseDiff(arena,
+        \\{"pkgdiff": [["kernel", "upgraded", {}]]}
+    ));
+    try std.testing.expectError(error.MissingField, parseDiff(arena,
+        \\{"packages": []}
+    ));
 }
