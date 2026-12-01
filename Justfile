@@ -103,6 +103,9 @@ build $target_image=image_name $tag=default_tag:
     if [[ -n "${NVIDIA:-}" ]]; then
         BUILD_ARGS+=("--build-arg" "NVIDIA=1" "--build-arg" "AKMODS_IMAGE=${AKMODS_IMAGE}")
     fi
+    if [[ -n "${CACHE_IMAGE:-}" ]]; then
+        BUILD_ARGS+=("--layers" "--cache-from" "${CACHE_IMAGE}" "--cache-to" "${CACHE_IMAGE}")
+    fi
     if [[ -z "$(git status -s)" ]]; then
         GIT_SHA=$(git rev-parse --short HEAD)
         BUILD_ARGS+=("--build-arg" "GIT_SHA=${GIT_SHA}")

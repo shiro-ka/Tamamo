@@ -2,7 +2,8 @@
 
 set -ouex pipefail
 
-cp -avf "/ctx/system_files"/. /
+cp -avf /ctx-system/. /
+install -Dm644 /ctx-cosign.pub /etc/pki/containers/tamamo.pub
 
 firefox=()
 for package in firefox firefox-langpacks; do

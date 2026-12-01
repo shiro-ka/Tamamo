@@ -1,11 +1,6 @@
 ARG BASE_IMAGE=ghcr.io/ublue-os/silverblue-main@sha256:809d949f2b2bf4d36ff8c477092a28d47c9485693e4252dca154c88b8c67bd4c
 ARG AKMODS_IMAGE=scratch
 
-FROM scratch AS ctx
-COPY build_files /
-COPY system_files /system_files
-COPY cosign.pub /system_files/etc/pki/containers/tamamo.pub
-
 FROM ${AKMODS_IMAGE} AS akmods
 
 FROM quay.io/fedora/fedora:44 AS tamamo-build
@@ -54,7 +49,9 @@ FROM ${BASE_IMAGE}
 
 ARG NVIDIA=""
 
-RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+RUN --mount=type=bind,source=build_files,target=/ctx \
+    --mount=type=bind,source=system_files,target=/ctx-system \
+    --mount=type=bind,source=cosign.pub,target=/ctx-cosign.pub \
     --mount=type=cache,dst=/var/cache \
     --mount=type=cache,dst=/var/log \
     --mount=type=tmpfs,dst=/tmp \
@@ -65,7 +62,7 @@ COPY --from=tamamo-build /out/bin/tamamo /usr/bin/tamamo
 
 ARG TAMAMO_VERSION=0
 ARG GIT_SHA=""
-RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+RUN --mount=type=bind,source=build_files,target=/ctx \
     /ctx/image-info.sh
 
 ### LINTING
