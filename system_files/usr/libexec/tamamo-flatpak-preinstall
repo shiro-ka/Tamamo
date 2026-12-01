@@ -1,0 +1,11 @@
+#!/bin/bash
+
+set -euo pipefail
+
+stamp=/var/lib/tamamo/flatpak-preinstall
+want=$(cat /usr/share/flatpak/preinstall.d/*.preinstall | sha256sum)
+if [[ -f "${stamp}" && "$(<"${stamp}")" == "${want}" ]]; then
+    exit 0
+fi
+flatpak preinstall -y --noninteractive
+echo "${want}" > "${stamp}"

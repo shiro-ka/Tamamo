@@ -5,7 +5,8 @@ After=network-online.target flatpak-add-fedora-repos.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/flatpak preinstall -y --noninteractive
+StateDirectory=tamamo
+ExecStart=/usr/libexec/tamamo-flatpak-preinstall
 Restart=on-failure
 RestartSec=60
 
