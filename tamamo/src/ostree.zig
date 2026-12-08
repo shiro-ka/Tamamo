@@ -79,8 +79,8 @@ const notable_packages = [_]struct { package: []const u8, label: []const u8 }{
     .{ .package = "linux-firmware", .label = "firmware" },
     .{ .package = "mesa-dri-drivers", .label = "mesa" },
     .{ .package = "nvidia-driver", .label = "nvidia" },
-    .{ .package = "gnome-shell", .label = "gnome-shell" },
-    .{ .package = "mutter", .label = "mutter" },
+    .{ .package = "plasma-workspace", .label = "plasma" },
+    .{ .package = "kwin", .label = "kwin" },
     .{ .package = "systemd", .label = "systemd" },
 };
 

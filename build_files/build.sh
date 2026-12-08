@@ -14,9 +14,8 @@ done
 if (( ${#firefox[@]} )); then
     dnf5 remove -y "${firefox[@]}"
 fi
-dnf5 install -y tailscale
+dnf5 install -y tailscale ibus-mozc ibus-panel
 rm -f /usr/share/locale/*/LC_MESSAGES/xdg-user-dirs.mo
-glib-compile-schemas /usr/share/glib-2.0/schemas
 jq '.transports.docker["ghcr.io/shiro-ka"] = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/tamamo.pub", "signedIdentity": {"type": "matchRepository"}}]' /etc/containers/policy.json > /tmp/policy.json
 mv /tmp/policy.json /etc/containers/policy.json
 systemctl enable tamamo-flatpak-preinstall.service
