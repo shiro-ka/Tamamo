@@ -14,7 +14,7 @@ done
 if (( ${#firefox[@]} )); then
     dnf5 remove -y "${firefox[@]}"
 fi
-dnf5 install -y tailscale ibus-mozc ibus-panel
+dnf5 install -y tailscale ibus-mozc ibus-panel ffmpegthumbnailer glycin-thumbnailer papers-thumbnailer
 rm -f /usr/share/locale/*/LC_MESSAGES/xdg-user-dirs.mo
 jq '.transports.docker["ghcr.io/shiro-ka"] = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/tamamo.pub", "signedIdentity": {"type": "matchRepository"}}]' /etc/containers/policy.json > /tmp/policy.json
 mv /tmp/policy.json /etc/containers/policy.json
