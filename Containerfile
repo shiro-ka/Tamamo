@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=ghcr.io/ublue-os/kinoite-main@sha256:5e1fcdc87d2b35003f93eae10286bdd004ec1bd0d852e072d9b67975c5727706
+ARG BASE_IMAGE=ghcr.io/ublue-os/kinoite-main@sha256:5cb4244cd3a2aec670dc752046e3213c9ade619f67e9f270c0d5689cf0fecf60
 ARG AKMODS_IMAGE=scratch
 
 FROM ${AKMODS_IMAGE} AS akmods
