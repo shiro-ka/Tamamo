@@ -492,11 +492,9 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var wins: layer.Windows = .{ .gpa = gpa };
+    wake_type = c.SDL_RegisterEvents(1);
+    wins.wake = &wakeLoop;
     const tracking = as_wall and wins.connect(&shell);
-    if (tracking) {
-        wake_type = c.SDL_RegisterEvents(1);
-        wins.wake = &wakeLoop;
-    }
     const ctx = c.SDL_GL_CreateContext(walls.items[0].win) orelse {
         std.debug.print("SDL_GL_CreateContext: {s}\n", .{c.SDL_GetError()});
         return error.Sdl;
@@ -592,6 +590,7 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             }
         }
+        wins.pull();
         if (tracking and wins.changed) {
             shown_pct = updateShown(&wins, &walls, &flags.paused);
         }

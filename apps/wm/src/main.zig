@@ -2,6 +2,7 @@ const std = @import("std");
 const wayland = @import("wayland");
 const tokens = @import("tokens");
 const tree = @import("tree.zig");
+const Server = @import("server.zig").Server;
 const wl = wayland.client.wl;
 const river = wayland.client.river;
 const Rect = tree.Rect;
@@ -32,7 +33,20 @@ const Space = struct {
     }
 
     fn top(self: *const Space) ?*Window {
-        return if (self.stack.items.len > 0) self.stack.items[self.stack.items.len - 1] else null;
+        return self.nth(0);
+    }
+
+    fn nth(self: *const Space, n: usize) ?*Window {
+        var left = n;
+        var i = self.stack.items.len;
+        while (i > 0) {
+            i -= 1;
+            const w = self.stack.items[i];
+            if (w.minimized) continue;
+            if (left == 0) return w;
+            left -= 1;
+        }
+        return null;
     }
 
     fn lastTile(self: *const Space) ?*Window {
@@ -59,7 +73,7 @@ const Space = struct {
     }
 
     fn settle(self: *Space, w: *Window) !void {
-        const tiled = self.tiling and !w.floating;
+        const tiled = self.tiling and !w.floating and !w.minimized;
         const now = self.tiles.find(w) != null;
         if (tiled == now) return;
         if (tiled) try self.tiles.insert(w, self.lastTile()) else self.tiles.remove(w);
@@ -107,6 +121,10 @@ const Window = struct {
     floating: bool = false,
     maximized: bool = false,
     fullscreen: bool = false,
+    minimized: bool = false,
+    id: u32 = 0,
+    app_id: std.ArrayList(u8) = .empty,
+    title: std.ArrayList(u8) = .empty,
     parent: ?*river.WindowV1 = null,
     fixed: bool = false,
     w: i32 = 0,
@@ -228,6 +246,9 @@ var current: ?*Output = null;
 var mode: Mode = .normal;
 var drop: ?*Window = null;
 var running = true;
+var next_id: u32 = 0;
+var server: Server = undefined;
+var snapshot: std.ArrayList(u8) = .empty;
 
 pub fn main(init: std.process.Init) !u8 {
     gpa = init.gpa;
@@ -248,8 +269,69 @@ pub fn main(init: std.process.Init) !u8 {
         return 1;
     }
     m.setListener(?*anyopaque, onManager, null);
-    while (running) if (display.dispatch() != .SUCCESS) return 1;
+    server = try .init(gpa, std.c.getenv("XDG_RUNTIME_DIR"), std.c.getenv("WAYLAND_DISPLAY"));
+    defer server.deinit();
+    while (running) {
+        while (!display.prepareRead()) if (display.dispatchPending() != .SUCCESS) return 1;
+        _ = display.flush();
+        const ready = server.wait(display.getFd());
+        if (ready) {
+            if (display.readEvents() != .SUCCESS) return 1;
+        } else display.cancelRead();
+        if (display.dispatchPending() != .SUCCESS) return 1;
+        server.read(onCommand);
+    }
     return 0;
+}
+
+fn onCommand(line: []const u8) void {
+    var it = std.mem.splitScalar(u8, line, ' ');
+    const verb = it.first();
+    const id = std.fmt.parseInt(u32, it.next() orelse return, 10) catch return;
+    const w = for (windows.items) |x| {
+        if (x.id == id and !x.fresh) break x;
+    } else return;
+    if (std.mem.eql(u8, verb, "activate")) {
+        setMinimized(w, false);
+        focus(w);
+        for (seats.items) |s| s.refocus = true;
+    } else if (std.mem.eql(u8, verb, "minimize")) {
+        setMinimized(w, true);
+    } else if (std.mem.eql(u8, verb, "close")) {
+        w.want_close = true;
+    } else return;
+    manager.?.manageDirty();
+}
+
+fn setMinimized(w: *Window, on: bool) void {
+    if (w.minimized == on) return;
+    w.minimized = on;
+    if (!w.fresh) w.space.settle(w) catch |err| std.log.err("minimize: {}", .{err});
+}
+
+fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
+    list.clearRetainingCapacity();
+    const text = std.mem.span(value orelse return);
+    list.appendSlice(gpa, text) catch return;
+    for (list.items) |*c| if (c.* < 0x20) {
+        c.* = ' ';
+    };
+}
+
+fn publish() !void {
+    snapshot.clearRetainingCapacity();
+    const f = focused();
+    for (windows.items) |w| {
+        if (w.fresh) continue;
+        const here = if (outputOf(w.space)) |o| o.space() == w.space else false;
+        try snapshot.print(gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}\n", .{
+            w.id,     @intFromBool(w == f), @intFromBool(here), @intFromBool(w.minimized),
+            w.rect.x, w.rect.y,             w.rect.w,           w.rect.h,
+            w.app_id.items, w.title.items,
+        });
+    }
+    try snapshot.appendSlice(gpa, "\n");
+    server.publish(snapshot.items);
 }
 
 fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) void {
@@ -282,6 +364,7 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
         .render_start => {
             render();
             m.renderFinish();
+            publish() catch |err| std.log.err("publish: {}", .{err});
         },
         .session_locked, .session_unlocked => {},
         .window => |e| addWindow(e.id) catch |err| std.log.err("window: {}", .{err}),
@@ -292,7 +375,8 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
 
 fn addWindow(obj: *river.WindowV1) !void {
     const w = try gpa.create(Window);
-    w.* = .{ .obj = obj, .node = try obj.getNode() };
+    next_id += 1;
+    w.* = .{ .obj = obj, .node = try obj.getNode(), .id = next_id };
     try windows.append(gpa, w);
     obj.setListener(*Window, onWindow, w);
 }
@@ -312,6 +396,9 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         .unmaximize_requested => w.maximized = false,
         .fullscreen_requested => w.fullscreen = true,
         .exit_fullscreen_requested => w.fullscreen = false,
+        .minimize_requested => setMinimized(w, true),
+        .app_id => |e| setText(&w.app_id, e.app_id),
+        .title => |e| setText(&w.title, e.title),
         else => {},
     }
 }
@@ -564,7 +651,7 @@ fn act(action: Action) !void {
         .fullscreen => if (w) |x| {
             x.fullscreen = !x.fullscreen;
         },
-        .last => if (s.stack.items.len > 1) focus(s.stack.items[s.stack.items.len - 2]),
+        .last => if (s.nth(1)) |x| focus(x),
         .exit => if (manager.?.getVersion() >= 4) manager.?.exitSession(),
         .spawn => |cmd| spawn(cmd),
     }
@@ -752,6 +839,8 @@ fn sweep() !void {
         if (drop == w) drop = null;
         w.node.destroy();
         w.obj.destroy();
+        w.app_id.deinit(gpa);
+        w.title.deinit(gpa);
         gpa.destroy(w);
     }
 
@@ -783,7 +872,7 @@ fn manage() !void {
     for (windows.items) |w| if (w.fresh) {
         w.fresh = false;
         w.obj.useSsd();
-        w.obj.setCapabilities(.{ .maximize = true, .fullscreen = true });
+        w.obj.setCapabilities(.{ .maximize = true, .fullscreen = true, .minimize = true });
         w.floating = w.parent != null or w.fixed;
         const home = if (windowOf(w.parent)) |p| p.space else if (current) |c| c.space() else &limbo;
         try home.add(w);
@@ -827,6 +916,7 @@ fn arrange(o: *Output) void {
     const a = o.area();
     s.tiles.layout(a.inset(gap), gap);
     for (s.stack.items) |w| {
+        if (w.minimized) continue;
         w.visible = true;
         const tiled = s.tiles.find(w);
         if (w.fullscreen) {
@@ -877,9 +967,9 @@ fn render() void {
     for (outputs.items) |o| {
         const s = o.space();
         for ([_]bool{ true, false }) |tiles| for (s.stack.items) |w| {
-            if (w.isTiled() == tiles and !w.maximized and !w.fullscreen) show(o, w);
+            if (w.visible and w.isTiled() == tiles and !w.maximized and !w.fullscreen) show(o, w);
         };
-        for (s.stack.items) |w| if (w.maximized or w.fullscreen) show(o, w);
+        for (s.stack.items) |w| if (w.visible and (w.maximized or w.fullscreen)) show(o, w);
         if (s.top()) |w| if (!w.isTiled()) w.node.placeTop();
         for (seats.items) |seat| if (seat.op) |op| if (op.kind == .move) op.win.node.placeTop();
     }

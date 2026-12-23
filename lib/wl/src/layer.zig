@@ -122,6 +122,7 @@ pub const Shell = struct {
     wm_version: u32 = 0,
     vd_name: ?u32 = null,
     vd_version: u32 = 0,
+    river: bool = false,
     compositor: ?*Proxy = null,
 
     fn global(data: ?*anyopaque, registry: *Proxy, name: u32, iface: [*:0]const u8, version: u32) callconv(.c) void {
@@ -142,6 +143,7 @@ pub const Shell = struct {
             self.wm_version = version;
             return;
         }
+        if (std.mem.orderZ(u8, iface, "river_window_manager_v1") == .eq) self.river = true;
         if (std.mem.orderZ(u8, iface, layer_shell_interface.name) != .eq) return;
         const v = @min(version, 4);
         var args = [_]Arg{ .{ .u = name }, .{ .s = layer_shell_interface.name }, .{ .u = v }, .{ .n = 0 } };
@@ -294,7 +296,10 @@ fn ignore(_: ?*anyopaque, _: *Proxy) callconv(.c) void {}
 
 pub const Window = struct {
     owner: *Windows,
-    proxy: *Proxy,
+    proxy: ?*Proxy,
+    id: u32 = 0,
+    here: bool = true,
+    seen: bool = false,
     x: i32 = 0,
     y: i32 = 0,
     w: u32 = 0,
@@ -309,6 +314,7 @@ pub const Window = struct {
     desktop_n: usize = 0,
 
     pub fn onDesktop(self: *const Window, current: ?DesktopId) bool {
+        if (self.proxy == null) return self.here;
         const cur = current orelse return true;
         if (self.flags & 0x40 != 0) return true;
         for (self.desktops[0..self.desktop_n]) |d| {
@@ -372,20 +378,23 @@ pub const Window = struct {
 
     fn setState(self: *Window, mask: u32, state: u32) void {
         var args = [_]Arg{ .{ .u = mask }, .{ .u = state } };
-        _ = wl.marshal(self.proxy, 0, null, self.owner.version, 0, &args);
+        _ = wl.marshal(self.proxy.?, 0, null, self.owner.version, 0, &args);
     }
 
     pub fn activate(self: *Window) void {
+        if (self.proxy == null) return self.owner.command("activate", self.id);
         self.setState(0x1 | 0x2, 0x1);
     }
 
     pub fn minimize(self: *Window) void {
+        if (self.proxy == null) return self.owner.command("minimize", self.id);
         self.setState(0x2, 0x2);
     }
 
     pub fn close(self: *Window) void {
+        const proxy = self.proxy orelse return self.owner.command("close", self.id);
         var args = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(self.proxy, 4, null, self.owner.version, 0, &args);
+        _ = wl.marshal(proxy, 4, null, self.owner.version, 0, &args);
     }
 
     fn titleChanged(data: ?*anyopaque, _: *Proxy, text: [*:0]const u8) callconv(.c) void {
@@ -449,6 +458,7 @@ pub const Windows = struct {
     current: ?DesktopId = null,
     vd: ?*Proxy = null,
     wake: ?*const fn () void = null,
+    remote: ?*Remote = null,
 
     fn notify(self: *Windows) void {
         self.changed = true;
@@ -524,7 +534,7 @@ pub const Windows = struct {
             }
         }
         var args = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(win.proxy, 7, null, self.version, 1, &args);
+        _ = wl.marshal(win.proxy.?, 7, null, self.version, 1, &args);
         self.gpa.destroy(win);
         self.notify();
     }
@@ -536,8 +546,75 @@ pub const Windows = struct {
         break :blk l;
     };
 
+    fn connectRemote(self: *Windows) bool {
+        const r = self.gpa.create(Remote) catch return false;
+        r.* = .{ .gpa = self.gpa, .owner = self };
+        self.remote = r;
+        const t = std.Thread.spawn(.{}, Remote.run, .{r}) catch return false;
+        t.detach();
+        return true;
+    }
+
+    fn command(self: *Windows, verb: []const u8, id: u32) void {
+        const r = self.remote orelse return;
+        var buf: [64]u8 = undefined;
+        const line = std.fmt.bufPrint(&buf, "{s} {d}\n", .{ verb, id }) catch return;
+        const fd = r.fd.load(.acquire);
+        if (fd >= 0) _ = linux.sendto(fd, line.ptr, line.len, linux.MSG.NOSIGNAL, null, 0);
+    }
+
+    pub fn pull(self: *Windows) void {
+        const r = self.remote orelse return;
+        if (!r.dirty.swap(false, .acq_rel)) return;
+        r.lock();
+        defer r.unlock();
+        for (self.list.items) |w| w.seen = false;
+        var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
+        while (lines.next()) |line| self.applyLine(line) catch continue;
+        var i: usize = 0;
+        while (i < self.list.items.len) {
+            const w = self.list.items[i];
+            if (w.seen) {
+                i += 1;
+                continue;
+            }
+            _ = self.list.orderedRemove(i);
+            self.gpa.destroy(w);
+        }
+        self.changed = true;
+    }
+
+    fn applyLine(self: *Windows, line: []const u8) !void {
+        var it = std.mem.splitScalar(u8, line, '\t');
+        var n: [8]i32 = undefined;
+        for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
+        const app_id = it.next() orelse return error.Short;
+        const title = it.rest();
+        const id: u32 = @intCast(n[0]);
+        const w = for (self.list.items) |x| {
+            if (x.id == id) break x;
+        } else blk: {
+            const x = try self.gpa.create(Window);
+            errdefer self.gpa.destroy(x);
+            x.* = .{ .owner = self, .proxy = null, .id = id };
+            _ = std.fmt.bufPrint(&x.uuid, "{d}", .{id}) catch {};
+            try self.list.append(self.gpa, x);
+            break :blk x;
+        };
+        w.seen = true;
+        w.flags = @intFromBool(n[1] != 0);
+        w.here = n[2] != 0;
+        w.minimized = n[3] != 0;
+        w.x = n[4];
+        w.y = n[5];
+        w.w = @intCast(@max(0, n[6]));
+        w.h = @intCast(@max(0, n[7]));
+        copySlice(&w.app_id, app_id);
+        copySlice(&w.title, title);
+    }
+
     pub fn connect(self: *Windows, shell: *Shell) bool {
-        const name = shell.wm_name orelse return false;
+        const name = shell.wm_name orelse return shell.river and self.connectRemote();
         const v = @min(shell.wm_version, 16);
         if (v < 13) return false;
         var args = [_]Arg{ .{ .u = name }, .{ .s = window_management_interface.name }, .{ .u = v }, .{ .n = 0 } };
@@ -634,4 +711,91 @@ const desktop_management_interface: Interface = .{
         .{ .name = "done", .signature = "", .types = &none },
         .{ .name = "rows", .signature = "2u", .types = &none },
     },
+};
+
+const linux = std.os.linux;
+
+fn copySlice(dst: []u8, src: []const u8) void {
+    var n = @min(src.len, dst.len - 1);
+    while (n > 0 and n < src.len and src[n] & 0xC0 == 0x80) n -= 1;
+    @memset(dst, 0);
+    @memcpy(dst[0..n], src[0..n]);
+}
+
+const Remote = struct {
+    gpa: std.mem.Allocator,
+    owner: *Windows,
+    fd: std.atomic.Value(i32) = .init(-1),
+    dirty: std.atomic.Value(bool) = .init(false),
+    mutex: std.c.pthread_mutex_t = .{},
+    latest: std.ArrayList(u8) = .empty,
+
+    fn lock(self: *Remote) void {
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+    }
+
+    fn unlock(self: *Remote) void {
+        _ = std.c.pthread_mutex_unlock(&self.mutex);
+    }
+
+    fn open() ?i32 {
+        const dir = std.c.getenv("XDG_RUNTIME_DIR") orelse return null;
+        const display = std.c.getenv("WAYLAND_DISPLAY") orelse return null;
+        var addr: linux.sockaddr.un = .{ .path = @splat(0) };
+        _ = std.fmt.bufPrint(addr.path[0 .. addr.path.len - 1], "{s}/tamamo-wm-{s}.sock", .{ dir, display }) catch return null;
+        const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+        if (linux.errno(rc) != .SUCCESS) return null;
+        const fd: i32 = @intCast(rc);
+        if (linux.errno(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un))) == .SUCCESS) return fd;
+        _ = linux.close(fd);
+        return null;
+    }
+
+    fn run(self: *Remote) void {
+        while (true) {
+            if (open()) |fd| {
+                self.fd.store(fd, .release);
+                self.listen(fd) catch {};
+                self.fd.store(-1, .release);
+                _ = linux.close(fd);
+                self.accept("");
+            }
+            var pause: linux.timespec = .{ .sec = 1, .nsec = 0 };
+            _ = linux.nanosleep(&pause, null);
+        }
+    }
+
+    fn listen(self: *Remote, fd: i32) !void {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(self.gpa);
+        var buf: [4096]u8 = undefined;
+        while (true) {
+            const rc = linux.read(fd, &buf, buf.len);
+            switch (linux.errno(rc)) {
+                .SUCCESS => if (rc == 0) return,
+                .INTR => continue,
+                else => return,
+            }
+            try text.appendSlice(self.gpa, buf[0..rc]);
+            while (snapshotEnd(text.items)) |end| {
+                self.accept(text.items[0..end]);
+                std.mem.copyForwards(u8, text.items, text.items[end..]);
+                text.shrinkRetainingCapacity(text.items.len - end);
+            }
+        }
+    }
+
+    fn snapshotEnd(text: []const u8) ?usize {
+        if (text.len > 0 and text[0] == '\n') return 1;
+        return if (std.mem.indexOf(u8, text, "\n\n")) |i| i + 2 else null;
+    }
+
+    fn accept(self: *Remote, text: []const u8) void {
+        self.lock();
+        self.latest.clearRetainingCapacity();
+        self.latest.appendSlice(self.gpa, text) catch {};
+        self.unlock();
+        self.dirty.store(true, .release);
+        if (self.owner.wake) |f| f();
+    }
 };

@@ -2597,8 +2597,9 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
             var buf_b: [64]u8 = undefined;
             switch (view) {
                 .folder => {
-                    dvui.label(@src(), "{s}", .{if (entry.is_dir) "" else sizeText(&buf_b, entry.size)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 70 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
-                    dvui.label(@src(), "{s}", .{shortDate(&buf_a, entry.mtime)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    const room = row.data().contentRect().w;
+                    if (room > 420) dvui.label(@src(), "{s}", .{if (entry.is_dir) "" else sizeText(&buf_b, entry.size)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 70 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    if (room > 340) dvui.label(@src(), "{s}", .{shortDate(&buf_a, entry.mtime)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
                 },
                 .trash => {
                     const folder = std.fs.path.dirname(entry.orig_path) orelse "";
@@ -2884,7 +2885,7 @@ fn frame() !dvui.App.Result {
             var body = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
             defer body.deinit();
 
-            {
+            if (dvui.windowRect().w > 420) {
                 var side = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 150 }, .expand = .vertical, .padding = .all(4) });
                 defer side.deinit();
                 if (sidebarItem(@src(), 0, "ホーム", entypo.home, view == .folder and std.mem.eql(u8, current_path, home_path), small)) action = .go_home;

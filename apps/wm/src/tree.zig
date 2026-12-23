@@ -66,6 +66,7 @@ pub fn Tree(comptime T: type) type {
 
         gpa: std.mem.Allocator,
         root: ?*Node = null,
+        whole: Rect = .{ .w = 1600, .h = 900 },
 
         pub fn deinit(self: *Self) void {
             if (self.root) |r| self.free(r);
@@ -104,7 +105,7 @@ pub fn Tree(comptime T: type) type {
             const at = if (near) |t| self.find(t) else null;
             const n = at orelse self.root orelse {
                 const leaf = try self.gpa.create(Node);
-                leaf.* = .{ .kind = .{ .leaf = item } };
+                leaf.* = .{ .rect = self.whole, .kind = .{ .leaf = item } };
                 self.root = leaf;
                 return;
             };
@@ -127,6 +128,7 @@ pub fn Tree(comptime T: type) type {
             } } };
             self.replace(n, split);
             n.parent = split;
+            place(split, split.rect, 0);
         }
 
         fn replace(self: *Self, old: *Node, new: *Node) void {
@@ -158,6 +160,7 @@ pub fn Tree(comptime T: type) type {
         }
 
         pub fn layout(self: *Self, whole: Rect, gap: i32) void {
+            self.whole = whole;
             if (self.root) |r| place(r, whole, gap);
         }
 
@@ -301,6 +304,23 @@ test "長い辺を割って並べる" {
     try t.insert(3, 2);
     t.layout(area, 10);
     try testing.expectEqual(Rect{ .x = 510, .w = 500, .h = 295 }, rectOf(&t, 2));
+    try testing.expectEqual(Rect{ .x = 510, .y = 305, .w = 500, .h = 295 }, rectOf(&t, 3));
+}
+
+test "続けて足しても長い辺を割る" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try t.insert(1, null);
+    t.layout(area, 10);
+    try t.insert(2, 1);
+    try t.insert(3, 2);
+    t.layout(area, 10);
+    try testing.expectEqual(Rect{ .x = 510, .y = 305, .w = 500, .h = 295 }, rectOf(&t, 3));
+    for ([_]u32{ 1, 2, 3 }) |i| t.remove(i);
+    try t.insert(1, null);
+    try t.insert(2, 1);
+    try t.insert(3, 2);
+    t.layout(area, 10);
     try testing.expectEqual(Rect{ .x = 510, .y = 305, .w = 500, .h = 295 }, rectOf(&t, 3));
 }
 

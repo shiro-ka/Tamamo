@@ -505,7 +505,7 @@ fn makeTip(bi: usize, key: []const u8, y: f32, label: []const u8, g: ?*const Gro
     const size = dvui.themeGet().font_body.textSize(t.label[0..t.label_len]);
     t.w = @intFromFloat(@ceil(@min(size.w, 480) + 20));
     t.h = @intFromFloat(@ceil(size.h + 12));
-    if (set.preview) if (g) |grp| addShots(&t, grp, bars[bi].bounds, size.h);
+    if (set.preview and previews != null) if (g) |grp| addShots(&t, grp, bars[bi].bounds, size.h);
     return t;
 }
 
@@ -1157,7 +1157,8 @@ pub fn main(init: std.process.Init) !void {
     if (!shell.connect(display)) return error.NoLayerShell;
     wake_type = c.SDL_RegisterEvents(1);
     var wins: layer.Windows = .{ .gpa = gpa };
-    if (wins.connect(&shell)) wins.wake = &wakeLoop;
+    wins.wake = &wakeLoop;
+    _ = wins.connect(&shell);
 
     finder = icons.Finder.init(gpa, init.io);
     home = finder.home;
@@ -1167,7 +1168,7 @@ pub fn main(init: std.process.Init) !void {
     watcher = config.Watcher.start(gpa, init.io, home, loaded.?.source, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
     tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
-    previews = preview.Previews.start(gpa, init.io, &wakeLoop);
+    if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop);
 
     var events: [256]c.SDL_Event = undefined;
     var interrupted = false;
@@ -1277,6 +1278,7 @@ pub fn main(init: std.process.Init) !void {
 
         if (rebuild) continue;
         interrupted = try bars[0].p.back.waitEventTimeout(wait);
+        wins.pull();
         const changed = wins.changed;
         wins.changed = false;
         for (bars[0..bar_n]) |*b| {
