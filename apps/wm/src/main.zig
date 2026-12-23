@@ -123,6 +123,7 @@ const Window = struct {
     fullscreen: bool = false,
     minimized: bool = false,
     id: u32 = 0,
+    ident: std.ArrayList(u8) = .empty,
     app_id: std.ArrayList(u8) = .empty,
     title: std.ArrayList(u8) = .empty,
     parent: ?*river.WindowV1 = null,
@@ -339,10 +340,10 @@ fn publish() !void {
     for (windows.items) |w| {
         if (w.fresh) continue;
         const here = if (outputOf(w.space)) |o| o.space() == w.space else false;
-        try snapshot.print(gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}\n", .{
+        try snapshot.print(gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}\t{s}\n", .{
             w.id,     @intFromBool(w == f), @intFromBool(here), @intFromBool(w.minimized),
             w.rect.x, w.rect.y,             w.rect.w,           w.rect.h,
-            w.app_id.items, w.title.items,
+            w.ident.items, w.app_id.items, w.title.items,
         });
     }
     try snapshot.appendSlice(gpa, "\n");
@@ -415,6 +416,7 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         .fullscreen_requested => w.fullscreen = true,
         .exit_fullscreen_requested => w.fullscreen = false,
         .minimize_requested => setMinimized(w, true),
+        .identifier => |e| setText(&w.ident, e.identifier),
         .app_id => |e| setText(&w.app_id, e.app_id),
         .title => |e| setText(&w.title, e.title),
         else => {},
@@ -861,6 +863,7 @@ fn sweep() !void {
         if (drop == w) drop = null;
         w.node.destroy();
         w.obj.destroy();
+        w.ident.deinit(gpa);
         w.app_id.deinit(gpa);
         w.title.deinit(gpa);
         gpa.destroy(w);
