@@ -143,6 +143,13 @@ var cur: *Tab = undefined;
 var shown_title: ?*const Tab = null;
 var woken: std.atomic.Value(bool) = .init(false);
 
+var finding = false;
+var find_focus = false;
+var find_buf: [128]u8 = @splat(0);
+var search: ?vt.search.Screen = null;
+var search_tab: *Tab = undefined;
+var find_now: [2]usize = .{ 0, 0 };
+
 var preedit: std.ArrayList(u8) = .empty;
 var drop_text = false;
 var wheel_rest: f32 = 0;
@@ -217,6 +224,7 @@ fn newTab(gpa: std.mem.Allocator) void {
 }
 
 fn select(t: *Tab) void {
+    if (finding) closeFind();
     cur = t;
     preedit.clearRetainingCapacity();
     held_button = null;
@@ -232,12 +240,104 @@ fn stepTab(d: isize) void {
 }
 
 fn closeTab(gpa: std.mem.Allocator, t: *Tab) void {
+    if (finding and t == cur) closeFind();
     const at = std.mem.indexOfScalar(*Tab, tabs.items, t) orelse return;
     dying.append(gpa, t) catch return;
     _ = tabs.orderedRemove(at);
     if (!t.exited.load(.acquire)) t.pty.terminate();
     if (t == cur and tabs.items.len > 0) select(tabs.items[@min(at, tabs.items.len - 1)]);
 }
+
+fn openFind() void {
+    finding = true;
+    find_focus = true;
+    dvui.refresh(null, @src(), null);
+}
+
+fn closeFind() void {
+    finding = false;
+    dropSearch();
+    find_buf[0] = 0;
+    dvui.refresh(null, @src(), null);
+}
+
+fn dropSearch() void {
+    if (search) |*x| {
+        search_tab.lock.lockUncancelable(dvui.io);
+        defer search_tab.lock.unlock(dvui.io);
+        x.deinit();
+    }
+    search = null;
+    find_now = .{ 0, 0 };
+}
+
+fn startSearch(gpa: std.mem.Allocator) void {
+    dropSearch();
+    const needle = std.mem.sliceTo(&find_buf, 0);
+    cur.lock.lockUncancelable(dvui.io);
+    if (needle.len > 0) {
+        search = vt.search.Screen.init(gpa, cur.term.screens.active, needle) catch null;
+        search_tab = cur;
+        if (search) |*x| x.searchAll() catch {};
+    } else cur.term.screens.active.clearSelection();
+    cur.lock.unlock(dvui.io);
+    stepFind(.next);
+}
+
+fn stepFind(to: vt.search.Screen.Select) void {
+    const x = &(search orelse return);
+    cur.lock.lockUncancelable(dvui.io);
+    defer cur.lock.unlock(dvui.io);
+    const screen = cur.term.screens.active;
+    if (x.screen != screen) return;
+    x.searchAll() catch return;
+    if (!(x.select(to) catch false)) {
+        find_now = .{ 0, 0 };
+        screen.clearSelection();
+        return;
+    }
+    const hit = x.selected orelse return;
+    find_now = .{ hit.idx + 1, x.matchesLen() };
+    screen.select(.init(hit.highlight.start.*, hit.highlight.end.*, false)) catch {};
+    screen.pages.scroll(.{ .pin = hit.highlight.start.* });
+    if (screen.pages.viewport != .active) screen.pages.scroll(.{ .delta_row = -@as(isize, @intCast(cur.term.rows / 2)) });
+    dvui.refresh(null, @src(), null);
+}
+
+fn findBar(gpa: std.mem.Allocator) void {
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(6) });
+    defer bar.deinit();
+    const font = dvui.themeGet().font_body.withSize(14);
+    var close = false;
+    var step: ?vt.search.Screen.Select = null;
+    for (dvui.events()) |*e| if (e.evt == .key and !e.handled and e.evt.key.action != .up) switch (e.evt.key.code) {
+        .escape => {
+            e.handle(@src(), bar.data());
+            close = true;
+        },
+        .enter, .kp_enter => if (dvui.focusedWidgetId() != term_id) {
+            e.handle(@src(), bar.data());
+            step = if (e.evt.key.mod.shift()) .prev else .next;
+        },
+        else => {},
+    };
+    const small: dvui.Options = .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(12), .padding = .all(5), .margin = .{ .x = 4 } };
+    if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, small)) close = true;
+    if (dvui.buttonIcon(@src(), "下へ", dvui.entypo.chevron_down, .{}, .{}, small)) step = .prev;
+    if (dvui.buttonIcon(@src(), "上へ", dvui.entypo.chevron_up, .{}, .{}, small)) step = .next;
+    if (find_buf[0] != 0) dvui.label(@src(), "{d} / {d}", .{ find_now[0], find_now[1] }, .{ .font = font, .gravity_x = 1, .gravity_y = 0.5 });
+    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &find_buf }, .placeholder = "探す文字" }, .{ .font = font, .expand = .horizontal });
+    if (find_focus) {
+        find_focus = false;
+        dvui.focusWidget(te.data().id, null, null);
+    }
+    const changed = te.text_changed;
+    te.deinit();
+    if (close) return closeFind();
+    if (changed) startSearch(gpa) else if (step) |d| stepFind(d);
+}
+
+var term_id: ?dvui.Id = null;
 
 fn sweepTabs(gpa: std.mem.Allocator) void {
     var i: usize = tabs.items.len;
@@ -365,6 +465,7 @@ fn shortcut(gpa: std.mem.Allocator, ke: dvui.Event.Key) bool {
         .c => copySelection(gpa, false),
         .v => pasteText(gpa, sdl.SDL_GetClipboardText()),
         .n => openWindow(gpa),
+        .f => openFind(),
         .t => newTab(gpa),
         .w => closeTab(gpa, cur),
         .tab => stepTab(-1),
@@ -638,13 +739,15 @@ fn frame() !dvui.App.Result {
     var column = dvui.box(@src(), .{}, .{ .expand = .both });
     defer column.deinit();
     if (tabs.items.len > 1) tabBar(gpa);
+    if (finding) findBar(gpa);
 
     var box = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .all(pad), .background = true, .color_fill = .{ .color = theme.bg }, .corners = .all(0) });
     defer box.deinit();
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);
-    if (dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
-    const focused = sdl.SDL_GetKeyboardFocus() != null;
+    term_id = wd.id;
+    if (!finding and dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
+    const focused = dvui.focusedWidgetId() == wd.id and sdl.SDL_GetKeyboardFocus() != null;
 
     const mono: dvui.Font = .find(.{ .family = mono_family, .size = font_size });
     const rs = wd.contentRectScale();
