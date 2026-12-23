@@ -1304,6 +1304,7 @@ pub fn main(init: std.process.Init) !void {
     gpa = init.gpa;
     io = init.io;
     _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) {
         std.debug.print("SDL_Init: {s}\n", .{c.SDL_GetError()});
         return error.Sdl;

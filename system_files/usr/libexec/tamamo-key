@@ -35,6 +35,14 @@ shot() {
     [ "$answer" = default ] && xdg-open "$file"
 }
 
+wake() {
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        wlopm --on '*'
+        sleep 0.3
+        wlopm | grep -q ' off$' || return 0
+    done
+}
+
 case $1 in
     volume-up) wpctl set-mute "$sink" 0; wpctl set-volume -l 1 "$sink" 5%+; volume ;;
     volume-down) wpctl set-volume "$sink" 5%-; volume ;;
@@ -52,5 +60,6 @@ case $1 in
     previous) playerctl previous ;;
     screenshot) shot ;;
     screenshot-area) shot area ;;
-    lock) exec swaylock -f -c 0a293d --font "Noto Sans CJK JP" --ring-color 45bcd3 --key-hl-color ffffff --inside-color 10172a --line-uses-inside ;;
+    wake) wake ;;
+    lock) pidof -q swaylock || exec swaylock -f -c 0a293d --font "Noto Sans CJK JP" --ring-color 45bcd3 --key-hl-color ffffff --inside-color 10172a --line-uses-inside ;;
 esac

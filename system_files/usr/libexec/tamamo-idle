@@ -1,0 +1,6 @@
+#!/bin/sh
+wait=${1:-900}
+exec swayidle -w \
+    timeout "$wait" '/usr/libexec/tamamo-key lock' \
+    timeout $((wait + 30)) 'wlopm --off "*"' resume '/usr/libexec/tamamo-key wake' \
+    before-sleep '/usr/libexec/tamamo-key lock'
