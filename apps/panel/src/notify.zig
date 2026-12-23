@@ -1,5 +1,6 @@
 const std = @import("std");
 const tray = @import("tray.zig");
+const Watcher = @import("watcher.zig").Watcher;
 const Sd = tray.Sd;
 const Bus = tray.Bus;
 const Msg = tray.Msg;
@@ -23,6 +24,8 @@ pub const Note = struct {
     action_n: usize = 0,
     clickable: bool = false,
     critical: bool = false,
+    tag: Text(64) = .{},
+    value: ?u8 = null,
     left_ns: ?i64 = null,
 };
 
@@ -59,6 +62,7 @@ pub const Center = struct {
         if (std.c.pipe(&self.pipe) != 0) return null;
         if (sd.add_object(self.bus, null, path, &onCall, self) < 0) return null;
         if (sd.request_name(self.bus, iface, 0) < 0) return null;
+        Watcher.attach(gpa, sd, self.bus);
         const t = std.Thread.spawn(.{}, run, .{self}) catch return null;
         t.detach();
         return self;
@@ -254,6 +258,12 @@ pub const Center = struct {
                         var level: u8 = 1;
                         _ = sd.read_basic(m, 'y', &level);
                         note.critical = level == 2;
+                    } else if (std.mem.eql(u8, sig, "i") and std.mem.eql(u8, key, "value")) {
+                        var v: i32 = 0;
+                        _ = sd.read_basic(m, 'i', &v);
+                        note.value = @intCast(std.math.clamp(v, 0, 100));
+                    } else if (std.mem.eql(u8, sig, "s") and std.mem.eql(u8, key, "x-canonical-private-synchronous")) {
+                        note.tag.set(self.readText(m) orelse "");
                     } else if (std.mem.eql(u8, sig, "s") and std.mem.eql(u8, key, "desktop-entry")) {
                         note.desktop.set(self.readText(m) orelse "");
                     } else if (std.mem.eql(u8, sig, "s") and (std.mem.eql(u8, key, "image-path") or std.mem.eql(u8, key, "image_path"))) {
@@ -273,8 +283,8 @@ pub const Center = struct {
 
         self.lock();
         defer self.unlock();
-        for (self.notes[0..self.note_n]) |*old| if (replaces != 0 and old.id == replaces) {
-            note.id = replaces;
+        for (self.notes[0..self.note_n]) |*old| if ((replaces != 0 and old.id == replaces) or (note.tag.len > 0 and std.mem.eql(u8, old.tag.get(), note.tag.get()))) {
+            note.id = old.id;
             old.* = note;
             self.generation += 1;
             return note.id;

@@ -32,6 +32,7 @@ pub const Sd = struct {
     error_free: *const fn (*Err) callconv(.c) void,
     add_object: *const fn (*Bus, ?*?*Slot, [*:0]const u8, Handler, ?*anyopaque) callconv(.c) c_int,
     is_call: *const fn (*Msg, [*:0]const u8, [*:0]const u8) callconv(.c) c_int,
+    get_sender: *const fn (*Msg) callconv(.c) ?[*:0]const u8,
     new_return: *const fn (*Msg, *?*Msg) callconv(.c) c_int,
     new_signal: *const fn (*Bus, *?*Msg, [*:0]const u8, [*:0]const u8, [*:0]const u8) callconv(.c) c_int,
 
@@ -64,6 +65,7 @@ pub const Sd = struct {
             .{ "error_free", "sd_bus_error_free" },
             .{ "add_object", "sd_bus_add_object" },
             .{ "is_call", "sd_bus_message_is_method_call" },
+            .{ "get_sender", "sd_bus_message_get_sender" },
             .{ "new_return", "sd_bus_message_new_method_return" },
             .{ "new_signal", "sd_bus_message_new_signal" },
         }) |t| {

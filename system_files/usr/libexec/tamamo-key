@@ -1,0 +1,56 @@
+#!/bin/sh
+sink=@DEFAULT_AUDIO_SINK@
+source=@DEFAULT_AUDIO_SOURCE@
+
+show() {
+    notify-send -a tamamo-key -t 1500 -i "$1" -h "string:x-canonical-private-synchronous:$2" ${4:+-h "int:value:$4"} "$3"
+}
+
+volume() {
+    state=$(wpctl get-volume "$sink") || exit 1
+    level=$(printf '%s\n' "$state" | awk '{print int($2 * 100 + 0.5)}')
+    case $state in
+        *MUTED*) show audio-volume-muted volume "音量 ミュート" 0 ;;
+        *) show audio-volume-high volume "音量 $level%" "$level" ;;
+    esac
+}
+
+light() {
+    level=$(brightnessctl -m -c backlight | cut -d, -f4 | tr -d %)
+    [ -n "$level" ] && show video-display-brightness light "明るさ $level%" "$level"
+}
+
+shot() {
+    dir=$(xdg-user-dir PICTURES)/Screenshots
+    file=$dir/$(date +%Y-%m-%d_%H-%M-%S).png
+    mkdir -p "$dir"
+    if [ "$1" = area ]; then
+        area=$(slurp) || exit 0
+        grim -g "$area" "$file" || exit 1
+    else
+        grim "$file" || exit 1
+    fi
+    wl-copy -t image/png < "$file"
+    answer=$(notify-send -a tamamo-key -i "$file" -A default=開く "スクリーンショット" "$(basename "$file")")
+    [ "$answer" = default ] && xdg-open "$file"
+}
+
+case $1 in
+    volume-up) wpctl set-mute "$sink" 0; wpctl set-volume -l 1 "$sink" 5%+; volume ;;
+    volume-down) wpctl set-volume "$sink" 5%-; volume ;;
+    volume-mute) wpctl set-mute "$sink" toggle; volume ;;
+    mic-mute)
+        wpctl set-mute "$source" toggle
+        case $(wpctl get-volume "$source") in
+            *MUTED*) show microphone-sensitivity-muted mic "マイク オフ" ;;
+            *) show microphone-sensitivity-high mic "マイク オン" ;;
+        esac ;;
+    light-up) brightnessctl -q -c backlight set 5%+; light ;;
+    light-down) brightnessctl -q -c backlight -n set 5%-; light ;;
+    play) playerctl play-pause ;;
+    next) playerctl next ;;
+    previous) playerctl previous ;;
+    screenshot) shot ;;
+    screenshot-area) shot area ;;
+    lock) exec swaylock -f -c 0a293d --font "Noto Sans CJK JP" --ring-color 45bcd3 --key-hl-color ffffff --inside-color 10172a --line-uses-inside ;;
+esac

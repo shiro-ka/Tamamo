@@ -193,6 +193,7 @@ const Action = union(enum) {
     last,
     exit,
     spawn: []const u8,
+    key: []const u8,
 };
 
 const Key = struct { obj: *river.XkbBindingV1, mode: Mode, action: Action, on: bool = false };
@@ -221,6 +222,20 @@ const binds = [_]Bind{
     .{ 0xff1b, super_shift, .exit },
     .{ 't', super, .{ .spawn = "tamamo-term" } },
     .{ 'f', super, .{ .spawn = "tamamo-files" } },
+    .{ 0xff1b, super, .{ .key = "lock" } },
+    .{ 0xff61, .{}, .{ .key = "screenshot" } },
+    .{ 0xff61, .{ .shift = true }, .{ .key = "screenshot-area" } },
+    .{ 's', super_shift, .{ .key = "screenshot-area" } },
+    .{ 0x1008ff13, .{}, .{ .key = "volume-up" } },
+    .{ 0x1008ff11, .{}, .{ .key = "volume-down" } },
+    .{ 0x1008ff12, .{}, .{ .key = "volume-mute" } },
+    .{ 0x1008ffb2, .{}, .{ .key = "mic-mute" } },
+    .{ 0x1008ff02, .{}, .{ .key = "light-up" } },
+    .{ 0x1008ff03, .{}, .{ .key = "light-down" } },
+    .{ 0x1008ff14, .{}, .{ .key = "play" } },
+    .{ 0x1008ff31, .{}, .{ .key = "play" } },
+    .{ 0x1008ff17, .{}, .{ .key = "next" } },
+    .{ 0x1008ff16, .{}, .{ .key = "previous" } },
 };
 
 const arrows = [_]struct { [2]u32, Dir }{
@@ -366,7 +381,10 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
             m.renderFinish();
             publish() catch |err| std.log.err("publish: {}", .{err});
         },
-        .session_locked, .session_unlocked => {},
+        .session_locked => {},
+        .session_unlocked => for (seats.items) |s| {
+            s.refocus = true;
+        },
         .window => |e| addWindow(e.id) catch |err| std.log.err("window: {}", .{err}),
         .output => |e| addOutput(e.id) catch |err| std.log.err("output: {}", .{err}),
         .seat => |e| addSeat(e.id) catch |err| std.log.err("seat: {}", .{err}),
@@ -654,6 +672,10 @@ fn act(action: Action) !void {
         .last => if (s.nth(1)) |x| focus(x),
         .exit => if (manager.?.getVersion() >= 4) manager.?.exitSession(),
         .spawn => |cmd| spawn(cmd),
+        .key => |what| {
+            var buf: [64]u8 = undefined;
+            spawn(std.fmt.bufPrint(&buf, "/usr/libexec/tamamo-key {s}", .{what}) catch return);
+        },
     }
 }
 

@@ -847,7 +847,7 @@ fn layoutCards() void {
         card.* = .{ .note = n };
         wrapBody(card, fonts[1], card_w - 2 * card_pad - card_icon - 10 - 30);
         const text_h = @ceil(fonts[0].textHeight()) + 4 + @ceil(fonts[1].textHeight()) * @as(f32, @floatFromInt(card.line_n));
-        card.h = 2 * card_pad + @max(card_icon, text_h) + @as(f32, if (n.action_n > 0) 48 else 0);
+        card.h = 2 * card_pad + @max(card_icon, text_h + @as(f32, if (n.value != null) 10 else 0)) + @as(f32, if (n.action_n > 0) 48 else 0);
     }
 }
 
@@ -915,6 +915,13 @@ fn notesFrame() void {
             var texts = dvui.box(@src(), .{}, .{ .expand = .horizontal });
             defer texts.deinit();
             dvui.labelNoFmt(@src(), n.summary.get(), .{}, .{ .font = fonts[0], .padding = .{}, .margin = .{ .h = 4 }, .expand = .horizontal });
+            if (n.value) |v| {
+                var line = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = 6 }, .background = true, .color_fill = .{ .color = dvui.themeGet().color(.control, .fill) }, .corners = .all(3) });
+                defer line.deinit();
+                var part = line.data().contentRectScale().r;
+                part.w = part.w * @as(f32, @floatFromInt(v)) / 100;
+                if (v > 0) part.fill(.all(3 * line.data().contentRectScale().s), .{ .color = .{ .color = dvui.themeGet().focus } });
+            }
             for (card.lines[0..card.line_n], 0..) |l, k| dvui.labelNoFmt(@src(), n.body.get()[l[0]..l[1]], .{}, .{ .id_extra = k, .font = fonts[1], .padding = .{}, .expand = .horizontal });
         }
         if (n.action_n > 0) {
@@ -1318,8 +1325,8 @@ pub fn main(init: std.process.Init) !void {
     pinned = pins.load(gpa, init.io, home, set.pins);
     watcher = config.Watcher.start(gpa, init.io, home, loaded.?.source, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
-    tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
     if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop) else center = notify.Center.start(gpa, init.io, &wakeLoop);
+    tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
 
     var events: [256]c.SDL_Event = undefined;
     var interrupted = false;
