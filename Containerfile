@@ -26,7 +26,7 @@ COPY --from=tamamo-build /opt/zig /opt/zig
 COPY lib /src/lib
 COPY apps /src/apps
 RUN set -eu; \
-    for a in files panel tank; do \
+    for a in files panel tank term; do \
         cd /src/apps/$a; \
         /opt/zig/zig build -fsys=sdl3 -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
     done

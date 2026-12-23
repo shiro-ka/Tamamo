@@ -763,7 +763,7 @@ fn findInPath(gpa: std.mem.Allocator, name: []const u8) ?[]u8 {
     return null;
 }
 
-const terminals = [_][]const u8{ "xdg-terminal-exec", "konsole", "ptyxis", "kgx", "gnome-terminal", "foot", "alacritty", "kitty", "wezterm", "xterm" };
+const terminals = [_][]const u8{ "xdg-terminal-exec", "tamamo-term", "konsole", "ptyxis", "kgx", "gnome-terminal", "foot", "alacritty", "kitty", "wezterm", "xterm" };
 
 fn openTerminal(gpa: std.mem.Allocator) !void {
     const target = if (singleMarked()) |entry| (if (entry.is_dir) try std.fs.path.join(gpa, &.{ current_path, entry.name }) else try gpa.dupe(u8, current_path)) else try gpa.dupe(u8, current_path);

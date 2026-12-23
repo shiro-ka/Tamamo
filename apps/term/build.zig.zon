@@ -1,0 +1,18 @@
+.{
+    .name = .tamamo_term,
+    .version = "0.0.0",
+    .fingerprint = 0x87ffc924b4277f0f,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .dvui = .{
+            .url = "git+https://github.com/david-vanderson/dvui#63b0daab77ffc1b2f4bbb8588af6d363d7228c37",
+            .hash = "dvui-0.6.0-dev-AQFJmeIeBAGCBIqjnkJa-dJVdXPaM_DIxXtTLgfVaEdN",
+        },
+        .tamamo_theme = .{ .path = "../../lib/theme" },
+        .ghostty = .{
+            .url = "https://github.com/ghostty-org/ghostty/archive/d898337d17433100ae042a47a91934160f80c758.tar.gz",
+            .hash = "ghostty-1.4.1-dev-5UdBCzH-sAVI3bkU-K0aLsu_rrp2qm2nXne3Com88L7F",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

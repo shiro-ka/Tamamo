@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Tamamo Term
+Exec=tamamo-term
+Icon=utilities-terminal
+Categories=System;TerminalEmulator;

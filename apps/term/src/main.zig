@@ -1,0 +1,778 @@
+const std = @import("std");
+const dvui = @import("dvui");
+const vt = @import("ghostty-vt");
+const tamamo_theme = @import("tamamo_theme");
+const keys = @import("keys.zig");
+const Pty = @import("pty.zig").Pty;
+const sdl = dvui.backend.c;
+
+pub const dvui_app: dvui.App = .{
+    .config = .{ .options = .{
+        .size = .{ .w = 860, .h = 540 },
+        .title = "Tamamo Term",
+        .org = "shiro-ka",
+        .app = "tamamo-term",
+        .window_init_options = .{ .keybinds_zoom = false },
+    } },
+    .initFn = init,
+    .frameFn = frame,
+    .deinitFn = deinit,
+};
+
+pub fn main(main_init: std.process.Init) !u8 {
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-term");
+    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
+    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
+    const args = try main_init.minimal.args.toSlice(main_init.arena.allocator());
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "-e") or std.mem.eql(u8, args[i], "--")) {
+            command = args[i + 1 ..];
+            break;
+        } else if (std.mem.eql(u8, args[i], "--workdir") and i + 1 < args.len) {
+            i += 1;
+            workdir = args[i];
+        }
+    }
+    return dvui.App.main(main_init);
+}
+pub const panic = dvui.App.panic;
+pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
+
+const Stream = vt.TerminalStream;
+
+const mono_family = "Tamamo Mono";
+const bold_family = "Tamamo Mono Bold";
+const symbol_family = "Tamamo Symbols";
+const font_dir = "/usr/share/fonts/";
+const mono_path = font_dir ++ "google-noto/NotoSansMono-Regular.ttf";
+const bold_path = font_dir ++ "google-noto/NotoSansMono-Bold.ttf";
+const symbol_path = font_dir ++ "google-noto/NotoSansSymbols2-Regular.ttf";
+
+const pad: f32 = 6;
+const hold_limit_ns = 1 * std.time.ns_per_s;
+const click_ms = 400;
+const default_font: f32 = 13;
+const min_font: f32 = 8;
+const max_font: f32 = 40;
+
+var command: []const [:0]const u8 = &.{};
+var workdir: ?[:0]const u8 = null;
+
+var app_win: *dvui.Window = undefined;
+var theme: tamamo_theme.Tokens = undefined;
+var has_symbols = false;
+var font_size: f32 = default_font;
+
+var lock: std.Io.Mutex = .init;
+var term: vt.Terminal = undefined;
+var stream: Stream = undefined;
+var pty: Pty = undefined;
+var view: vt.RenderState = .empty;
+var cell_px: [2]u32 = .{ 8, 16 };
+var woken: std.atomic.Value(bool) = .init(false);
+var exited: std.atomic.Value(bool) = .init(false);
+var title_dirty: std.atomic.Value(bool) = .init(false);
+
+var hold_since: ?i128 = null;
+var preedit: std.ArrayList(u8) = .empty;
+var drop_text = false;
+var wheel_rest: f32 = 0;
+var last_mouse_cell: ?vt.Coordinate = null;
+var held_button: ?vt.input.MouseButton = null;
+var anchor: ?struct { pin: *vt.Pin, screen: *vt.Screen } = null;
+var clicks: u8 = 0;
+var last_click_ms: u64 = 0;
+var last_click_cell: vt.Coordinate = .{ .x = 0, .y = 0 };
+
+const word_ends = [_]u21{ 0, ' ', '\t', '\'', '"', '│', '`', '|', ':', ';', ',', '(', ')', '[', ']', '{', '}', '<', '>', '$', '「', '」', '、', '。', '　' };
+
+fn rgb(c: dvui.Color) vt.color.RGB {
+    return .{ .r = c.r, .g = c.g, .b = c.b };
+}
+
+fn init(win: *dvui.Window) !void {
+    const gpa = win.gpa;
+    app_win = win;
+    theme = try tamamo_theme.apply(win, dvui.io);
+    try dvui.addFont(mono_family, try readFont(gpa, mono_path), gpa);
+    try dvui.addFont(bold_family, try readFont(gpa, bold_path), gpa);
+    if (readFont(gpa, symbol_path)) |bytes| {
+        try dvui.addFont(symbol_family, bytes, gpa);
+        has_symbols = true;
+    } else |_| {}
+
+    term = try .init(dvui.io, gpa, .{
+        .cols = 80,
+        .rows = 24,
+        .max_scrollback_bytes = 10_000_000,
+        .colors = .{
+            .background = .init(rgb(theme.bg)),
+            .foreground = .init(rgb(theme.text)),
+            .cursor = .init(rgb(theme.accent)),
+            .palette = .default,
+        },
+    });
+    stream = term.vtStream();
+    stream.handler.effects = .readonly;
+    stream.handler.effects.write_pty = onWrite;
+    stream.handler.effects.size = onSize;
+    stream.handler.effects.title_changed = onTitle;
+    stream.handler.effects.color_scheme = onScheme;
+    stream.handler.effects.device_attributes = onAttributes;
+    stream.handler.effects.xtversion = onVersion;
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const shell: [:0]const u8 = if (std.c.getenv("SHELL")) |s| std.mem.span(s) else "/bin/bash";
+    pty = try .spawn(arena_state.allocator(), if (command.len > 0) command else &.{shell}, workdir, &.{
+        "TERM=xterm-256color",
+        "COLORTERM=truecolor",
+        "TERM_PROGRAM=tamamo-term",
+    }, .{ .cols = 80, .rows = 24 });
+    (try std.Thread.spawn(.{}, readLoop, .{})).detach();
+}
+
+fn readFont(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(dvui.io, path, gpa, .limited(16 << 20));
+}
+
+fn deinit(_: *dvui.Window) void {
+    if (!exited.load(.acquire)) pty.hangup();
+}
+
+fn readLoop() void {
+    var buf: [32768]u8 = undefined;
+    while (true) {
+        const n = pty.read(&buf);
+        if (n == 0) break;
+        lock.lockUncancelable(dvui.io);
+        stream.nextSlice(buf[0..n]);
+        lock.unlock(dvui.io);
+        wake();
+    }
+    _ = std.c.waitpid(pty.pid, null, 0);
+    exited.store(true, .release);
+    dvui.refresh(app_win, @src(), null);
+}
+
+fn wake() void {
+    if (!woken.swap(true, .acq_rel)) dvui.refresh(app_win, @src(), null);
+}
+
+fn onWrite(_: *Stream.Handler, bytes: []const u8) void {
+    pty.write(bytes);
+}
+
+fn onSize(_: *Stream.Handler) ?vt.size_report.Size {
+    return .{ .rows = term.rows, .columns = term.cols, .cell_width = cell_px[0], .cell_height = cell_px[1] };
+}
+
+fn onTitle(_: *Stream.Handler) void {
+    title_dirty.store(true, .release);
+}
+
+fn onScheme(_: *Stream.Handler) ?vt.device_status.ColorScheme {
+    return .dark;
+}
+
+fn onAttributes(_: *Stream.Handler) vt.device_attributes.Attributes {
+    return .{};
+}
+
+fn onVersion(_: *Stream.Handler) []const u8 {
+    return "tamamo-term";
+}
+
+fn toBottom() void {
+    lock.lockUncancelable(dvui.io);
+    defer lock.unlock(dvui.io);
+    term.screens.active.clearSelection();
+    term.scrollViewport(.bottom);
+}
+
+fn sendText(text: []const u8) void {
+    if (text.len == 0) return;
+    toBottom();
+    pty.write(text);
+}
+
+fn pasteText(gpa: std.mem.Allocator, raw: [*c]u8) void {
+    if (raw == null) return;
+    defer sdl.SDL_free(raw);
+    const text = gpa.dupe(u8, std.mem.span(@as([*:0]u8, @ptrCast(raw)))) catch return;
+    defer gpa.free(text);
+    if (text.len == 0) return;
+    lock.lockUncancelable(dvui.io);
+    const opts: vt.input.PasteOptions = .fromTerminal(&term);
+    lock.unlock(dvui.io);
+    toBottom();
+    for (vt.input.encodePaste(text, opts)) |part| pty.write(part);
+}
+
+fn copySelection(gpa: std.mem.Allocator, primary: bool) void {
+    lock.lockUncancelable(dvui.io);
+    const screen = term.screens.active;
+    const text: ?[:0]const u8 = if (screen.selection) |sel| screen.selectionString(gpa, .{ .sel = sel }) catch null else null;
+    lock.unlock(dvui.io);
+    const t = text orelse return;
+    defer gpa.free(t);
+    if (t.len == 0) return;
+    if (primary) _ = sdl.SDL_SetPrimarySelectionText(t.ptr) else _ = sdl.SDL_SetClipboardText(t.ptr);
+}
+
+fn zoom(size: f32) void {
+    font_size = std.math.clamp(size, min_font, max_font);
+    dvui.refresh(null, @src(), null);
+}
+
+fn scrollBy(rows: isize) void {
+    lock.lockUncancelable(dvui.io);
+    term.scrollViewport(.{ .delta = rows });
+    lock.unlock(dvui.io);
+    dvui.refresh(null, @src(), null);
+}
+
+fn shortcut(gpa: std.mem.Allocator, ke: dvui.Event.Key) bool {
+    const ctrl = ke.mod.control();
+    const shift = ke.mod.shift();
+    if (ke.mod.alt() or ke.mod.command()) return false;
+    if (ctrl and shift) switch (ke.code) {
+        .c => copySelection(gpa, false),
+        .v => pasteText(gpa, sdl.SDL_GetClipboardText()),
+        .n => openWindow(gpa),
+        .equal, .semicolon => zoom(font_size + 1),
+        else => return false,
+    } else if (ctrl) switch (ke.code) {
+        .equal, .kp_add => zoom(font_size + 1),
+        .minus, .kp_subtract => zoom(font_size - 1),
+        .zero, .kp_0 => zoom(default_font),
+        else => return false,
+    } else if (shift) switch (ke.code) {
+        .page_up => scrollBy(-@as(isize, @max(1, view.rows -| 1))),
+        .page_down => scrollBy(@max(1, view.rows -| 1)),
+        .insert => pasteText(gpa, sdl.SDL_GetPrimarySelectionText()),
+        else => return false,
+    } else return false;
+    return true;
+}
+
+fn openWindow(gpa: std.mem.Allocator) void {
+    var link: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&link, "/proc/{d}/cwd", .{pty.pid}) catch return;
+    const cwd = std.Io.Dir.cwd().realPathFileAlloc(dvui.io, path, gpa) catch return;
+    defer gpa.free(cwd);
+    const child = std.process.spawn(dvui.io, .{
+        .argv = &.{ "/proc/self/exe", "--workdir", cwd },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return;
+    (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
+}
+
+fn reap(child: std.process.Child) void {
+    var c = child;
+    _ = c.wait(dvui.io) catch {};
+}
+
+fn onKey(gpa: std.mem.Allocator, ke: dvui.Event.Key) void {
+    if (preedit.items.len > 0) return;
+    if (ke.action != .up) {
+        drop_text = false;
+        if (shortcut(gpa, ke)) {
+            drop_text = true;
+            return;
+        }
+    }
+    if (keys.makesText(ke)) return;
+    lock.lockUncancelable(dvui.io);
+    const opts: vt.input.KeyEncodeOptions = .fromTerminal(&term);
+    lock.unlock(dvui.io);
+    var buf: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    keys.encode(&w, ke, opts) catch return;
+    if (w.end == 0) return;
+    if (ke.action != .up and !ke.code.isModifier()) drop_text = true;
+    sendText(w.buffered());
+}
+
+fn onText(gpa: std.mem.Allocator, te: dvui.Event.Text) void {
+    switch (te.action) {
+        .value => |v| {
+            preedit.clearRetainingCapacity();
+            if (v.selected) {
+                preedit.appendSlice(gpa, v.txt) catch {};
+            } else if (!drop_text) sendText(v.txt);
+        },
+        .selection => {},
+    }
+}
+
+const Grid = struct {
+    origin: dvui.Point.Physical,
+    w: f32,
+    h: f32,
+    cols: u16,
+    rows: u16,
+
+    fn cell(self: Grid, p: dvui.Point.Physical) vt.Coordinate {
+        const x = std.math.clamp((p.x - self.origin.x) / self.w, 0, @as(f32, @floatFromInt(self.cols - 1)));
+        const y = std.math.clamp((p.y - self.origin.y) / self.h, 0, @as(f32, @floatFromInt(self.rows - 1)));
+        return .{ .x = @intFromFloat(@floor(x)), .y = @intFromFloat(@floor(y)) };
+    }
+
+    fn rect(self: Grid, x: usize, y: usize, n: usize) dvui.Rect.Physical {
+        return .{
+            .x = self.origin.x + @as(f32, @floatFromInt(x)) * self.w,
+            .y = self.origin.y + @as(f32, @floatFromInt(y)) * self.h,
+            .w = @as(f32, @floatFromInt(n)) * self.w,
+            .h = self.h,
+        };
+    }
+};
+
+fn sendMouse(grid: Grid, action: vt.input.MouseAction, button: ?vt.input.MouseButton, mod: dvui.enums.Mod, p: dvui.Point.Physical) bool {
+    if (mod.shift()) return false;
+    lock.lockUncancelable(dvui.io);
+    var opts: vt.input.MouseEncodeOptions = .fromTerminal(&term, .{
+        .screen = .{ .width = @intFromFloat(grid.w * @as(f32, @floatFromInt(grid.cols))), .height = @intFromFloat(grid.h * @as(f32, @floatFromInt(grid.rows))) },
+        .cell = .{ .width = cell_px[0], .height = cell_px[1] },
+        .padding = .{},
+    });
+    lock.unlock(dvui.io);
+    if (opts.event == .none) return false;
+    opts.any_button_pressed = held_button != null;
+    opts.last_cell = &last_mouse_cell;
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    vt.input.encodeMouse(&w, .{
+        .action = action,
+        .button = button,
+        .mods = keys.mods(mod),
+        .pos = .{ .x = p.x - grid.origin.x, .y = p.y - grid.origin.y },
+    }, opts) catch return true;
+    pty.write(w.buffered());
+    return true;
+}
+
+fn wheel(grid: Grid, me: dvui.Event.Mouse, amount: f32) void {
+    wheel_rest += amount / @max(1, grid.h);
+    const lines: isize = @intFromFloat(@trunc(wheel_rest));
+    if (lines == 0) return;
+    wheel_rest -= @floatFromInt(lines);
+    const up = lines > 0;
+    if (sendMouse(grid, .press, if (up) .four else .five, me.mod, me.p)) return;
+    lock.lockUncancelable(dvui.io);
+    const arrows = term.screens.active_key == .alternate and term.modes.get(.mouse_alternate_scroll);
+    const app_keys = term.modes.get(.cursor_keys);
+    lock.unlock(dvui.io);
+    if (!arrows) return scrollBy(-lines);
+    const seq = if (app_keys) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
+    for (0..@min(@abs(lines), 20)) |_| pty.write(seq);
+}
+
+fn dropAnchor() void {
+    const a = anchor orelse return;
+    anchor = null;
+    if (a.screen == term.screens.active) a.screen.pages.untrackPin(a.pin);
+}
+
+fn pressSelect(at: vt.Coordinate, shift: bool) void {
+    const now = sdl.SDL_GetTicks();
+    clicks = if (now - last_click_ms < click_ms and at.x == last_click_cell.x and at.y == last_click_cell.y) clicks % 3 + 1 else 1;
+    last_click_ms = now;
+    last_click_cell = at;
+
+    lock.lockUncancelable(dvui.io);
+    defer lock.unlock(dvui.io);
+    const screen = term.screens.active;
+    const pin = screen.pages.pin(.{ .viewport = at }) orelse return;
+    if (shift and anchor != null and anchor.?.screen == screen) {
+        screen.select(.init(anchor.?.pin.*, pin, false)) catch {};
+        return;
+    }
+    dropAnchor();
+    anchor = .{ .pin = screen.pages.trackPin(pin) catch return, .screen = screen };
+    screen.select(switch (clicks) {
+        2 => screen.selectWord(pin, &word_ends),
+        3 => screen.selectLine(.{ .pin = pin }),
+        else => null,
+    }) catch {};
+}
+
+fn dragSelect(at: vt.Coordinate) void {
+    lock.lockUncancelable(dvui.io);
+    defer lock.unlock(dvui.io);
+    const a = anchor orelse return;
+    const screen = term.screens.active;
+    if (a.screen != screen or clicks != 1) return;
+    const pin = screen.pages.pin(.{ .viewport = at }) orelse return;
+    if (screen.selection == null and pin.eql(a.pin.*)) return;
+    screen.select(.init(a.pin.*, pin, false)) catch {};
+}
+
+fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvui.Event.Mouse, grid: Grid) void {
+    const button: ?vt.input.MouseButton = switch (me.button) {
+        .left => .left,
+        .middle => .middle,
+        .right => .right,
+        else => null,
+    };
+    switch (me.action) {
+        .focus => {
+            e.handle(@src(), wd);
+            dvui.focusWidget(wd.id, null, e.num);
+        },
+        .press => {
+            const b = button orelse return;
+            e.handle(@src(), wd);
+            dvui.captureMouse(wd, e.num);
+            held_button = b;
+            if (sendMouse(grid, .press, b, me.mod, me.p)) return;
+            switch (b) {
+                .left => pressSelect(grid.cell(me.p), me.mod.shift()),
+                .middle => pasteText(gpa, sdl.SDL_GetPrimarySelectionText()),
+                else => {},
+            }
+            dvui.refresh(null, @src(), wd.id);
+        },
+        .release => {
+            const b = button orelse return;
+            if (!dvui.captured(wd.id)) return;
+            e.handle(@src(), wd);
+            dvui.captureMouse(null, e.num);
+            held_button = null;
+            if (sendMouse(grid, .release, b, me.mod, me.p)) return;
+            if (b == .left) copySelection(gpa, true);
+        },
+        .motion => {
+            if (sendMouse(grid, .motion, held_button, me.mod, me.p)) {
+                e.handle(@src(), wd);
+                return;
+            }
+            if (held_button != .left or !dvui.captured(wd.id)) return;
+            e.handle(@src(), wd);
+            const bottom = grid.origin.y + grid.h * @as(f32, @floatFromInt(grid.rows));
+            if (me.p.y < grid.origin.y) scrollBy(-1) else if (me.p.y > bottom) scrollBy(1);
+            dragSelect(grid.cell(me.p));
+            dvui.refresh(null, @src(), wd.id);
+        },
+        .wheel_y => |dy| {
+            e.handle(@src(), wd);
+            wheel(grid, me, dy);
+        },
+        .position => dvui.cursorSet(.ibeam),
+        else => {},
+    }
+}
+
+fn frame() !dvui.App.Result {
+    if (exited.load(.acquire)) return .close;
+    woken.store(false, .release);
+    const gpa = dvui.currentWindow().gpa;
+
+    var box = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .all(pad), .background = true, .color_fill = .{ .color = theme.bg }, .corners = .all(0) });
+    defer box.deinit();
+    const wd = box.data();
+    dvui.tabIndexSet(wd.id, null, null);
+    if (dvui.focusedWidgetId() == null) dvui.focusWidget(wd.id, null, null);
+    const focused = dvui.focusedWidgetId() == wd.id and sdl.SDL_GetKeyboardFocus() != null;
+
+    const mono: dvui.Font = .find(.{ .family = mono_family, .size = font_size });
+    const rs = wd.contentRectScale();
+    const m = mono.textSize("MMMMMMMMMM");
+    const cw = @max(1, @round(m.w * rs.s / 10));
+    const ch = @max(1, @round(m.h * rs.s));
+    const grid: Grid = .{
+        .origin = .{ .x = @round(rs.r.x), .y = @round(rs.r.y) },
+        .w = cw,
+        .h = ch,
+        .cols = @intFromFloat(std.math.clamp(@floor(rs.r.w / cw), 2, 2000)),
+        .rows = @intFromFloat(std.math.clamp(@floor(rs.r.h / ch), 1, 1000)),
+    };
+    try fitTerminal(grid);
+
+    drop_text = false;
+    for (dvui.events()) |*e| {
+        if (!dvui.eventMatchSimple(e, wd)) continue;
+        switch (e.evt) {
+            .key => |ke| {
+                e.handle(@src(), wd);
+                onKey(gpa, ke);
+            },
+            .text => |te| {
+                e.handle(@src(), wd);
+                onText(gpa, te);
+            },
+            .mouse => |me| onMouse(gpa, wd, e, me, grid),
+            else => {},
+        }
+    }
+
+    {
+        lock.lockUncancelable(dvui.io);
+        defer lock.unlock(dvui.io);
+        const now = dvui.frameTimeNS();
+        const holding = term.modes.get(.synchronized_output);
+        if (!holding) hold_since = null else if (hold_since == null) hold_since = now;
+        if (holding and now - hold_since.? < hold_limit_ns) {
+            dvui.timer(wd.id, 100_000);
+        } else try view.beginUpdate(gpa, &term);
+        if (title_dirty.swap(false, .acq_rel)) {
+            _ = sdl.SDL_SetWindowTitle(dvui.backend.c.SDL_GetKeyboardFocus() orelse firstWindow(), if (term.getTitle()) |t| t.ptr else "Tamamo Term");
+        }
+    }
+    view.endUpdate();
+    const fonts: Fonts = try .init(font_size, rs.s);
+    try draw(wd, grid, &fonts, focused);
+    return .ok;
+}
+
+fn firstWindow() ?*sdl.SDL_Window {
+    var n: c_int = 0;
+    const list = sdl.SDL_GetWindows(&n) orelse return null;
+    defer sdl.SDL_free(@ptrCast(list));
+    return if (n > 0) list[0] else null;
+}
+
+fn fitTerminal(grid: Grid) !void {
+    const cell: [2]u32 = .{ @intFromFloat(grid.w), @intFromFloat(grid.h) };
+    if (term.cols == grid.cols and term.rows == grid.rows and std.meta.eql(cell, cell_px)) return;
+    cell_px = cell;
+    {
+        lock.lockUncancelable(dvui.io);
+        defer lock.unlock(dvui.io);
+        try stream.handler.resize(.{ .cols = grid.cols, .rows = grid.rows, .cell_size_px = .{ .width = cell[0], .height = cell[1] } });
+    }
+    pty.resize(.{
+        .cols = grid.cols,
+        .rows = grid.rows,
+        .width = @intCast(@min(65535, cell[0] * grid.cols)),
+        .height = @intCast(@min(65535, cell[1] * grid.rows)),
+    });
+}
+
+fn color(c: vt.color.RGB) dvui.Color {
+    return .{ .r = c.r, .g = c.g, .b = c.b };
+}
+
+const Look = struct {
+    fg: dvui.Color,
+    bg: ?dvui.Color,
+    bold: bool = false,
+    underline: bool = false,
+    strike: bool = false,
+    hidden: bool = false,
+};
+
+fn lookOf(cell: *const vt.RenderState.Cell, selected: bool) Look {
+    const default_style: vt.Style = .{};
+    const style = if (cell.raw.style_id != 0) &cell.style else &default_style;
+    const pal = &view.colors.palette;
+    var fg = color(style.fg(.{ .default = view.colors.foreground, .palette = pal }));
+    var bg: ?dvui.Color = if (style.bg(&cell.raw, pal)) |c| color(c) else null;
+    if (style.flags.inverse) {
+        const old = fg;
+        fg = bg orelse color(view.colors.background);
+        bg = old;
+    }
+    if (style.flags.faint) fg = fg.lerp(bg orelse color(view.colors.background), 0.45);
+    if (selected) bg = theme.accent_tint;
+    return .{
+        .fg = fg,
+        .bg = bg,
+        .bold = style.flags.bold,
+        .underline = style.flags.underline != .none,
+        .strike = style.flags.strikethrough,
+        .hidden = style.flags.invisible,
+    };
+}
+
+const Face = enum(u8) { mono, bold, cjk, symbols };
+
+var face_of: std.AutoHashMapUnmanaged(u32, Face) = .empty;
+
+const Fonts = struct {
+    list: [4]dvui.Font,
+    entries: [4]*dvui.Font.Cache.Entry,
+    scale: f32,
+
+    fn init(size: f32, scale: f32) !Fonts {
+        const mono: dvui.Font = .find(.{ .family = mono_family, .size = size });
+        var self: Fonts = .{
+            .list = .{ mono, mono.withFamily(bold_family), mono.withFamily(theme.font_family), if (has_symbols) mono.withFamily(symbol_family) else mono },
+            .entries = undefined,
+            .scale = scale,
+        };
+        for (self.list) |f| _ = try dvui.fontCacheGet(f.withSize(size * scale));
+        for (self.list, &self.entries) |f, *e| e.* = try dvui.fontCacheGet(f.withSize(size * scale));
+        return self;
+    }
+
+    fn face(self: *const Fonts, cp: u21, bold: bool) Face {
+        const first: Face = if (bold) .bold else .mono;
+        if (cp < 0x80) return first;
+        const gpa = dvui.currentWindow().gpa;
+        const key = @as(u32, cp) << 1 | @intFromBool(bold);
+        if (face_of.get(key)) |f| return f;
+        const found: Face = for ([_]Face{ first, .cjk, .symbols }) |f| {
+            if (dvui.c.FT_Get_Char_Index(self.entries[@backingInt(f)].face, cp) != 0) break f;
+        } else first;
+        face_of.put(gpa, key, found) catch {};
+        return found;
+    }
+
+    fn advance(self: *const Fonts, f: Face, cp: u21) f32 {
+        const gi = self.entries[@backingInt(f)].glyphInfoGetOrReplacement(dvui.currentWindow().gpa, cp) catch return 0;
+        return gi.advance;
+    }
+
+    fn draw(self: *const Fonts, f: Face, str: []const u8, r: dvui.Rect.Physical, fg: dvui.Color) !void {
+        const entry = self.entries[@backingInt(f)];
+        try dvui.renderText(.{
+            .font = self.list[@backingInt(f)],
+            .text = str,
+            .rs = .{ .r = r, .s = self.scale },
+            .p = .{ .x = r.x, .y = r.y + @round((r.h - entry.height) / 2) },
+            .color = fg,
+            .kerning = false,
+        });
+    }
+};
+
+fn warmGlyphs(fonts: *const Fonts) void {
+    const range = view.rowDataRange();
+    for (view.row_data.items(.cells)[range.start..range.end]) |cells| {
+        for (cells.items(.raw), cells.items(.style), cells.items(.grapheme)) |raw, style, extra| {
+            const cp = raw.codepoint();
+            if (cp < 0x80 and !raw.hasGrapheme()) continue;
+            const f = fonts.face(cp, raw.style_id != 0 and style.flags.bold);
+            _ = fonts.advance(f, cp);
+            if (raw.hasGrapheme()) for (extra) |g| {
+                _ = fonts.advance(f, g);
+            };
+        }
+    }
+    const list = (std.unicode.Utf8View.init(preedit.items) catch return);
+    var it = list.iterator();
+    while (it.nextCodepoint()) |cp| _ = fonts.advance(fonts.face(cp, false), cp);
+}
+
+fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !void {
+    const scale = fonts.scale;
+    warmGlyphs(fonts);
+    const arena = dvui.currentWindow().arena();
+    const range = view.rowDataRange();
+    const rows = view.row_data.slice();
+    const cursor = if (view.cursor.visible) view.cursor.viewport else null;
+    const line_w = @max(1, @round(scale));
+    const bg_all = color(view.colors.background);
+    if (!std.meta.eql(bg_all, theme.bg)) wd.borderRectScale().r.fill(.{}, .{ .color = .{ .color = bg_all } });
+
+    for (range.start..range.end) |i| {
+        const y: usize = @intCast(@max(0, view.viewportY(i)));
+        if (y >= grid.rows) break;
+        const sel = rows.items(.selection)[i];
+        const cells = rows.items(.cells)[i].slice();
+        const n = @min(cells.len, grid.cols);
+
+        var x: usize = 0;
+        while (x < n) {
+            const bg = lookOf(&cells.get(x), inside(sel, x)).bg;
+            var end = x + 1;
+            while (end < n and std.meta.eql(lookOf(&cells.get(end), inside(sel, end)).bg, bg)) end += 1;
+            if (bg) |c| grid.rect(x, y, end - x).fill(.{}, .{ .color = .{ .color = c } });
+            x = end;
+        }
+
+        const cur_x: ?usize = if (cursor) |c| (if (c.y == y) @as(usize, c.x) - @intFromBool(c.wide_tail and c.x > 0) else null) else null;
+        const block = focused and view.cursor.visual_style == .block and preedit.items.len == 0;
+        if (cur_x) |cx| if (cx < n) {
+            const wide: usize = if (cells.get(cx).raw.wide == .wide) 2 else 1;
+            const r = grid.rect(cx, y, wide);
+            const c = if (view.colors.cursor) |v| color(v) else theme.accent;
+            if (block) {
+                r.fill(.{}, .{ .color = .{ .color = c } });
+            } else if (!focused) {
+                r.insetAll(line_w / 2).stroke(.{}, .{ .thickness = line_w, .color = .{ .color = c }, .closed = true });
+            } else switch (view.cursor.visual_style) {
+                .underline => (dvui.Rect.Physical{ .x = r.x, .y = r.y + r.h - 2 * line_w, .w = r.w, .h = 2 * line_w }).fill(.{}, .{ .color = .{ .color = c } }),
+                else => (dvui.Rect.Physical{ .x = r.x, .y = r.y, .w = 2 * line_w, .h = r.h }).fill(.{}, .{ .color = .{ .color = c } }),
+            }
+        };
+
+        x = 0;
+        while (x < n) {
+            const cell = cells.get(x);
+            var look = lookOf(&cell, inside(sel, x));
+            const on_cursor = block and cur_x == x;
+            if (on_cursor) look.fg = bg_all;
+            const first = cell.raw.codepoint();
+            const width: usize = if (cell.raw.wide == .wide) 2 else 1;
+            var buf: std.ArrayList(u8) = .empty;
+            var end = x + width;
+            var cp_buf: [4]u8 = undefined;
+            if (first >= 0x20 and first < 0x7f and width == 1 and !cell.raw.hasGrapheme()) {
+                try buf.append(arena, @intCast(first));
+                while (!on_cursor and end < n and !(block and cur_x == end)) : (end += 1) {
+                    const next = cells.get(end);
+                    const cp = next.raw.codepoint();
+                    if (next.raw.wide != .narrow or next.raw.hasGrapheme()) break;
+                    if (cp != 0 and (cp < 0x20 or cp >= 0x7f)) break;
+                    if (!std.meta.eql(lookOf(&next, inside(sel, end)), look)) break;
+                    try buf.append(arena, if (cp == 0) ' ' else @intCast(cp));
+                }
+            } else if (first > 0x20 and first != 0x10EEEE) {
+                try buf.appendSlice(arena, cp_buf[0 .. std.unicode.utf8Encode(first, &cp_buf) catch 0]);
+                if (cell.raw.hasGrapheme()) for (cell.grapheme) |g| {
+                    if (g == 0xFE0E or g == 0xFE0F or g == 0x200D) continue;
+                    try buf.appendSlice(arena, cp_buf[0 .. std.unicode.utf8Encode(g, &cp_buf) catch 0]);
+                };
+            }
+            const r = grid.rect(x, y, end - x);
+            const shown = std.mem.trimEnd(u8, buf.items, " ");
+            if (shown.len > 0 and !look.hidden) try drawCells(fonts, fonts.face(first, look.bold), shown, first, width, r, look.fg);
+            if (look.underline) (dvui.Rect.Physical{ .x = r.x, .y = r.y + r.h - 2 * line_w, .w = r.w, .h = line_w }).fill(.{}, .{ .color = .{ .color = look.fg } });
+            if (look.strike) (dvui.Rect.Physical{ .x = r.x, .y = r.y + @round(r.h * 0.55), .w = r.w, .h = line_w }).fill(.{}, .{ .color = .{ .color = look.fg } });
+            x = end;
+        }
+    }
+
+    const at = if (view.cursor.viewport) |c| grid.rect(c.x, c.y, 1) else grid.rect(0, 0, 1);
+    if (focused) dvui.wantTextInput(at.toNatural());
+    if (preedit.items.len > 0) try drawPreedit(grid, fonts, at, line_w);
+}
+
+fn drawCells(fonts: *const Fonts, f: Face, str: []const u8, first: u21, width: usize, r: dvui.Rect.Physical, fg: dvui.Color) !void {
+    var box = r;
+    if (width == 2) box.x += @round((r.w - fonts.advance(f, first)) / 2);
+    try fonts.draw(f, str, box, fg);
+}
+
+fn drawPreedit(grid: Grid, fonts: *const Fonts, at: dvui.Rect.Physical, line_w: f32) !void {
+    var total: usize = 0;
+    var it = (std.unicode.Utf8View.init(preedit.items) catch return).iterator();
+    while (it.nextCodepoint()) |cp| total += vt.unicode.codepointWidth(cp);
+    if (total == 0) return;
+    const right = grid.origin.x + grid.w * @as(f32, @floatFromInt(grid.cols));
+    var r = at;
+    r.w = grid.w * @as(f32, @floatFromInt(total));
+    r.x = @max(grid.origin.x, @min(r.x, right - r.w));
+    r.fill(.{}, .{ .color = .{ .color = theme.item } });
+    (dvui.Rect.Physical{ .x = r.x, .y = r.y + r.h - 2 * line_w, .w = r.w, .h = 2 * line_w }).fill(.{}, .{ .color = .{ .color = theme.accent } });
+    it = (std.unicode.Utf8View.init(preedit.items) catch return).iterator();
+    var x = r.x;
+    while (it.nextCodepointSlice()) |s| {
+        const cp = std.unicode.utf8Decode(s) catch continue;
+        const cells: usize = vt.unicode.codepointWidth(cp);
+        const w = grid.w * @as(f32, @floatFromInt(cells));
+        try drawCells(fonts, fonts.face(cp, false), s, cp, cells, .{ .x = x, .y = r.y, .w = w, .h = r.h }, theme.text);
+        x += w;
+    }
+}
+
+fn inside(sel: ?[2]u16, x: usize) bool {
+    const s = sel orelse return false;
+    return x >= s[0] and x <= s[1];
+}
