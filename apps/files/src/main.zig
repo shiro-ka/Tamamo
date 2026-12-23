@@ -2592,24 +2592,25 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 continue;
             }
             dvui.icon(@src(), shown, entryIcon(entry), .{ .fill_color = .{ .color = iconColor(entry.is_dir, is_marked) } }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = font.size * 1.25, .h = font.size * 1.25 }, .margin = .{ .x = 2, .w = 6 } });
-            dvui.label(@src(), "{s}", .{shown}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .style = row_style, .padding = .{ .x = 4, .y = 2, .w = 4, .h = 2 } });
             var buf_a: [64]u8 = undefined;
             var buf_b: [64]u8 = undefined;
             switch (view) {
                 .folder => {
-                    dvui.label(@src(), "{s}", .{shortDate(&buf_a, entry.mtime)}, .{ .font = small, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
-                    dvui.label(@src(), "{s}", .{if (entry.is_dir) "" else sizeText(&buf_b, entry.size)}, .{ .font = small, .gravity_y = 0.5, .min_size_content = .{ .w = 70 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    dvui.label(@src(), "{s}", .{if (entry.is_dir) "" else sizeText(&buf_b, entry.size)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 70 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    dvui.label(@src(), "{s}", .{shortDate(&buf_a, entry.mtime)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
                 },
                 .trash => {
                     const folder = std.fs.path.dirname(entry.orig_path) orelse "";
                     const roots = displayRoots(gpa) catch &.{};
                     defer gpa.free(roots);
+                    const place_w = std.math.clamp((row.data().contentRect().w - 190) * 0.4, 0, 200);
                     const place = userdirs.displayPath(gpa, labels, roots, folder) catch null;
                     defer if (place) |p| gpa.free(p);
-                    dvui.label(@src(), "{s}", .{place orelse folder}, .{ .font = small, .gravity_y = 0.5, .min_size_content = .{ .w = 200 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
-                    dvui.label(@src(), "{s}", .{trashDate(&buf_a, entry.date)}, .{ .font = small, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .margin = .{ .x = 12 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    dvui.label(@src(), "{s}", .{trashDate(&buf_a, entry.date)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .margin = .{ .x = 12 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    dvui.label(@src(), "{s}", .{place orelse folder}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = place_w }, .max_size_content = .width(place_w), .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
                 },
             }
+            dvui.label(@src(), "{s}", .{shown}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .style = row_style, .padding = .{ .x = 4, .y = 2, .w = 4, .h = 2 } });
         }
     }
     if (grid) wantThumbs(thumb_seen[0], thumb_seen[1]);
