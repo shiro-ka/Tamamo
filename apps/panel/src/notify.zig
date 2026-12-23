@@ -1,6 +1,7 @@
 const std = @import("std");
 const tray = @import("tray.zig");
 const Watcher = @import("watcher.zig").Watcher;
+const preview = @import("preview.zig");
 const Sd = tray.Sd;
 const Bus = tray.Bus;
 const Msg = tray.Msg;
@@ -9,6 +10,8 @@ const Text = tray.Text;
 
 pub const max_notes = 5;
 pub const max_actions = 3;
+pub const max_past = 30;
+pub const image_px = 64;
 const default_ms = 6000;
 
 pub const Action = struct { key: Text(64) = .{}, label: Text(64) = .{} };
@@ -27,7 +30,21 @@ pub const Note = struct {
     tag: Text(64) = .{},
     value: ?u8 = null,
     left_ns: ?i64 = null,
+    image: [image_px * image_px * 4]u8 = undefined,
+    image_w: u32 = 0,
+    image_h: u32 = 0,
 };
+
+pub const Past = struct {
+    app: Text(64),
+    icon: Text(128),
+    desktop: Text(96),
+    summary: Text(200),
+    body: Text(800),
+    at: i64,
+};
+
+extern "c" fn time(out: ?*i64) i64;
 
 pub const Reason = enum(u32) { expired = 1, dismissed = 2, closed = 3 };
 
@@ -50,6 +67,9 @@ pub const Center = struct {
     note_n: usize = 0,
     generation: u64 = 0,
     next_id: u32 = 0,
+    past: [max_past]Past = undefined,
+    past_n: usize = 0,
+    unseen: usize = 0,
     requests: [16]Request = undefined,
     request_n: usize = 0,
 
@@ -98,6 +118,24 @@ pub const Center = struct {
             self.queue(.{ .closed = .{ .id = id, .reason = reason } });
             return;
         };
+    }
+
+    fn remember(self: *Center, n: *const Note) void {
+        if (n.tag.len > 0) return;
+        if (self.past_n == max_past) {
+            std.mem.copyForwards(Past, self.past[0 .. max_past - 1], self.past[1..]);
+            self.past_n -= 1;
+        }
+        self.past[self.past_n] = .{ .app = n.app, .icon = n.icon, .desktop = n.desktop, .summary = n.summary, .body = n.body, .at = time(null) };
+        self.past_n += 1;
+        self.unseen += 1;
+    }
+
+    pub fn forget(self: *Center) void {
+        self.lock();
+        defer self.unlock();
+        self.past_n = 0;
+        self.unseen = 0;
     }
 
     pub fn invoke(self: *Center, id: u32, key: []const u8) void {
@@ -224,6 +262,19 @@ pub const Center = struct {
         return std.mem.span(s.?);
     }
 
+    fn readImage(self: *Center, m: *Msg, note: *Note) void {
+        const sd = &self.sd;
+        if (sd.enter(m, 'r', "iiibiiay") <= 0) return;
+        defer _ = sd.exit(m);
+        var n: [6]i32 = undefined;
+        for ("iiibii", &n) |t, *v| _ = sd.read_basic(m, t, v);
+        var ptr: ?[*]const u8 = null;
+        var size: usize = 0;
+        _ = sd.read_array(m, 'y', &ptr, &size);
+        const data = (ptr orelse return)[0..size];
+        setImage(note, data, n[0], n[1], n[2], n[4], n[5]);
+    }
+
     fn add(self: *Center, m: *Msg) ?u32 {
         const sd = &self.sd;
         var note: Note = .{};
@@ -258,6 +309,8 @@ pub const Center = struct {
                         var level: u8 = 1;
                         _ = sd.read_basic(m, 'y', &level);
                         note.critical = level == 2;
+                    } else if (std.mem.eql(u8, sig, "(iiibiiay)")) {
+                        self.readImage(m, &note);
                     } else if (std.mem.eql(u8, sig, "i") and std.mem.eql(u8, key, "value")) {
                         var v: i32 = 0;
                         _ = sd.read_basic(m, 'i', &v);
@@ -283,6 +336,7 @@ pub const Center = struct {
 
         self.lock();
         defer self.unlock();
+        self.remember(&note);
         for (self.notes[0..self.note_n]) |*old| if ((replaces != 0 and old.id == replaces) or (note.tag.len > 0 and std.mem.eql(u8, old.tag.get(), note.tag.get()))) {
             note.id = old.id;
             old.* = note;
@@ -303,6 +357,40 @@ pub const Center = struct {
         return note.id;
     }
 };
+
+fn setImage(note: *Note, data: []const u8, w: i32, h: i32, stride: i32, bits: i32, channels: i32) void {
+    if (w <= 0 or h <= 0 or w > 4096 or h > 4096 or bits != 8 or (channels != 3 and channels != 4)) return;
+    const uw: usize = @intCast(w);
+    const uh: usize = @intCast(h);
+    const ch: usize = @intCast(channels);
+    if (stride < w * channels) return;
+    const us: usize = @intCast(stride);
+    if (data.len < us * (uh - 1) + uw * ch) return;
+    const alloc = std.heap.c_allocator;
+    const rgba = alloc.alloc(u8, uw * uh * 4) catch return;
+    defer alloc.free(rgba);
+    for (0..uh) |y| for (0..uw) |x| {
+        const src = data[y * us + x * ch ..][0..ch];
+        rgba[(y * uw + x) * 4 ..][0..4].* = .{ src[0], src[1], src[2], if (ch == 4) src[3] else 255 };
+    };
+    const t = preview.scale(rgba, @intCast(uw), @intCast(uh), @intCast(uw * 4), 17, image_px, image_px) orelse return;
+    defer t.free();
+    @memcpy(note.image[0..t.pixels.len], t.pixels);
+    note.image_w = t.w;
+    note.image_h = t.h;
+}
+
+test "画像を縮めて持つ" {
+    var note: Note = .{};
+    const data: [130 * 100 * 3]u8 = @splat(200);
+    setImage(&note, &data, 130, 100, 390, 8, 3);
+    try std.testing.expectEqual(@as(u32, 64), note.image_w);
+    try std.testing.expectEqual(@as(u32, 49), note.image_h);
+    try std.testing.expectEqual(@as(u8, 200), note.image[0]);
+    var bad: Note = .{};
+    setImage(&bad, data[0..100], 130, 100, 390, 8, 3);
+    try std.testing.expectEqual(@as(u32, 0), bad.image_w);
+}
 
 fn setPlain(out: anytype, raw: []const u8, markup: bool) void {
     var n: usize = 0;

@@ -1,0 +1,24 @@
+#!/bin/sh
+kde=${XDG_CONFIG_HOME:-$HOME/.config}/kxkbrc
+
+from_kde() {
+    awk -F= -v key="$1" '/^\[/ { on = $0 == "[Layout]" } on && $1 == key { print $2 }' "$kde" 2>/dev/null
+}
+
+from_system() {
+    busctl get-property org.freedesktop.locale1 /org/freedesktop/locale1 org.freedesktop.locale1 "$1" 2>/dev/null | cut -d'"' -f2
+}
+
+if [ "$(from_kde Use)" = true ] && [ -n "$(from_kde LayoutList)" ]; then
+    XKB_DEFAULT_LAYOUT=$(from_kde LayoutList)
+    XKB_DEFAULT_VARIANT=$(from_kde VariantList)
+    XKB_DEFAULT_MODEL=$(from_kde Model)
+    XKB_DEFAULT_OPTIONS=$(from_kde Options)
+else
+    XKB_DEFAULT_LAYOUT=$(from_system X11Layout)
+    XKB_DEFAULT_VARIANT=$(from_system X11Variant)
+    XKB_DEFAULT_MODEL=$(from_system X11Model)
+    XKB_DEFAULT_OPTIONS=$(from_system X11Options)
+fi
+export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_MODEL XKB_DEFAULT_OPTIONS
+exec river -c /usr/libexec/tamamo-session

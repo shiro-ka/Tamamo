@@ -2,4 +2,4 @@
 Type=Application
 Name=Tamamo
 DesktopNames=tamamo;river;wlroots
-Exec=env XKB_DEFAULT_MODEL=jp106 XKB_DEFAULT_LAYOUT=jp river -c /usr/libexec/tamamo-session
+Exec=/usr/libexec/tamamo-start

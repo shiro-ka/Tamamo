@@ -187,7 +187,7 @@ pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) [2]u32 {
     };
 }
 
-fn scale(raw: []const u8, sw: u32, sh: u32, stride: u32, format: u32, max_w: u32, max_h: u32) ?Thumb {
+pub fn scale(raw: []const u8, sw: u32, sh: u32, stride: u32, format: u32, max_w: u32, max_h: u32) ?Thumb {
     const bgra = format == 4 or format == 5 or format == 6;
     const opaque_src = format == 4 or format == 16;
     const premultiplied = format == 6 or format == 18;
