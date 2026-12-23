@@ -30,6 +30,10 @@ pub const Sd = struct {
     process: *const fn (*Bus, ?*?*Msg) callconv(.c) c_int,
     flush: *const fn (*Bus) callconv(.c) c_int,
     error_free: *const fn (*Err) callconv(.c) void,
+    add_object: *const fn (*Bus, ?*?*Slot, [*:0]const u8, Handler, ?*anyopaque) callconv(.c) c_int,
+    is_call: *const fn (*Msg, [*:0]const u8, [*:0]const u8) callconv(.c) c_int,
+    new_return: *const fn (*Msg, *?*Msg) callconv(.c) c_int,
+    new_signal: *const fn (*Bus, *?*Msg, [*:0]const u8, [*:0]const u8, [*:0]const u8) callconv(.c) c_int,
 
     pub fn load() ?Sd {
         const lib = std.c.dlopen("libsystemd.so.0", .{ .NOW = true }) orelse return null;
@@ -58,6 +62,10 @@ pub const Sd = struct {
             .{ "process", "sd_bus_process" },
             .{ "flush", "sd_bus_flush" },
             .{ "error_free", "sd_bus_error_free" },
+            .{ "add_object", "sd_bus_add_object" },
+            .{ "is_call", "sd_bus_message_is_method_call" },
+            .{ "new_return", "sd_bus_message_new_method_return" },
+            .{ "new_signal", "sd_bus_message_new_signal" },
         }) |t| {
             const p = std.c.dlsym(lib, t[1]) orelse return null;
             @field(out, t[0]) = @ptrCast(@alignCast(p));
