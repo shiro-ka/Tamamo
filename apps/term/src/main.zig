@@ -4,6 +4,7 @@ const vt = @import("ghostty-vt");
 const tamamo_theme = @import("tamamo_theme");
 const keys = @import("keys.zig");
 const Pty = @import("pty.zig").Pty;
+const url = @import("url.zig");
 const sdl = dvui.backend.c;
 
 pub const dvui_app: dvui.App = .{
@@ -432,7 +433,7 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
             held_button = b;
             if (sendMouse(grid, .press, b, me.mod, me.p)) return;
             switch (b) {
-                .left => pressSelect(grid.cell(me.p), me.mod.shift()),
+                .left => if (!me.mod.control() or !openUrl(gpa, grid.cell(me.p))) pressSelect(grid.cell(me.p), me.mod.shift()),
                 .middle => pasteText(gpa, sdl.SDL_GetPrimarySelectionText()),
                 else => {},
             }
@@ -463,13 +464,42 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
             e.handle(@src(), wd);
             wheel(grid, me, dy);
         },
-        .position => dvui.cursorSet(.ibeam),
+        .position => dvui.cursorSet(if (me.mod.control() and urlAt(gpa, grid.cell(me.p)) != null) .hand else .ibeam),
         else => {},
     }
 }
 
+fn urlAt(_: std.mem.Allocator, at: vt.Coordinate) ?[]const u8 {
+    const start = view.viewportStart() + at.y;
+    if (start >= view.row_data.len) return null;
+    const cells = view.row_data.items(.cells)[start].items(.raw);
+    const arena = dvui.currentWindow().arena();
+    const text = arena.alloc(u8, cells.len) catch return null;
+    for (cells, text) |c, *t| {
+        const cp = c.codepoint();
+        t.* = if (cp > 0x20 and cp < 0x7f) @intCast(cp) else ' ';
+    }
+    return url.find(text, at.x);
+}
+
+fn openUrl(gpa: std.mem.Allocator, at: vt.Coordinate) bool {
+    const link = urlAt(gpa, at) orelse return false;
+    const child = std.process.spawn(dvui.io, .{
+        .argv = &.{ "xdg-open", link },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return false;
+    (std.Thread.spawn(.{}, reap, .{child}) catch return true).detach();
+    return true;
+}
+
 fn frame() !dvui.App.Result {
     if (exited.load(.acquire)) return .close;
+    if (tamamo_theme.displayLost()) {
+        pty.hangup();
+        std.process.exit(0);
+    }
     woken.store(false, .release);
     const gpa = dvui.currentWindow().gpa;
 

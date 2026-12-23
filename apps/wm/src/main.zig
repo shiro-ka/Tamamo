@@ -15,6 +15,7 @@ const gap = 8;
 const border = 2;
 const space_count = 9;
 const nudge_px = 40;
+const no_display = 3;
 const btn_left = 0x110;
 const btn_right = 0x111;
 
@@ -271,7 +272,7 @@ pub fn main(init: std.process.Init) !u8 {
     theme = try tokens.load(Theme, gpa, init.arena.allocator(), io);
     limbo = .init();
 
-    const display = try wl.Display.connect(null);
+    const display = wl.Display.connect(null) catch return no_display;
     const registry = try display.getRegistry();
     registry.setListener(?*anyopaque, onGlobal, null);
     if (display.roundtrip() != .SUCCESS) return error.Roundtrip;

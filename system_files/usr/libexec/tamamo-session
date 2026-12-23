@@ -8,6 +8,7 @@ tamamo-panel &
 /usr/libexec/ibus-ui-gtk3 --enable-wayland-im --exec-daemon --daemon-args "--xim --panel disable" &
 /usr/libexec/kf6/polkit-kde-authentication-agent-1 &
 while :; do
-    tamamo-wm && break
+    tamamo-wm
+    case $? in 0 | 3) break ;; esac
     sleep 1
 done

@@ -89,3 +89,13 @@ fn mapFile(path: []const u8) ![]const u8 {
     if (linux.errno(len) != .SUCCESS or len == 0) return error.FileNotFound;
     return std.posix.mmap(null, @intCast(len), .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
 }
+
+pub fn displayLost() bool {
+    var quit = false;
+    for (dvui.events()) |e| switch (e.evt) {
+        .app => |a| quit = quit or a.action == .quit,
+        .window => |w| if (w.action == .close) return false,
+        else => {},
+    };
+    return quit;
+}

@@ -30,11 +30,13 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const test_step = b.step("test", "");
-    const t = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("src/pty.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    }) });
-    test_step.dependOn(&b.addRunArtifact(t).step);
+    for ([_][]const u8{ "src/pty.zig", "src/url.zig" }) |file| {
+        const t = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path(file),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }) });
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
 }

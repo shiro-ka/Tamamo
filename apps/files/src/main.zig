@@ -2689,6 +2689,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
 }
 
 fn frame() !dvui.App.Result {
+    if (tamamo_theme.displayLost()) std.process.exit(0);
     const gpa = dvui.currentWindow().gpa;
     const font = dvui.themeGet().font_body;
     const small = font.withSize(tamamo_theme.current.font_size - 2);

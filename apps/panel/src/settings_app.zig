@@ -175,6 +175,7 @@ fn colorRow(label: []const u8, idx: usize, custom: *bool, hsv: *dvui.Color.HSV) 
 }
 
 fn frame() !dvui.App.Result {
+    if (tamamo_theme.displayLost()) std.process.exit(0);
     var changed = false;
     {
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .style = .window });
