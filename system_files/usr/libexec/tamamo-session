@@ -1,0 +1,11 @@
+#!/bin/sh
+vars="WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE"
+systemctl --user import-environment $vars
+dbus-update-activation-environment $vars
+tamamo-tank &
+tamamo-panel &
+/usr/libexec/ibus-ui-gtk3 --enable-wayland-im --exec-daemon --daemon-args "--xim --panel disable" &
+while :; do
+    tamamo-wm && break
+    sleep 1
+done

@@ -1,0 +1,920 @@
+const std = @import("std");
+const wayland = @import("wayland");
+const tokens = @import("tokens");
+const tree = @import("tree.zig");
+const wl = wayland.client.wl;
+const river = wayland.client.river;
+const Rect = tree.Rect;
+const Dir = tree.Dir;
+
+const Theme = tokens.Tokens(tokens.Rgba);
+const Mods = river.SeatV1.Modifiers;
+
+const gap = 8;
+const border = 2;
+const space_count = 9;
+const nudge_px = 40;
+const btn_left = 0x110;
+const btn_right = 0x111;
+
+const Space = struct {
+    tiles: tree.Tree(*Window),
+    stack: std.ArrayList(*Window) = .empty,
+    tiling: bool = true,
+
+    fn init() Space {
+        return .{ .tiles = .{ .gpa = gpa } };
+    }
+
+    fn deinit(self: *Space) void {
+        self.tiles.deinit();
+        self.stack.deinit(gpa);
+    }
+
+    fn top(self: *const Space) ?*Window {
+        return if (self.stack.items.len > 0) self.stack.items[self.stack.items.len - 1] else null;
+    }
+
+    fn lastTile(self: *const Space) ?*Window {
+        var i = self.stack.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.tiles.find(self.stack.items[i]) != null) return self.stack.items[i];
+        }
+        return null;
+    }
+
+    fn forget(self: *Space, w: *Window) void {
+        self.tiles.remove(w);
+        for (self.stack.items, 0..) |x, i| if (x == w) {
+            _ = self.stack.orderedRemove(i);
+            break;
+        };
+    }
+
+    fn add(self: *Space, w: *Window) !void {
+        w.space = self;
+        try self.stack.append(gpa, w);
+        try self.settle(w);
+    }
+
+    fn settle(self: *Space, w: *Window) !void {
+        const tiled = self.tiling and !w.floating;
+        const now = self.tiles.find(w) != null;
+        if (tiled == now) return;
+        if (tiled) try self.tiles.insert(w, self.lastTile()) else self.tiles.remove(w);
+    }
+
+    fn raise(self: *Space, w: *Window) void {
+        for (self.stack.items, 0..) |x, i| if (x == w) {
+            _ = self.stack.orderedRemove(i);
+            self.stack.appendAssumeCapacity(w);
+            return;
+        };
+    }
+};
+
+const Output = struct {
+    obj: *river.OutputV1,
+    layer: ?*river.LayerShellOutputV1 = null,
+    rect: Rect = .{},
+    usable: ?Rect = null,
+    spaces: [space_count]Space,
+    active: usize = 0,
+    removed: bool = false,
+
+    fn space(self: *Output) *Space {
+        return &self.spaces[self.active];
+    }
+
+    fn area(self: *const Output) Rect {
+        return self.usable orelse self.rect;
+    }
+
+    fn owns(self: *Output, s: *const Space) bool {
+        for (&self.spaces) |*x| if (x == s) return true;
+        return false;
+    }
+};
+
+const Window = struct {
+    obj: *river.WindowV1,
+    node: *river.NodeV1,
+    space: *Space = undefined,
+    fresh: bool = true,
+    closed: bool = false,
+    want_close: bool = false,
+    floating: bool = false,
+    maximized: bool = false,
+    fullscreen: bool = false,
+    parent: ?*river.WindowV1 = null,
+    fixed: bool = false,
+    w: i32 = 0,
+    h: i32 = 0,
+    float: Rect = .{},
+    float_known: bool = false,
+    proposed: ?[2]i32 = null,
+    told_tiled: ?bool = null,
+    told_max: bool = false,
+    told_full: ?*Output = null,
+    rect: Rect = .{},
+    visible: bool = false,
+
+    fn isTiled(self: *const Window) bool {
+        return self.space.tiles.find(@constCast(self)) != null;
+    }
+};
+
+const Op = struct {
+    kind: enum { move, resize },
+    win: *Window,
+    start: Rect,
+    from: [2]i32,
+    side: [2]Dir,
+    ratio: [2]?f32 = .{ null, null },
+    dx: i32 = 0,
+    dy: i32 = 0,
+    begun: bool = false,
+    released: bool = false,
+};
+
+const Seat = struct {
+    obj: *river.SeatV1,
+    layer: ?*river.LayerShellSeatV1 = null,
+    keys: std.ArrayList(*Key) = .empty,
+    buttons: [2]*Button = undefined,
+    ready: bool = false,
+    removed: bool = false,
+    hover: ?*Window = null,
+    pointer: [2]i32 = .{ 0, 0 },
+    focused: ?*Window = null,
+    refocus: bool = true,
+    layer_focus: bool = false,
+    op: ?Op = null,
+};
+
+const Mode = enum { normal, resize };
+
+const Action = union(enum) {
+    focus: Dir,
+    move: Dir,
+    space: usize,
+    send: usize,
+    step: i8,
+    send_step: i8,
+    output: Dir,
+    send_output: Dir,
+    nudge: Dir,
+    mode: Mode,
+    close,
+    turn,
+    toggle_tiling,
+    toggle_float,
+    maximize,
+    fullscreen,
+    last,
+    exit,
+    spawn: []const u8,
+};
+
+const Key = struct { obj: *river.XkbBindingV1, mode: Mode, action: Action, on: bool = false };
+const Button = struct { obj: *river.PointerBindingV1, seat: *Seat, resize: bool };
+
+const super: Mods = .{ .mod4 = true };
+const super_shift: Mods = .{ .mod4 = true, .shift = true };
+const super_ctrl: Mods = .{ .mod4 = true, .ctrl = true };
+const super_ctrl_shift: Mods = .{ .mod4 = true, .ctrl = true, .shift = true };
+const super_alt: Mods = .{ .mod4 = true, .mod1 = true };
+const super_alt_shift: Mods = .{ .mod4 = true, .mod1 = true, .shift = true };
+const alt: Mods = .{ .mod1 = true };
+
+const Bind = struct { u32, Mods, Action };
+const binds = [_]Bind{
+    .{ 'q', super, .close },
+    .{ 0xffc1, alt, .close },
+    .{ 'o', super, .turn },
+    .{ 'y', super, .toggle_tiling },
+    .{ 'g', super, .toggle_float },
+    .{ 'm', super, .maximize },
+    .{ 0xffc8, super, .fullscreen },
+    .{ 0xff09, alt, .last },
+    .{ 0xff09, super, .last },
+    .{ 'r', super, .{ .mode = .resize } },
+    .{ 0xff1b, super_shift, .exit },
+    .{ 't', super, .{ .spawn = "tamamo-term" } },
+    .{ 'f', super, .{ .spawn = "tamamo-files" } },
+};
+
+const arrows = [_]struct { [2]u32, Dir }{
+    .{ .{ 0xff51, 'h' }, .left },
+    .{ .{ 0xff54, 'j' }, .down },
+    .{ .{ 0xff52, 'k' }, .up },
+    .{ .{ 0xff53, 'l' }, .right },
+};
+
+var gpa: std.mem.Allocator = undefined;
+var io: std.Io = undefined;
+var theme: Theme = undefined;
+
+var manager: ?*river.WindowManagerV1 = null;
+var bindings: ?*river.XkbBindingsV1 = null;
+var layers: ?*river.LayerShellV1 = null;
+
+var windows: std.ArrayList(*Window) = .empty;
+var outputs: std.ArrayList(*Output) = .empty;
+var seats: std.ArrayList(*Seat) = .empty;
+var limbo: Space = undefined;
+var current: ?*Output = null;
+var mode: Mode = .normal;
+var drop: ?*Window = null;
+var running = true;
+
+pub fn main(init: std.process.Init) !u8 {
+    gpa = init.gpa;
+    io = init.io;
+    theme = try tokens.load(Theme, gpa, init.arena.allocator(), io);
+    limbo = .init();
+
+    const display = try wl.Display.connect(null);
+    const registry = try display.getRegistry();
+    registry.setListener(?*anyopaque, onGlobal, null);
+    if (display.roundtrip() != .SUCCESS) return error.Roundtrip;
+    const m = manager orelse {
+        std.log.err("river_window_manager_v1 がありません", .{});
+        return 1;
+    };
+    if (bindings == null) {
+        std.log.err("river_xkb_bindings_v1 がありません", .{});
+        return 1;
+    }
+    m.setListener(?*anyopaque, onManager, null);
+    while (running) if (display.dispatch() != .SUCCESS) return 1;
+    return 0;
+}
+
+fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) void {
+    switch (event) {
+        .global => |g| {
+            const name = std.mem.span(g.interface);
+            if (std.mem.eql(u8, name, "river_window_manager_v1")) {
+                manager = registry.bind(g.name, river.WindowManagerV1, @min(g.version, 4)) catch return;
+            } else if (std.mem.eql(u8, name, "river_xkb_bindings_v1")) {
+                bindings = registry.bind(g.name, river.XkbBindingsV1, @min(g.version, 2)) catch return;
+            } else if (std.mem.eql(u8, name, "river_layer_shell_v1")) {
+                layers = registry.bind(g.name, river.LayerShellV1, 1) catch return;
+            }
+        },
+        .global_remove => {},
+    }
+}
+
+fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?*anyopaque) void {
+    switch (event) {
+        .unavailable => {
+            std.log.err("ほかのウィンドウ管理が動いています", .{});
+            running = false;
+        },
+        .finished => running = false,
+        .manage_start => {
+            manage() catch |err| std.log.err("manage: {}", .{err});
+            m.manageFinish();
+        },
+        .render_start => {
+            render();
+            m.renderFinish();
+        },
+        .session_locked, .session_unlocked => {},
+        .window => |e| addWindow(e.id) catch |err| std.log.err("window: {}", .{err}),
+        .output => |e| addOutput(e.id) catch |err| std.log.err("output: {}", .{err}),
+        .seat => |e| addSeat(e.id) catch |err| std.log.err("seat: {}", .{err}),
+    }
+}
+
+fn addWindow(obj: *river.WindowV1) !void {
+    const w = try gpa.create(Window);
+    w.* = .{ .obj = obj, .node = try obj.getNode() };
+    try windows.append(gpa, w);
+    obj.setListener(*Window, onWindow, w);
+}
+
+fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
+    switch (event) {
+        .closed => w.closed = true,
+        .dimensions_hint => |d| w.fixed = d.max_width > 0 and d.max_width == d.min_width and d.max_height > 0 and d.max_height == d.min_height,
+        .dimensions => |d| {
+            w.w = d.width;
+            w.h = d.height;
+        },
+        .parent => |p| w.parent = p.parent,
+        .pointer_move_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .move),
+        .pointer_resize_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .resize),
+        .maximize_requested => w.maximized = true,
+        .unmaximize_requested => w.maximized = false,
+        .fullscreen_requested => w.fullscreen = true,
+        .exit_fullscreen_requested => w.fullscreen = false,
+        else => {},
+    }
+}
+
+fn addOutput(obj: *river.OutputV1) !void {
+    const o = try gpa.create(Output);
+    o.* = .{ .obj = obj, .spaces = undefined };
+    for (&o.spaces) |*s| s.* = .init();
+    try outputs.append(gpa, o);
+    obj.setListener(*Output, onOutput, o);
+    if (layers) |l| {
+        o.layer = try l.getOutput(obj);
+        o.layer.?.setListener(*Output, onLayerOutput, o);
+    }
+    if (current == null) current = o;
+}
+
+fn onOutput(_: *river.OutputV1, event: river.OutputV1.Event, o: *Output) void {
+    switch (event) {
+        .removed => o.removed = true,
+        .position => |p| {
+            o.rect.x = p.x;
+            o.rect.y = p.y;
+            o.usable = null;
+        },
+        .dimensions => |d| {
+            o.rect.w = d.width;
+            o.rect.h = d.height;
+            o.usable = null;
+        },
+        else => {},
+    }
+}
+
+fn onLayerOutput(_: *river.LayerShellOutputV1, event: river.LayerShellOutputV1.Event, o: *Output) void {
+    switch (event) {
+        .non_exclusive_area => |a| o.usable = .{ .x = a.x, .y = a.y, .w = a.width, .h = a.height },
+    }
+}
+
+fn addSeat(obj: *river.SeatV1) !void {
+    const s = try gpa.create(Seat);
+    s.* = .{ .obj = obj };
+    try seats.append(gpa, s);
+    obj.setListener(*Seat, onSeat, s);
+    if (layers) |l| {
+        s.layer = try l.getSeat(obj);
+        s.layer.?.setListener(*Seat, onLayerSeat, s);
+    }
+    for (binds) |b| try bind(s, .normal, b[0], b[1], b[2]);
+    for (arrows) |a| for (a[0]) |sym| {
+        const dir = a[1];
+        const step: i8 = if (dir == .right or dir == .down) 1 else -1;
+        try bind(s, .normal, sym, super, .{ .focus = dir });
+        try bind(s, .normal, sym, super_shift, .{ .move = dir });
+        try bind(s, .normal, sym, super_ctrl, .{ .step = step });
+        try bind(s, .normal, sym, super_ctrl_shift, .{ .send_step = step });
+        try bind(s, .normal, sym, super_alt, .{ .output = dir });
+        try bind(s, .normal, sym, super_alt_shift, .{ .send_output = dir });
+        try bind(s, .resize, sym, .{}, .{ .nudge = dir });
+        try bind(s, .resize, sym, super, .{ .nudge = dir });
+    };
+    for (0..space_count) |i| {
+        const sym: u32 = @intCast('1' + i);
+        try bind(s, .normal, sym, super, .{ .space = i });
+        try bind(s, .normal, sym, super_shift, .{ .send = i });
+    }
+    for ([_]u32{ 0xff1b, 0xff0d }) |sym| try bind(s, .resize, sym, .{}, .{ .mode = .normal });
+    try bind(s, .resize, 'r', super, .{ .mode = .normal });
+    for (&s.buttons, [_]u32{ btn_left, btn_right }, [_]bool{ false, true }) |*slot, code, resize| {
+        const b = try gpa.create(Button);
+        b.* = .{ .obj = try obj.getPointerBinding(code, super), .seat = s, .resize = resize };
+        b.obj.setListener(*Button, onButton, b);
+        slot.* = b;
+    }
+}
+
+fn bind(s: *Seat, in: Mode, sym: u32, mods: Mods, action: Action) !void {
+    const k = try gpa.create(Key);
+    k.* = .{ .obj = try bindings.?.getXkbBinding(s.obj, sym, mods), .mode = in, .action = action };
+    k.obj.setListener(*Key, onKey, k);
+    try s.keys.append(gpa, k);
+}
+
+fn onKey(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, k: *Key) void {
+    if (event == .pressed) act(k.action) catch |err| std.log.err("key: {}", .{err});
+}
+
+fn onButton(_: *river.PointerBindingV1, event: river.PointerBindingV1.Event, b: *Button) void {
+    if (event != .pressed) return;
+    const w = b.seat.hover orelse return;
+    focus(w);
+    startOp(b.seat, w, if (b.resize) .resize else .move);
+}
+
+fn onSeat(_: *river.SeatV1, event: river.SeatV1.Event, s: *Seat) void {
+    switch (event) {
+        .removed => s.removed = true,
+        .pointer_enter => |e| s.hover = windowOf(e.window),
+        .pointer_leave => s.hover = null,
+        .pointer_position => |p| s.pointer = .{ p.x, p.y },
+        .window_interaction => |e| if (windowOf(e.window)) |w| {
+            focus(w);
+            s.refocus = true;
+        },
+        .op_delta => |d| if (s.op) |*op| {
+            op.dx = d.dx;
+            op.dy = d.dy;
+        },
+        .op_release => if (s.op) |*op| {
+            op.released = true;
+        },
+        else => {},
+    }
+}
+
+fn onLayerSeat(_: *river.LayerShellSeatV1, event: river.LayerShellSeatV1.Event, s: *Seat) void {
+    s.layer_focus = event != .focus_none;
+    if (event == .focus_none) s.refocus = true;
+}
+
+fn windowOf(obj: ?*river.WindowV1) ?*Window {
+    const o = obj orelse return null;
+    for (windows.items) |w| if (w.obj == o) return w;
+    return null;
+}
+
+fn seatOf(obj: ?*river.SeatV1) ?*Seat {
+    const o = obj orelse return null;
+    for (seats.items) |s| if (s.obj == o) return s;
+    return null;
+}
+
+fn outputOf(s: *const Space) ?*Output {
+    for (outputs.items) |o| if (o.owns(s)) return o;
+    return null;
+}
+
+fn focused() ?*Window {
+    return (current orelse return null).space().top();
+}
+
+fn focus(w: *Window) void {
+    w.space.raise(w);
+    const o = outputOf(w.space) orelse return;
+    current = o;
+    for (&o.spaces, 0..) |*s, i| if (s == w.space) {
+        o.active = i;
+    };
+}
+
+fn beside(o: *Output, dir: Dir) ?*Output {
+    var best: ?*Output = null;
+    var best_dist: i32 = 0;
+    for (outputs.items) |x| {
+        if (x == o) continue;
+        const dist = switch (dir) {
+            .left => o.rect.x - x.rect.x,
+            .right => x.rect.x - o.rect.x,
+            .up => o.rect.y - x.rect.y,
+            .down => x.rect.y - o.rect.y,
+        };
+        if (dist <= 0) continue;
+        if (best == null or dist < best_dist) {
+            best = x;
+            best_dist = dist;
+        }
+    }
+    return best;
+}
+
+fn sendTo(w: *Window, s: *Space) !void {
+    if (w.space == s) return;
+    w.space.forget(w);
+    w.float_known = w.float_known and outputOf(w.space) == outputOf(s);
+    try s.add(w);
+}
+
+fn act(action: Action) !void {
+    const o = current orelse return;
+    const s = o.space();
+    const w = s.top();
+    switch (action) {
+        .focus => |d| {
+            if (w) |x| if (s.tiles.neighbor(x, d)) |n| return focus(n);
+            if (beside(o, d)) |n| current = n;
+        },
+        .move => |d| if (w) |x| {
+            if (!x.isTiled()) {
+                const step = 40;
+                switch (d) {
+                    .left => x.float.x -= step,
+                    .right => x.float.x += step,
+                    .up => x.float.y -= step,
+                    .down => x.float.y += step,
+                }
+            } else if (!try s.tiles.move(x, d)) if (beside(o, d)) |n| {
+                try sendTo(x, n.space());
+                current = n;
+            };
+        },
+        .space => |i| o.active = i,
+        .send => |i| if (w) |x| {
+            try sendTo(x, &o.spaces[i]);
+            o.active = i;
+        },
+        .step => |d| o.active = stepped(o.active, d),
+        .send_step => |d| if (w) |x| {
+            o.active = stepped(o.active, d);
+            try sendTo(x, o.space());
+        },
+        .output => |d| if (beside(o, d)) |n| {
+            current = n;
+        },
+        .send_output => |d| if (w) |x| if (beside(o, d)) |n| {
+            try sendTo(x, n.space());
+            current = n;
+        },
+        .nudge => |d| if (w) |x| {
+            if (x.isTiled()) s.tiles.nudge(x, d, nudge_px) else switch (d) {
+                .left => x.float.w = @max(80, x.float.w - nudge_px),
+                .right => x.float.w += nudge_px,
+                .up => x.float.h = @max(60, x.float.h - nudge_px),
+                .down => x.float.h += nudge_px,
+            }
+        },
+        .mode => |m| mode = m,
+        .close => if (w) |x| {
+            x.want_close = true;
+        },
+        .turn => if (w) |x| s.tiles.turn(x),
+        .toggle_tiling => {
+            s.tiling = !s.tiling;
+            for (s.stack.items) |x| {
+                if (!s.tiling and x.isTiled()) {
+                    x.float = x.rect;
+                    x.float_known = true;
+                }
+                try s.settle(x);
+            }
+        },
+        .toggle_float => if (w) |x| {
+            rememberFloat(x);
+            x.floating = !x.floating;
+            try s.settle(x);
+        },
+        .maximize => if (w) |x| {
+            x.maximized = !x.maximized;
+        },
+        .fullscreen => if (w) |x| {
+            x.fullscreen = !x.fullscreen;
+        },
+        .last => if (s.stack.items.len > 1) focus(s.stack.items[s.stack.items.len - 2]),
+        .exit => if (manager.?.getVersion() >= 4) manager.?.exitSession(),
+        .spawn => |cmd| spawn(cmd),
+    }
+}
+
+fn stepped(i: usize, d: i8) usize {
+    if (d < 0) return i -| 1;
+    return @min(space_count - 1, i + 1);
+}
+
+fn rememberFloat(w: *Window) void {
+    if (w.float_known or !w.isTiled()) return;
+    const o = outputOf(w.space) orelse return;
+    const a = o.area();
+    const width = @divTrunc(a.w * 3, 5);
+    const height = @divTrunc(a.h * 3, 5);
+    w.float = .{ .x = a.x + @divTrunc(a.w - width, 2), .y = a.y + @divTrunc(a.h - height, 2), .w = width, .h = height };
+    w.float_known = true;
+}
+
+fn spawn(cmd: []const u8) void {
+    var buf: [256]u8 = undefined;
+    const line = std.fmt.bufPrint(&buf, "exec setsid -f {s} >/dev/null 2>&1", .{cmd}) catch return;
+    var child = std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", line }, .stdin = .ignore }) catch |err| {
+        std.log.err("spawn {s}: {}", .{ cmd, err });
+        return;
+    };
+    _ = child.wait(io) catch {};
+}
+
+fn startOp(s: *Seat, w: *Window, kind: @FieldType(Op, "kind")) void {
+    if (s.op != null or w.maximized or w.fullscreen) return;
+    var op: Op = .{
+        .kind = kind,
+        .win = w,
+        .start = w.rect,
+        .from = s.pointer,
+        .side = .{
+            if (s.pointer[0] < w.rect.x + @divTrunc(w.rect.w, 2)) .left else .right,
+            if (s.pointer[1] < w.rect.y + @divTrunc(w.rect.h, 2)) .up else .down,
+        },
+    };
+    if (w.isTiled()) for (op.side, &op.ratio) |side, *r| {
+        if (grip(w, side)) |n| r.* = n.kind.split.ratio;
+    };
+    s.op = op;
+}
+
+fn grip(w: *Window, side: Dir) ?*tree.Tree(*Window).Node {
+    return w.space.tiles.edge(w, side) orelse w.space.tiles.edge(w, side.opposite());
+}
+
+fn runOp(s: *Seat) !void {
+    drop = null;
+    const op = &(s.op orelse return);
+    const w = op.win;
+    if (!op.begun) {
+        op.begun = true;
+        s.obj.opStartPointer();
+        if (op.kind == .resize) w.obj.informResizeStart();
+    }
+    if (op.kind == .resize) {
+        if (w.isTiled()) {
+            for (op.side, op.ratio, [_]i32{ op.dx, op.dy }) |side, ratio, d| {
+                const start = ratio orelse continue;
+                const n = grip(w, side) orelse continue;
+                const total = if (n.kind.split.axis == .row) n.rect.w else n.rect.h;
+                tree.Tree(*Window).setRatio(n, start + @as(f32, @floatFromInt(d)) / @as(f32, @floatFromInt(@max(1, total))));
+            }
+        } else {
+            var r = op.start;
+            if (op.side[0] == .left) {
+                r.w = @max(80, r.w - op.dx);
+                r.x = op.start.x + op.start.w - r.w;
+            } else r.w = @max(80, r.w + op.dx);
+            if (op.side[1] == .up) {
+                r.h = @max(60, r.h - op.dy);
+                r.y = op.start.y + op.start.h - r.h;
+            } else r.h = @max(60, r.h + op.dy);
+            w.float = r;
+        }
+    } else if (w.isTiled()) {
+        const x = op.from[0] + op.dx;
+        const y = op.from[1] + op.dy;
+        const over = outputAt(x, y);
+        if (over) |o| drop = tileAt(o.space(), x, y);
+        if (drop == w) drop = null;
+        if (op.released) {
+            if (drop) |target| {
+                const side = dropSide(target.rect, x, y);
+                if (side) |d| {
+                    w.space.forget(w);
+                    w.space = target.space;
+                    try target.space.stack.append(gpa, w);
+                    try target.space.tiles.insertBeside(w, target, d);
+                } else if (target.space == w.space) {
+                    w.space.tiles.swap(w, target);
+                }
+            } else if (over) |o| try sendTo(w, o.space());
+            focus(w);
+        }
+    } else {
+        w.float.x = op.start.x + op.dx;
+        w.float.y = op.start.y + op.dy;
+        if (op.released) if (outputAt(op.from[0] + op.dx, op.from[1] + op.dy)) |o| if (o.space() != w.space) {
+            const keep = w.float;
+            try sendTo(w, o.space());
+            w.float = keep;
+            w.float_known = true;
+            focus(w);
+        };
+    }
+    if (op.released) endOp(s);
+}
+
+fn endOp(s: *Seat) void {
+    const op = s.op orelse return;
+    if (op.begun) {
+        s.obj.opEnd();
+        if (op.kind == .resize and !op.win.closed) op.win.obj.informResizeEnd();
+    }
+    s.op = null;
+    drop = null;
+}
+
+fn outputAt(x: i32, y: i32) ?*Output {
+    for (outputs.items) |o| if (o.rect.contains(x, y)) return o;
+    return null;
+}
+
+fn tileAt(s: *Space, x: i32, y: i32) ?*Window {
+    for (s.stack.items) |w| if (w.isTiled() and w.rect.contains(x, y)) return w;
+    return null;
+}
+
+fn dropSide(r: Rect, x: i32, y: i32) ?Dir {
+    const fx = @as(f32, @floatFromInt(x - r.x)) / @as(f32, @floatFromInt(@max(1, r.w)));
+    const fy = @as(f32, @floatFromInt(y - r.y)) / @as(f32, @floatFromInt(@max(1, r.h)));
+    if (fx > 0.3 and fx < 0.7 and fy > 0.3 and fy < 0.7) return null;
+    const d = [_]f32{ fx, 1 - fx, fy, 1 - fy };
+    var best: usize = 0;
+    for (d, 0..) |v, i| if (v < d[best]) {
+        best = i;
+    };
+    return ([_]Dir{ .left, .right, .up, .down })[best];
+}
+
+fn sweep() !void {
+    var i: usize = 0;
+    while (i < outputs.items.len) {
+        const o = outputs.items[i];
+        if (!o.removed) {
+            i += 1;
+            continue;
+        }
+        _ = outputs.orderedRemove(i);
+        if (current == o) current = if (outputs.items.len > 0) outputs.items[0] else null;
+        const to = if (current) |c| c.space() else &limbo;
+        for (windows.items) |w| {
+            if (w.told_full == o) w.told_full = null;
+            if (!w.fresh and o.owns(w.space)) try sendTo(w, to);
+        }
+        for (&o.spaces) |*s| s.deinit();
+        if (o.layer) |l| l.destroy();
+        o.obj.destroy();
+        gpa.destroy(o);
+    }
+    if (current) |c| while (limbo.stack.items.len > 0) try sendTo(limbo.stack.items[0], c.space());
+
+    i = 0;
+    while (i < windows.items.len) {
+        const w = windows.items[i];
+        if (!w.closed) {
+            i += 1;
+            continue;
+        }
+        _ = windows.orderedRemove(i);
+        if (!w.fresh) w.space.forget(w);
+        for (seats.items) |s| {
+            if (s.op) |op| if (op.win == w) endOp(s);
+            if (s.hover == w) s.hover = null;
+            if (s.focused == w) s.focused = null;
+            s.refocus = true;
+        }
+        if (drop == w) drop = null;
+        w.node.destroy();
+        w.obj.destroy();
+        gpa.destroy(w);
+    }
+
+    i = 0;
+    while (i < seats.items.len) {
+        const s = seats.items[i];
+        if (!s.removed) {
+            i += 1;
+            continue;
+        }
+        _ = seats.orderedRemove(i);
+        for (s.keys.items) |k| {
+            k.obj.destroy();
+            gpa.destroy(k);
+        }
+        s.keys.deinit(gpa);
+        for (s.buttons) |b| {
+            b.obj.destroy();
+            gpa.destroy(b);
+        }
+        if (s.layer) |l| l.destroy();
+        s.obj.destroy();
+        gpa.destroy(s);
+    }
+}
+
+fn manage() !void {
+    try sweep();
+    for (windows.items) |w| if (w.fresh) {
+        w.fresh = false;
+        w.obj.useSsd();
+        w.obj.setCapabilities(.{ .maximize = true, .fullscreen = true });
+        w.floating = w.parent != null or w.fixed;
+        const home = if (windowOf(w.parent)) |p| p.space else if (current) |c| c.space() else &limbo;
+        try home.add(w);
+        for (seats.items) |s| s.refocus = true;
+    };
+    for (seats.items) |s| {
+        if (!s.ready) {
+            s.ready = true;
+            for (s.buttons) |b| b.obj.enable();
+        }
+        for (s.keys.items) |k| {
+            const on = k.mode == mode;
+            if (on == k.on) continue;
+            k.on = on;
+            if (on) k.obj.enable() else k.obj.disable();
+        }
+        try runOp(s);
+    }
+    for (windows.items) |w| {
+        w.visible = false;
+        if (w.want_close) {
+            w.want_close = false;
+            w.obj.close();
+        }
+    }
+    for (outputs.items) |o| arrange(o);
+    if (current) |c| if (c.layer) |l| l.setDefault();
+
+    const f = focused();
+    for (seats.items) |s| {
+        if (s.focused == f and !s.refocus) continue;
+        if (s.layer_focus and s.focused == f) continue;
+        s.focused = f;
+        s.refocus = false;
+        if (f) |w| s.obj.focusWindow(w.obj) else s.obj.clearFocus();
+    }
+}
+
+fn arrange(o: *Output) void {
+    const s = o.space();
+    const a = o.area();
+    s.tiles.layout(a.inset(gap), gap);
+    for (s.stack.items) |w| {
+        w.visible = true;
+        const tiled = s.tiles.find(w);
+        if (w.fullscreen) {
+            if (w.told_full != o) {
+                w.obj.informFullscreen();
+                w.obj.fullscreen(o.obj);
+                w.told_full = o;
+                w.proposed = null;
+            }
+            w.rect = o.rect;
+            continue;
+        }
+        if (w.told_full != null) {
+            w.obj.informNotFullscreen();
+            w.obj.exitFullscreen();
+            w.told_full = null;
+        }
+        if (w.maximized != w.told_max) {
+            w.told_max = w.maximized;
+            if (w.maximized) w.obj.informMaximized() else w.obj.informUnmaximized();
+        }
+        if (w.told_tiled != (tiled != null)) {
+            w.told_tiled = tiled != null;
+            w.obj.setTiled(if (tiled != null) .{ .top = true, .bottom = true, .left = true, .right = true } else .{});
+        }
+        if (w.maximized) {
+            w.rect = a;
+            propose(w, a.w, a.h);
+        } else if (tiled) |n| {
+            w.rect = n.rect;
+            const r = n.rect.inset(border);
+            propose(w, r.w, r.h);
+        } else if (w.float_known) {
+            w.rect = w.float;
+            const r = w.float.inset(border);
+            propose(w, r.w, r.h);
+        } else propose(w, 0, 0);
+    }
+}
+
+fn propose(w: *Window, width: i32, height: i32) void {
+    if (w.proposed) |p| if (p[0] == width and p[1] == height) return;
+    w.proposed = .{ width, height };
+    w.obj.proposeDimensions(width, height);
+}
+
+fn render() void {
+    for (outputs.items) |o| {
+        const s = o.space();
+        for ([_]bool{ true, false }) |tiles| for (s.stack.items) |w| {
+            if (w.isTiled() == tiles and !w.maximized and !w.fullscreen) show(o, w);
+        };
+        for (s.stack.items) |w| if (w.maximized or w.fullscreen) show(o, w);
+        if (s.top()) |w| if (!w.isTiled()) w.node.placeTop();
+        for (seats.items) |seat| if (seat.op) |op| if (op.kind == .move) op.win.node.placeTop();
+    }
+    for (windows.items) |w| if (!w.visible) w.obj.hide();
+}
+
+fn show(o: *Output, w: *Window) void {
+    if (w.w == 0 or w.h == 0) return;
+    if (!w.isTiled() and !w.float_known) {
+        const a = o.area();
+        const width = w.w + 2 * border;
+        const height = w.h + 2 * border;
+        w.float = .{ .x = a.x + @divTrunc(a.w - width, 2), .y = a.y + @divTrunc(a.h - height, 2), .w = width, .h = height };
+        w.float_known = true;
+        w.proposed = .{ w.w, w.h };
+        w.rect = w.float;
+    }
+    w.obj.show();
+    const edge: i32 = if (w.maximized or w.fullscreen) 0 else border;
+    const r = w.rect.inset(edge);
+    var dx: i32 = 0;
+    var dy: i32 = 0;
+    for (seats.items) |s| if (s.op) |op| if (op.win == w and op.kind == .move and w.isTiled()) {
+        dx = op.dx;
+        dy = op.dy;
+    };
+    w.node.setPosition(r.x + dx, r.y + dy);
+    w.node.placeTop();
+    if (w.fullscreen) return;
+    const clip = w.isTiled() and (w.w > r.w or w.h > r.h);
+    w.obj.setContentClipBox(0, 0, if (clip) r.w else 0, if (clip) r.h else 0);
+    const c = if (w == drop) theme.text else if (w == focused()) theme.accent else theme.line_strong;
+    w.obj.setBorders(if (edge == 0) .{} else .{ .top = true, .bottom = true, .left = true, .right = true }, edge, wide(c.r, c.a), wide(c.g, c.a), wide(c.b, c.a), wide(c.a, 255));
+}
+
+fn wide(v: u8, a: u8) u32 {
+    return @as(u32, @intCast(@as(u32, v) * a / 255)) * 0x01010101;
+}

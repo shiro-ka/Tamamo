@@ -456,6 +456,7 @@ pub fn main(init: std.process.Init) !void {
     const fps = @max(1, envInt("TANK_FPS", 30));
     const fish_count = envInt("TANK_FISH", 12);
 
+    _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) {
         std.debug.print("SDL_Init: {s}\n", .{c.SDL_GetError()});
         return error.Sdl;

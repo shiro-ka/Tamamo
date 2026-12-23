@@ -21,6 +21,7 @@ pub const dvui_app: dvui.App = .{
 
 pub fn main(main_init: std.process.Init) !u8 {
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-term");
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
     if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
     const args = try main_init.minimal.args.toSlice(main_init.arena.allocator());

@@ -21,11 +21,13 @@ COPY tamamo /src
 RUN cd /src && /opt/zig/zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux --prefix /out
 
 FROM quay.io/fedora/fedora:45 AS apps-build
-RUN dnf -y install SDL3-devel && dnf clean all
+RUN dnf -y install SDL3-devel wayland-devel && dnf clean all
 COPY --from=tamamo-build /opt/zig /opt/zig
 COPY lib /src/lib
 COPY apps /src/apps
 RUN set -eu; \
+    cd /src/apps/wm; \
+    /opt/zig/zig build -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
     for a in files panel tank term; do \
         cd /src/apps/$a; \
         /opt/zig/zig build -fsys=sdl3 -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
