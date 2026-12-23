@@ -588,7 +588,6 @@ pub const Windows = struct {
         var it = std.mem.splitScalar(u8, line, '\t');
         var n: [8]i32 = undefined;
         for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
-        const ident = it.next() orelse return error.Short;
         const app_id = it.next() orelse return error.Short;
         const title = it.rest();
         const id: u32 = @intCast(n[0]);
@@ -598,7 +597,7 @@ pub const Windows = struct {
             const x = try self.gpa.create(Window);
             errdefer self.gpa.destroy(x);
             x.* = .{ .owner = self, .proxy = null, .id = id };
-            copySlice(&x.uuid, ident);
+            _ = std.fmt.bufPrint(&x.uuid, "{d}", .{id}) catch {};
             try self.list.append(self.gpa, x);
             break :blk x;
         };

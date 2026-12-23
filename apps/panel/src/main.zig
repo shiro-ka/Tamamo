@@ -1325,8 +1325,7 @@ pub fn main(init: std.process.Init) !void {
     pinned = pins.load(gpa, init.io, home, set.pins);
     watcher = config.Watcher.start(gpa, init.io, home, loaded.?.source, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
-    previews = preview.Previews.start(gpa, init.io, wins.remote != null, &wakeLoop);
-    if (wins.remote != null) center = notify.Center.start(gpa, init.io, &wakeLoop);
+    if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop) else center = notify.Center.start(gpa, init.io, &wakeLoop);
     tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
 
     var events: [256]c.SDL_Event = undefined;
