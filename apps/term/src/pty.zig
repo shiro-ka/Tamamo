@@ -76,7 +76,15 @@ pub const Pty = struct {
     }
 
     pub fn hangup(self: Pty) void {
+        self.terminate();
+        self.close();
+    }
+
+    pub fn terminate(self: Pty) void {
         _ = std.c.kill(self.pid, .HUP);
+    }
+
+    pub fn close(self: Pty) void {
         _ = linux.close(self.fd);
     }
 };

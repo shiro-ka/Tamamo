@@ -66,23 +66,88 @@ var theme: tamamo_theme.Tokens = undefined;
 var has_symbols = false;
 var font_size: f32 = default_font;
 
-var lock: std.Io.Mutex = .init;
-var term: vt.Terminal = undefined;
-var stream: Stream = undefined;
-var pty: Pty = undefined;
-var view: vt.RenderState = .empty;
-var cell_px: [2]u32 = .{ 8, 16 };
-var woken: std.atomic.Value(bool) = .init(false);
-var exited: std.atomic.Value(bool) = .init(false);
-var title_dirty: std.atomic.Value(bool) = .init(false);
+const Tab = struct {
+    lock: std.Io.Mutex = .init,
+    term: vt.Terminal,
+    stream: Stream,
+    pty: Pty,
+    view: vt.RenderState = .empty,
+    cell_px: [2]u32 = .{ 8, 16 },
+    exited: std.atomic.Value(bool) = .init(false),
+    title_dirty: std.atomic.Value(bool) = .init(false),
+    title: std.ArrayList(u8) = .empty,
+    hold_since: ?i128 = null,
+    anchor: ?struct { pin: *vt.Pin, screen: *vt.Screen } = null,
 
-var hold_since: ?i128 = null;
+    fn create(gpa: std.mem.Allocator, argv: ?[]const [:0]const u8, cwd: ?[:0]const u8) !*Tab {
+        const self = try gpa.create(Tab);
+        errdefer gpa.destroy(self);
+        self.* = .{ .term = undefined, .stream = undefined, .pty = undefined };
+        self.term = try .init(dvui.io, gpa, .{
+            .cols = 80,
+            .rows = 24,
+            .max_scrollback_bytes = 10_000_000,
+            .colors = .{
+                .background = .init(rgb(theme.bg)),
+                .foreground = .init(rgb(theme.text)),
+                .cursor = .init(rgb(theme.accent)),
+                .palette = .default,
+            },
+        });
+        errdefer self.term.deinit(gpa);
+        self.stream = self.term.vtStream();
+        const fx = &self.stream.handler.effects;
+        fx.* = .readonly;
+        fx.write_pty = onWrite;
+        fx.size = onSize;
+        fx.title_changed = onTitle;
+        fx.color_scheme = onScheme;
+        fx.device_attributes = onAttributes;
+        fx.xtversion = onVersion;
+
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const shell: [:0]const u8 = if (std.c.getenv("SHELL")) |x| std.mem.span(x) else "/bin/bash";
+        self.pty = try .spawn(arena_state.allocator(), argv orelse &.{shell}, cwd, &.{
+            "TERM=xterm-256color",
+            "COLORTERM=truecolor",
+            "TERM_PROGRAM=tamamo-term",
+        }, .{ .cols = 80, .rows = 24 });
+        errdefer self.pty.hangup();
+        (try std.Thread.spawn(.{}, readLoop, .{self})).detach();
+        return self;
+    }
+
+    fn destroy(self: *Tab, gpa: std.mem.Allocator) void {
+        self.pty.close();
+        self.view.deinit(gpa);
+        self.stream.deinit();
+        self.term.deinit(gpa);
+        self.title.deinit(gpa);
+        gpa.destroy(self);
+    }
+
+    fn of(h: *Stream.Handler) *Tab {
+        const st: *Stream = @alignCast(@fieldParentPtr("handler", h));
+        return @alignCast(@fieldParentPtr("stream", st));
+    }
+
+    fn name(self: *const Tab) []const u8 {
+        return if (self.title.items.len > 0) self.title.items else "Tamamo Term";
+    }
+};
+
+var tabs: std.ArrayList(*Tab) = .empty;
+var dying: std.ArrayList(*Tab) = .empty;
+var cur: *Tab = undefined;
+var shown_title: ?*const Tab = null;
+var woken: std.atomic.Value(bool) = .init(false);
+
 var preedit: std.ArrayList(u8) = .empty;
 var drop_text = false;
 var wheel_rest: f32 = 0;
 var last_mouse_cell: ?vt.Coordinate = null;
 var held_button: ?vt.input.MouseButton = null;
-var anchor: ?struct { pin: *vt.Pin, screen: *vt.Screen } = null;
 var clicks: u8 = 0;
 var last_click_ms: u64 = 0;
 var last_click_cell: vt.Coordinate = .{ .x = 0, .y = 0 };
@@ -104,35 +169,8 @@ fn init(win: *dvui.Window) !void {
         has_symbols = true;
     } else |_| {}
 
-    term = try .init(dvui.io, gpa, .{
-        .cols = 80,
-        .rows = 24,
-        .max_scrollback_bytes = 10_000_000,
-        .colors = .{
-            .background = .init(rgb(theme.bg)),
-            .foreground = .init(rgb(theme.text)),
-            .cursor = .init(rgb(theme.accent)),
-            .palette = .default,
-        },
-    });
-    stream = term.vtStream();
-    stream.handler.effects = .readonly;
-    stream.handler.effects.write_pty = onWrite;
-    stream.handler.effects.size = onSize;
-    stream.handler.effects.title_changed = onTitle;
-    stream.handler.effects.color_scheme = onScheme;
-    stream.handler.effects.device_attributes = onAttributes;
-    stream.handler.effects.xtversion = onVersion;
-
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const shell: [:0]const u8 = if (std.c.getenv("SHELL")) |s| std.mem.span(s) else "/bin/bash";
-    pty = try .spawn(arena_state.allocator(), if (command.len > 0) command else &.{shell}, workdir, &.{
-        "TERM=xterm-256color",
-        "COLORTERM=truecolor",
-        "TERM_PROGRAM=tamamo-term",
-    }, .{ .cols = 80, .rows = 24 });
-    (try std.Thread.spawn(.{}, readLoop, .{})).detach();
+    cur = try .create(gpa, if (command.len > 0) command else null, workdir);
+    try tabs.append(gpa, cur);
 }
 
 fn readFont(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -140,38 +178,122 @@ fn readFont(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
 }
 
 fn deinit(_: *dvui.Window) void {
-    if (!exited.load(.acquire)) pty.hangup();
+    hangupAll();
 }
 
-fn readLoop() void {
+fn hangupAll() void {
+    for (tabs.items) |t| if (!t.exited.load(.acquire)) t.pty.hangup();
+    for (dying.items) |t| if (!t.exited.load(.acquire)) t.pty.hangup();
+}
+
+fn readLoop(tab: *Tab) void {
     var buf: [32768]u8 = undefined;
     while (true) {
-        const n = pty.read(&buf);
+        const n = tab.pty.read(&buf);
         if (n == 0) break;
-        lock.lockUncancelable(dvui.io);
-        stream.nextSlice(buf[0..n]);
-        lock.unlock(dvui.io);
+        tab.lock.lockUncancelable(dvui.io);
+        tab.stream.nextSlice(buf[0..n]);
+        tab.lock.unlock(dvui.io);
         wake();
     }
-    _ = std.c.waitpid(pty.pid, null, 0);
-    exited.store(true, .release);
+    _ = std.c.waitpid(tab.pty.pid, null, 0);
+    tab.exited.store(true, .release);
     dvui.refresh(app_win, @src(), null);
+}
+
+fn newTab(gpa: std.mem.Allocator) void {
+    const cwd = currentDir(gpa);
+    defer if (cwd) |d| gpa.free(d);
+    const t = Tab.create(gpa, null, cwd) catch |err| {
+        std.log.err("tab: {}", .{err});
+        return;
+    };
+    const at = std.mem.indexOfScalar(*Tab, tabs.items, cur) orelse tabs.items.len - 1;
+    tabs.insert(gpa, at + 1, t) catch {
+        t.pty.terminate();
+        return;
+    };
+    select(t);
+}
+
+fn select(t: *Tab) void {
+    cur = t;
+    preedit.clearRetainingCapacity();
+    held_button = null;
+    last_mouse_cell = null;
+    clicks = 0;
+    dvui.refresh(null, @src(), null);
+}
+
+fn stepTab(d: isize) void {
+    const n: isize = @intCast(tabs.items.len);
+    const at: isize = @intCast(std.mem.indexOfScalar(*Tab, tabs.items, cur) orelse return);
+    select(tabs.items[@intCast(@mod(at + d, n))]);
+}
+
+fn closeTab(gpa: std.mem.Allocator, t: *Tab) void {
+    const at = std.mem.indexOfScalar(*Tab, tabs.items, t) orelse return;
+    dying.append(gpa, t) catch return;
+    _ = tabs.orderedRemove(at);
+    if (!t.exited.load(.acquire)) t.pty.terminate();
+    if (t == cur and tabs.items.len > 0) select(tabs.items[@min(at, tabs.items.len - 1)]);
+}
+
+fn sweepTabs(gpa: std.mem.Allocator) void {
+    var i: usize = tabs.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (tabs.items[i].exited.load(.acquire)) closeTab(gpa, tabs.items[i]);
+    }
+    i = dying.items.len;
+    while (i > 0) {
+        i -= 1;
+        const t = dying.items[i];
+        if (!t.exited.load(.acquire)) continue;
+        _ = dying.swapRemove(i);
+        if (shown_title == t) shown_title = null;
+        if (tabs.items.len > 0) t.destroy(gpa);
+    }
+}
+
+fn tabBar(gpa: std.mem.Allocator) void {
+    var bar = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(4) });
+    defer bar.deinit();
+    var closing: ?*Tab = null;
+    const font = dvui.themeGet().font_body.withSize(13);
+    for (tabs.items) |t| {
+        var item = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .id_extra = @intFromPtr(t),
+            .expand = .horizontal,
+            .background = true,
+            .color_fill = .{ .color = if (t == cur) theme.accent_tint else theme.item },
+            .margin = .{ .x = 2, .w = 2 },
+            .padding = .{ .x = 8, .y = 2, .w = 4, .h = 2 },
+            .corners = .all(5),
+        });
+        defer item.deinit();
+        if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(10), .padding = .all(4), .margin = .{} })) closing = t;
+        dvui.labelNoFmt(@src(), t.name(), .{}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .padding = .{} });
+        if (dvui.clicked(item.data(), .{}) and t != cur) select(t);
+    }
+    if (closing) |t| closeTab(gpa, t);
 }
 
 fn wake() void {
     if (!woken.swap(true, .acq_rel)) dvui.refresh(app_win, @src(), null);
 }
 
-fn onWrite(_: *Stream.Handler, bytes: []const u8) void {
-    pty.write(bytes);
+fn onWrite(h: *Stream.Handler, bytes: []const u8) void {
+    Tab.of(h).pty.write(bytes);
 }
 
-fn onSize(_: *Stream.Handler) ?vt.size_report.Size {
-    return .{ .rows = term.rows, .columns = term.cols, .cell_width = cell_px[0], .cell_height = cell_px[1] };
+fn onSize(h: *Stream.Handler) ?vt.size_report.Size {
+    const t = Tab.of(h);
+    return .{ .rows = t.term.rows, .columns = t.term.cols, .cell_width = t.cell_px[0], .cell_height = t.cell_px[1] };
 }
 
-fn onTitle(_: *Stream.Handler) void {
-    title_dirty.store(true, .release);
+fn onTitle(h: *Stream.Handler) void {
+    Tab.of(h).title_dirty.store(true, .release);
 }
 
 fn onScheme(_: *Stream.Handler) ?vt.device_status.ColorScheme {
@@ -187,16 +309,16 @@ fn onVersion(_: *Stream.Handler) []const u8 {
 }
 
 fn toBottom() void {
-    lock.lockUncancelable(dvui.io);
-    defer lock.unlock(dvui.io);
-    term.screens.active.clearSelection();
-    term.scrollViewport(.bottom);
+    cur.lock.lockUncancelable(dvui.io);
+    defer cur.lock.unlock(dvui.io);
+    cur.term.screens.active.clearSelection();
+    cur.term.scrollViewport(.bottom);
 }
 
 fn sendText(text: []const u8) void {
     if (text.len == 0) return;
     toBottom();
-    pty.write(text);
+    cur.pty.write(text);
 }
 
 fn pasteText(gpa: std.mem.Allocator, raw: [*c]u8) void {
@@ -205,18 +327,18 @@ fn pasteText(gpa: std.mem.Allocator, raw: [*c]u8) void {
     const text = gpa.dupe(u8, std.mem.span(@as([*:0]u8, @ptrCast(raw)))) catch return;
     defer gpa.free(text);
     if (text.len == 0) return;
-    lock.lockUncancelable(dvui.io);
-    const opts: vt.input.PasteOptions = .fromTerminal(&term);
-    lock.unlock(dvui.io);
+    cur.lock.lockUncancelable(dvui.io);
+    const opts: vt.input.PasteOptions = .fromTerminal(&cur.term);
+    cur.lock.unlock(dvui.io);
     toBottom();
-    for (vt.input.encodePaste(text, opts)) |part| pty.write(part);
+    for (vt.input.encodePaste(text, opts)) |part| cur.pty.write(part);
 }
 
 fn copySelection(gpa: std.mem.Allocator, primary: bool) void {
-    lock.lockUncancelable(dvui.io);
-    const screen = term.screens.active;
+    cur.lock.lockUncancelable(dvui.io);
+    const screen = cur.term.screens.active;
     const text: ?[:0]const u8 = if (screen.selection) |sel| screen.selectionString(gpa, .{ .sel = sel }) catch null else null;
-    lock.unlock(dvui.io);
+    cur.lock.unlock(dvui.io);
     const t = text orelse return;
     defer gpa.free(t);
     if (t.len == 0) return;
@@ -229,9 +351,9 @@ fn zoom(size: f32) void {
 }
 
 fn scrollBy(rows: isize) void {
-    lock.lockUncancelable(dvui.io);
-    term.scrollViewport(.{ .delta = rows });
-    lock.unlock(dvui.io);
+    cur.lock.lockUncancelable(dvui.io);
+    cur.term.scrollViewport(.{ .delta = rows });
+    cur.lock.unlock(dvui.io);
     dvui.refresh(null, @src(), null);
 }
 
@@ -243,26 +365,35 @@ fn shortcut(gpa: std.mem.Allocator, ke: dvui.Event.Key) bool {
         .c => copySelection(gpa, false),
         .v => pasteText(gpa, sdl.SDL_GetClipboardText()),
         .n => openWindow(gpa),
+        .t => newTab(gpa),
+        .w => closeTab(gpa, cur),
+        .tab => stepTab(-1),
         .equal, .semicolon => zoom(font_size + 1),
         else => return false,
     } else if (ctrl) switch (ke.code) {
         .equal, .kp_add => zoom(font_size + 1),
         .minus, .kp_subtract => zoom(font_size - 1),
         .zero, .kp_0 => zoom(default_font),
+        .tab, .page_down => if (tabs.items.len > 1) stepTab(1) else return false,
+        .page_up => if (tabs.items.len > 1) stepTab(-1) else return false,
         else => return false,
     } else if (shift) switch (ke.code) {
-        .page_up => scrollBy(-@as(isize, @max(1, view.rows -| 1))),
-        .page_down => scrollBy(@max(1, view.rows -| 1)),
+        .page_up => scrollBy(-@as(isize, @max(1, cur.view.rows -| 1))),
+        .page_down => scrollBy(@max(1, cur.view.rows -| 1)),
         .insert => pasteText(gpa, sdl.SDL_GetPrimarySelectionText()),
         else => return false,
     } else return false;
     return true;
 }
 
-fn openWindow(gpa: std.mem.Allocator) void {
+fn currentDir(gpa: std.mem.Allocator) ?[:0]u8 {
     var link: [64]u8 = undefined;
-    const path = std.fmt.bufPrint(&link, "/proc/{d}/cwd", .{pty.pid}) catch return;
-    const cwd = std.Io.Dir.cwd().realPathFileAlloc(dvui.io, path, gpa) catch return;
+    const path = std.fmt.bufPrint(&link, "/proc/{d}/cwd", .{cur.pty.pid}) catch return null;
+    return std.Io.Dir.cwd().realPathFileAlloc(dvui.io, path, gpa) catch null;
+}
+
+fn openWindow(gpa: std.mem.Allocator) void {
+    const cwd = currentDir(gpa) orelse return;
     defer gpa.free(cwd);
     const child = std.process.spawn(dvui.io, .{
         .argv = &.{ "/proc/self/exe", "--workdir", cwd },
@@ -288,9 +419,9 @@ fn onKey(gpa: std.mem.Allocator, ke: dvui.Event.Key) void {
         }
     }
     if (keys.makesText(ke)) return;
-    lock.lockUncancelable(dvui.io);
-    const opts: vt.input.KeyEncodeOptions = .fromTerminal(&term);
-    lock.unlock(dvui.io);
+    cur.lock.lockUncancelable(dvui.io);
+    const opts: vt.input.KeyEncodeOptions = .fromTerminal(&cur.term);
+    cur.lock.unlock(dvui.io);
     var buf: [128]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     keys.encode(&w, ke, opts) catch return;
@@ -336,13 +467,13 @@ const Grid = struct {
 
 fn sendMouse(grid: Grid, action: vt.input.MouseAction, button: ?vt.input.MouseButton, mod: dvui.enums.Mod, p: dvui.Point.Physical) bool {
     if (mod.shift()) return false;
-    lock.lockUncancelable(dvui.io);
-    var opts: vt.input.MouseEncodeOptions = .fromTerminal(&term, .{
+    cur.lock.lockUncancelable(dvui.io);
+    var opts: vt.input.MouseEncodeOptions = .fromTerminal(&cur.term, .{
         .screen = .{ .width = @intFromFloat(grid.w * @as(f32, @floatFromInt(grid.cols))), .height = @intFromFloat(grid.h * @as(f32, @floatFromInt(grid.rows))) },
-        .cell = .{ .width = cell_px[0], .height = cell_px[1] },
+        .cell = .{ .width = cur.cell_px[0], .height = cur.cell_px[1] },
         .padding = .{},
     });
-    lock.unlock(dvui.io);
+    cur.lock.unlock(dvui.io);
     if (opts.event == .none) return false;
     opts.any_button_pressed = held_button != null;
     opts.last_cell = &last_mouse_cell;
@@ -354,7 +485,7 @@ fn sendMouse(grid: Grid, action: vt.input.MouseAction, button: ?vt.input.MouseBu
         .mods = keys.mods(mod),
         .pos = .{ .x = p.x - grid.origin.x, .y = p.y - grid.origin.y },
     }, opts) catch return true;
-    pty.write(w.buffered());
+    cur.pty.write(w.buffered());
     return true;
 }
 
@@ -365,19 +496,19 @@ fn wheel(grid: Grid, me: dvui.Event.Mouse, amount: f32) void {
     wheel_rest -= @floatFromInt(lines);
     const up = lines > 0;
     if (sendMouse(grid, .press, if (up) .four else .five, me.mod, me.p)) return;
-    lock.lockUncancelable(dvui.io);
-    const arrows = term.screens.active_key == .alternate and term.modes.get(.mouse_alternate_scroll);
-    const app_keys = term.modes.get(.cursor_keys);
-    lock.unlock(dvui.io);
+    cur.lock.lockUncancelable(dvui.io);
+    const arrows = cur.term.screens.active_key == .alternate and cur.term.modes.get(.mouse_alternate_scroll);
+    const app_keys = cur.term.modes.get(.cursor_keys);
+    cur.lock.unlock(dvui.io);
     if (!arrows) return scrollBy(-lines);
     const seq = if (app_keys) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
-    for (0..@min(@abs(lines), 20)) |_| pty.write(seq);
+    for (0..@min(@abs(lines), 20)) |_| cur.pty.write(seq);
 }
 
 fn dropAnchor() void {
-    const a = anchor orelse return;
-    anchor = null;
-    if (a.screen == term.screens.active) a.screen.pages.untrackPin(a.pin);
+    const a = cur.anchor orelse return;
+    cur.anchor = null;
+    if (a.screen == cur.term.screens.active) a.screen.pages.untrackPin(a.pin);
 }
 
 fn pressSelect(at: vt.Coordinate, shift: bool) void {
@@ -386,16 +517,16 @@ fn pressSelect(at: vt.Coordinate, shift: bool) void {
     last_click_ms = now;
     last_click_cell = at;
 
-    lock.lockUncancelable(dvui.io);
-    defer lock.unlock(dvui.io);
-    const screen = term.screens.active;
+    cur.lock.lockUncancelable(dvui.io);
+    defer cur.lock.unlock(dvui.io);
+    const screen = cur.term.screens.active;
     const pin = screen.pages.pin(.{ .viewport = at }) orelse return;
-    if (shift and anchor != null and anchor.?.screen == screen) {
-        screen.select(.init(anchor.?.pin.*, pin, false)) catch {};
+    if (shift and cur.anchor != null and cur.anchor.?.screen == screen) {
+        screen.select(.init(cur.anchor.?.pin.*, pin, false)) catch {};
         return;
     }
     dropAnchor();
-    anchor = .{ .pin = screen.pages.trackPin(pin) catch return, .screen = screen };
+    cur.anchor = .{ .pin = screen.pages.trackPin(pin) catch return, .screen = screen };
     screen.select(switch (clicks) {
         2 => screen.selectWord(pin, &word_ends),
         3 => screen.selectLine(.{ .pin = pin }),
@@ -404,10 +535,10 @@ fn pressSelect(at: vt.Coordinate, shift: bool) void {
 }
 
 fn dragSelect(at: vt.Coordinate) void {
-    lock.lockUncancelable(dvui.io);
-    defer lock.unlock(dvui.io);
-    const a = anchor orelse return;
-    const screen = term.screens.active;
+    cur.lock.lockUncancelable(dvui.io);
+    defer cur.lock.unlock(dvui.io);
+    const a = cur.anchor orelse return;
+    const screen = cur.term.screens.active;
     if (a.screen != screen or clicks != 1) return;
     const pin = screen.pages.pin(.{ .viewport = at }) orelse return;
     if (screen.selection == null and pin.eql(a.pin.*)) return;
@@ -470,9 +601,9 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
 }
 
 fn urlAt(_: std.mem.Allocator, at: vt.Coordinate) ?[]const u8 {
-    const start = view.viewportStart() + at.y;
-    if (start >= view.row_data.len) return null;
-    const cells = view.row_data.items(.cells)[start].items(.raw);
+    const start = cur.view.viewportStart() + at.y;
+    if (start >= cur.view.row_data.len) return null;
+    const cells = cur.view.row_data.items(.cells)[start].items(.raw);
     const arena = dvui.currentWindow().arena();
     const text = arena.alloc(u8, cells.len) catch return null;
     for (cells, text) |c, *t| {
@@ -495,20 +626,25 @@ fn openUrl(gpa: std.mem.Allocator, at: vt.Coordinate) bool {
 }
 
 fn frame() !dvui.App.Result {
-    if (exited.load(.acquire)) return .close;
     if (tamamo_theme.displayLost()) {
-        pty.hangup();
+        hangupAll();
         std.process.exit(0);
     }
     woken.store(false, .release);
     const gpa = dvui.currentWindow().gpa;
+    sweepTabs(gpa);
+    if (tabs.items.len == 0) return .close;
+
+    var column = dvui.box(@src(), .{}, .{ .expand = .both });
+    defer column.deinit();
+    if (tabs.items.len > 1) tabBar(gpa);
 
     var box = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .all(pad), .background = true, .color_fill = .{ .color = theme.bg }, .corners = .all(0) });
     defer box.deinit();
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);
-    if (dvui.focusedWidgetId() == null) dvui.focusWidget(wd.id, null, null);
-    const focused = dvui.focusedWidgetId() == wd.id and sdl.SDL_GetKeyboardFocus() != null;
+    if (dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
+    const focused = sdl.SDL_GetKeyboardFocus() != null;
 
     const mono: dvui.Font = .find(.{ .family = mono_family, .size = font_size });
     const rs = wd.contentRectScale();
@@ -539,22 +675,34 @@ fn frame() !dvui.App.Result {
             .mouse => |me| onMouse(gpa, wd, e, me, grid),
             else => {},
         }
+        if (tabs.items.len == 0) return .close;
+    }
+    try fitTerminal(grid);
+    for (tabs.items) |t| if (t.title_dirty.swap(false, .acq_rel)) {
+        t.lock.lockUncancelable(dvui.io);
+        defer t.lock.unlock(dvui.io);
+        t.title.clearRetainingCapacity();
+        if (t.term.getTitle()) |x| try t.title.appendSlice(gpa, x);
+        if (t == shown_title) shown_title = null;
+        dvui.refresh(null, @src(), null);
+    };
+    if (shown_title != cur) {
+        shown_title = cur;
+        const z = try std.fmt.allocPrintSentinel(dvui.currentWindow().arena(), "{s}", .{cur.name()}, 0);
+        _ = sdl.SDL_SetWindowTitle(sdl.SDL_GetKeyboardFocus() orelse firstWindow(), z.ptr);
     }
 
     {
-        lock.lockUncancelable(dvui.io);
-        defer lock.unlock(dvui.io);
+        cur.lock.lockUncancelable(dvui.io);
+        defer cur.lock.unlock(dvui.io);
         const now = dvui.frameTimeNS();
-        const holding = term.modes.get(.synchronized_output);
-        if (!holding) hold_since = null else if (hold_since == null) hold_since = now;
-        if (holding and now - hold_since.? < hold_limit_ns) {
+        const holding = cur.term.modes.get(.synchronized_output);
+        if (!holding) cur.hold_since = null else if (cur.hold_since == null) cur.hold_since = now;
+        if (holding and now - cur.hold_since.? < hold_limit_ns) {
             dvui.timer(wd.id, 100_000);
-        } else try view.beginUpdate(gpa, &term);
-        if (title_dirty.swap(false, .acq_rel)) {
-            _ = sdl.SDL_SetWindowTitle(dvui.backend.c.SDL_GetKeyboardFocus() orelse firstWindow(), if (term.getTitle()) |t| t.ptr else "Tamamo Term");
-        }
+        } else try cur.view.beginUpdate(gpa, &cur.term);
     }
-    view.endUpdate();
+    cur.view.endUpdate();
     const fonts: Fonts = try .init(font_size, rs.s);
     try draw(wd, grid, &fonts, focused);
     return .ok;
@@ -569,14 +717,14 @@ fn firstWindow() ?*sdl.SDL_Window {
 
 fn fitTerminal(grid: Grid) !void {
     const cell: [2]u32 = .{ @intFromFloat(grid.w), @intFromFloat(grid.h) };
-    if (term.cols == grid.cols and term.rows == grid.rows and std.meta.eql(cell, cell_px)) return;
-    cell_px = cell;
+    if (cur.term.cols == grid.cols and cur.term.rows == grid.rows and std.meta.eql(cell, cur.cell_px)) return;
+    cur.cell_px = cell;
     {
-        lock.lockUncancelable(dvui.io);
-        defer lock.unlock(dvui.io);
-        try stream.handler.resize(.{ .cols = grid.cols, .rows = grid.rows, .cell_size_px = .{ .width = cell[0], .height = cell[1] } });
+        cur.lock.lockUncancelable(dvui.io);
+        defer cur.lock.unlock(dvui.io);
+        try cur.stream.handler.resize(.{ .cols = grid.cols, .rows = grid.rows, .cell_size_px = .{ .width = cell[0], .height = cell[1] } });
     }
-    pty.resize(.{
+    cur.pty.resize(.{
         .cols = grid.cols,
         .rows = grid.rows,
         .width = @intCast(@min(65535, cell[0] * grid.cols)),
@@ -600,15 +748,15 @@ const Look = struct {
 fn lookOf(cell: *const vt.RenderState.Cell, selected: bool) Look {
     const default_style: vt.Style = .{};
     const style = if (cell.raw.style_id != 0) &cell.style else &default_style;
-    const pal = &view.colors.palette;
-    var fg = color(style.fg(.{ .default = view.colors.foreground, .palette = pal }));
+    const pal = &cur.view.colors.palette;
+    var fg = color(style.fg(.{ .default = cur.view.colors.foreground, .palette = pal }));
     var bg: ?dvui.Color = if (style.bg(&cell.raw, pal)) |c| color(c) else null;
     if (style.flags.inverse) {
         const old = fg;
-        fg = bg orelse color(view.colors.background);
+        fg = bg orelse color(cur.view.colors.background);
         bg = old;
     }
-    if (style.flags.faint) fg = fg.lerp(bg orelse color(view.colors.background), 0.45);
+    if (style.flags.faint) fg = fg.lerp(bg orelse color(cur.view.colors.background), 0.45);
     if (selected) bg = theme.accent_tint;
     return .{
         .fg = fg,
@@ -673,8 +821,8 @@ const Fonts = struct {
 };
 
 fn warmGlyphs(fonts: *const Fonts) void {
-    const range = view.rowDataRange();
-    for (view.row_data.items(.cells)[range.start..range.end]) |cells| {
+    const range = cur.view.rowDataRange();
+    for (cur.view.row_data.items(.cells)[range.start..range.end]) |cells| {
         for (cells.items(.raw), cells.items(.style), cells.items(.grapheme)) |raw, style, extra| {
             const cp = raw.codepoint();
             if (cp < 0x80 and !raw.hasGrapheme()) continue;
@@ -694,15 +842,15 @@ fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !v
     const scale = fonts.scale;
     warmGlyphs(fonts);
     const arena = dvui.currentWindow().arena();
-    const range = view.rowDataRange();
-    const rows = view.row_data.slice();
-    const cursor = if (view.cursor.visible) view.cursor.viewport else null;
+    const range = cur.view.rowDataRange();
+    const rows = cur.view.row_data.slice();
+    const cursor = if (cur.view.cursor.visible) cur.view.cursor.viewport else null;
     const line_w = @max(1, @round(scale));
-    const bg_all = color(view.colors.background);
+    const bg_all = color(cur.view.colors.background);
     if (!std.meta.eql(bg_all, theme.bg)) wd.borderRectScale().r.fill(.{}, .{ .color = .{ .color = bg_all } });
 
     for (range.start..range.end) |i| {
-        const y: usize = @intCast(@max(0, view.viewportY(i)));
+        const y: usize = @intCast(@max(0, cur.view.viewportY(i)));
         if (y >= grid.rows) break;
         const sel = rows.items(.selection)[i];
         const cells = rows.items(.cells)[i].slice();
@@ -718,16 +866,16 @@ fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !v
         }
 
         const cur_x: ?usize = if (cursor) |c| (if (c.y == y) @as(usize, c.x) - @intFromBool(c.wide_tail and c.x > 0) else null) else null;
-        const block = focused and view.cursor.visual_style == .block and preedit.items.len == 0;
+        const block = focused and cur.view.cursor.visual_style == .block and preedit.items.len == 0;
         if (cur_x) |cx| if (cx < n) {
             const wide: usize = if (cells.get(cx).raw.wide == .wide) 2 else 1;
             const r = grid.rect(cx, y, wide);
-            const c = if (view.colors.cursor) |v| color(v) else theme.accent;
+            const c = if (cur.view.colors.cursor) |v| color(v) else theme.accent;
             if (block) {
                 r.fill(.{}, .{ .color = .{ .color = c } });
             } else if (!focused) {
                 r.insetAll(line_w / 2).stroke(.{}, .{ .thickness = line_w, .color = .{ .color = c }, .closed = true });
-            } else switch (view.cursor.visual_style) {
+            } else switch (cur.view.cursor.visual_style) {
                 .underline => (dvui.Rect.Physical{ .x = r.x, .y = r.y + r.h - 2 * line_w, .w = r.w, .h = 2 * line_w }).fill(.{}, .{ .color = .{ .color = c } }),
                 else => (dvui.Rect.Physical{ .x = r.x, .y = r.y, .w = 2 * line_w, .h = r.h }).fill(.{}, .{ .color = .{ .color = c } }),
             }
@@ -770,7 +918,7 @@ fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !v
         }
     }
 
-    const at = if (view.cursor.viewport) |c| grid.rect(c.x, c.y, 1) else grid.rect(0, 0, 1);
+    const at = if (cur.view.cursor.viewport) |c| grid.rect(c.x, c.y, 1) else grid.rect(0, 0, 1);
     if (focused) dvui.wantTextInput(at.toNatural());
     if (preedit.items.len > 0) try drawPreedit(grid, fonts, at, line_w);
 }
