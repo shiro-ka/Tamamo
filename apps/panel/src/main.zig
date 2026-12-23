@@ -1,0 +1,1290 @@
+const std = @import("std");
+const dvui = @import("dvui");
+const tamamo_theme = @import("tamamo_theme");
+const layer = @import("tamamo_wl");
+const icons = @import("icons.zig");
+const pins = @import("pins.zig");
+const popup = @import("popup.zig");
+const tray_mod = @import("tray.zig");
+const config = @import("config.zig");
+const preview = @import("preview.zig");
+const SDLBackend = dvui.backend;
+const c = SDLBackend.c;
+
+const gap = 6;
+var set: config.Settings = .{};
+var loaded: ?config.Loaded = null;
+var watcher: ?*config.Watcher = null;
+
+fn edge() i32 {
+    return @as(i32, set.size) + set.float;
+}
+
+fn rgba(text: ?[]const u8) ?dvui.Color {
+    const v = config.color(text) orelse return null;
+    return .{ .r = v[0], .g = v[1], .b = v[2], .a = v[3] };
+}
+
+fn alongRect(r: dvui.Rect.Physical) f32 {
+    const scale = dvui.windowNaturalScale();
+    return if (set.vertical()) (r.y + r.h / 2) / scale else (r.x + r.w / 2) / scale;
+}
+
+fn crossExpand() dvui.Options.Expand {
+    return if (set.vertical()) .horizontal else .vertical;
+}
+
+fn spacing() dvui.Rect {
+    const h: f32 = @as(f32, @floatFromInt(set.button_spacing)) / 2;
+    return if (set.vertical()) .{ .y = h, .h = h } else .{ .x = h, .w = h };
+}
+
+fn buttonCorners() ?dvui.CornerRect {
+    const r = set.button_radius orelse return null;
+    return .all(@floatFromInt(r));
+}
+
+fn screenPoint(bi: usize, pos: f32) [2]i32 {
+    const b = bars[bi].bounds;
+    const p: i32 = @intFromFloat(pos);
+    return switch (set.side) {
+        .right => .{ b.x + b.w - @divTrunc(edge(), 2), b.y + p },
+        .left => .{ b.x + @divTrunc(edge(), 2), b.y + p },
+        .top => .{ b.x + p, b.y + @divTrunc(edge(), 2) },
+        .bottom => .{ b.x + p, b.y + b.h - @divTrunc(edge(), 2) },
+    };
+}
+
+fn placeBox(pos: f32, opts: dvui.Options) dvui.Options {
+    const screen = dvui.windowRect();
+    const away: f32 = @floatFromInt(edge() + gap);
+    var o = opts;
+    var m: dvui.Rect = .{};
+    if (set.vertical()) {
+        o.gravity_x = if (set.side == .right) 1 else 0;
+        if (set.side == .right) m.w = away else m.x = away;
+        if (pos > screen.h / 2) {
+            o.gravity_y = 1;
+            m.h = @max(0, screen.h - pos - 20);
+        } else {
+            o.gravity_y = 0;
+            m.y = @max(4, pos - 20);
+        }
+    } else {
+        o.gravity_y = if (set.side == .bottom) 1 else 0;
+        if (set.side == .bottom) m.h = away else m.y = away;
+        if (pos > screen.w / 2) {
+            o.gravity_x = 1;
+            m.w = @max(0, screen.w - pos - 20);
+        } else {
+            o.gravity_x = 0;
+            m.x = @max(4, pos - 20);
+        }
+    }
+    o.margin = m;
+    return o;
+}
+
+var gpa: std.mem.Allocator = undefined;
+var io: std.Io = undefined;
+var home: []const u8 = "/";
+var wake_type: u32 = 0;
+var finder: icons.Finder = undefined;
+var pinned: []pins.Pin = &.{};
+var matcher: pins.Matcher = undefined;
+
+const Key = struct {
+    buf: [128]u8 = undefined,
+    len: usize = 0,
+
+    fn of(src: []const u8) Key {
+        var k: Key = .{};
+        k.len = @min(src.len, k.buf.len);
+        @memcpy(k.buf[0..k.len], src[0..k.len]);
+        return k;
+    }
+
+    fn text(self: *const Key) []const u8 {
+        return self.buf[0..self.len];
+    }
+
+    fn eql(self: *const Key, other: []const u8) bool {
+        return std.mem.eql(u8, self.text(), other);
+    }
+};
+
+const Shot = struct {
+    uuid: [48:0]u8 = @splat(0),
+    title: [160]u8 = undefined,
+    title_len: usize = 0,
+    tw: u32 = 0,
+    th: u32 = 0,
+    pw: u32 = 0,
+    ph: u32 = 0,
+};
+const Tooltip = struct {
+    bar: usize,
+    key: Key,
+    label: [160]u8,
+    label_len: usize,
+    y: f32,
+    w: u32,
+    h: u32,
+    shots: [preview.max]Shot = undefined,
+    shot_n: usize = 0,
+};
+const shot_pad = 8;
+const shot_gap = 6;
+const item_pad = 4;
+const item_gap = 4;
+const close_size = 20;
+const tip_grace_ns = 350 * std.time.ns_per_ms;
+var held: ?Tooltip = null;
+var held_seen = false;
+var tip_inside = false;
+var tip_left_ns: i128 = 0;
+
+fn nowNs() i128 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+}
+const Menu = struct { bar: usize, key: Key, y: f32 };
+const TrayMenu = struct { bar: usize, item: usize, y: f32, after: u64 };
+const Want = union(enum) {
+    none,
+    tooltip: Tooltip,
+    menu: Menu,
+    launcher: usize,
+    tray_menu: TrayMenu,
+};
+
+var want: Want = .none;
+var shown: Want = .none;
+var popup_win: ?*popup.Popup = null;
+var menu: ?Menu = null;
+var launcher: ?usize = null;
+var apps: ?[]pins.Pin = null;
+var query_buf: [128]u8 = @splat(0);
+var tray: ?*tray_mod.Tray = null;
+var previews: ?*preview.Previews = null;
+var thumbs: [preview.max]?preview.Thumb = @splat(null);
+var tray_items: [tray_mod.max_items]tray_mod.Item = undefined;
+var tray_n: usize = 0;
+var tray_gen: u64 = 0;
+var tray_menu: ?TrayMenu = null;
+var launcher_pos: f32 = 0;
+
+fn syncTray() bool {
+    const t = tray orelse return false;
+    t.lock();
+    defer t.unlock();
+    if (t.generation == tray_gen) return false;
+    tray_gen = t.generation;
+    for (tray_items[0..tray_n]) |it| if (it.pixels) |p| gpa.free(p);
+    tray_n = t.item_n;
+    for (t.items[0..t.item_n], 0..) |it, i| {
+        tray_items[i] = it;
+        tray_items[i].pixels = if (it.pixels) |p| (gpa.dupe(u8, p) catch null) else null;
+    }
+    return true;
+}
+
+fn trayIcon(it: *const tray_mod.Item) ?icons.Icon {
+    if (it.pixels) |p| return .{ .pixels = .{ .rgba = p, .width = it.width, .height = it.height } };
+    const name = it.icon_name.get();
+    if (name.len == 0) return null;
+    if (it.theme_path.len > 0) {
+        var buf: [512]u8 = undefined;
+        for ([_][]const u8{ ".png", ".svg" }) |ext| {
+            const path = std.fmt.bufPrint(&buf, "{s}/{s}{s}", .{ it.theme_path.get(), name, ext }) catch continue;
+            if (finder.find(path, "")) |ic| return ic;
+        }
+    }
+    return finder.find(name, "");
+}
+
+const max_bars = 8;
+const Bar = struct {
+    p: *popup.Popup,
+    bounds: c.SDL_Rect,
+    output: ?*anyopaque,
+    tip: ?Tooltip = null,
+    hover_key: Key = .{},
+    hover_since: i128 = 0,
+};
+var bars: [max_bars]Bar = undefined;
+var bar_n: usize = 0;
+
+fn barOf(w: *const layer.Window) usize {
+    if (bar_n <= 1 or w.w == 0) return 0;
+    const cx = w.x + @as(i32, @intCast(w.w / 2));
+    const cy = w.y + @as(i32, @intCast(w.h / 2));
+    for (bars[0..bar_n], 0..) |b, i| {
+        const r = b.bounds;
+        if (cx >= r.x and cx < r.x + r.w and cy >= r.y and cy < r.y + r.h) return i;
+    }
+    return 0;
+}
+
+const max_group_windows = 16;
+const Group = struct {
+    pin: ?*const pins.Pin = null,
+    app_id: []const u8 = "",
+    wins: [max_group_windows]*layer.Window = undefined,
+    n: usize = 0,
+
+    fn add(self: *Group, w: *layer.Window) void {
+        if (self.n < max_group_windows) {
+            self.wins[self.n] = w;
+            self.n += 1;
+        }
+    }
+
+    fn key(self: *const Group) []const u8 {
+        return if (self.pin) |p| p.id else self.app_id;
+    }
+
+    fn activeIndex(self: *const Group) ?usize {
+        for (self.wins[0..self.n], 0..) |w, i| if (w.active()) return i;
+        return null;
+    }
+
+    fn name(self: *const Group) []const u8 {
+        if (self.pin) |p| if (p.name.len > 0) return p.name;
+        if (matcher.lookup(self.app_id)) |p| if (p.name.len > 0) return p.name;
+        return self.app_id;
+    }
+
+    fn desktop(self: *const Group) ?pins.Pin {
+        if (self.pin) |p| return p.*;
+        return matcher.lookup(self.app_id);
+    }
+
+    fn click(self: *Group) void {
+        if (self.n == 0) {
+            if (self.pin) |p| pins.launch(io, p.*);
+            return;
+        }
+        if (self.activeIndex()) |i| {
+            if (self.n == 1) self.wins[0].minimize() else self.wins[(i + 1) % self.n].activate();
+        } else self.wins[0].activate();
+    }
+};
+
+fn firstChar(text: []const u8) []const u8 {
+    if (text.len == 0) return "?";
+    const n = std.unicode.utf8ByteSequenceLength(text[0]) catch 1;
+    return text[0..@min(n, text.len)];
+}
+
+const ButtonResult = struct { click: bool, right: bool, hovered: bool, y: f32, id: dvui.Id };
+
+fn drawIndicator(r: dvui.Rect.Physical, active: bool) void {
+    const scale = dvui.windowNaturalScale();
+    const color = rgba(set.accent) orelse dvui.themeGet().color(.highlight, .fill);
+    const c2 = if (active) color else color.opacity(0.6);
+    const t = 3 * scale;
+    var mark: dvui.Rect.Physical = r;
+    switch (set.indicator) {
+        .background, .none => return,
+        .dot => {
+            const d = 6 * scale;
+            mark = switch (set.side) {
+                .right => .{ .x = r.x + r.w - d - 1 * scale, .y = r.y + r.h / 2 - d / 2, .w = d, .h = d },
+                .left => .{ .x = r.x + 1 * scale, .y = r.y + r.h / 2 - d / 2, .w = d, .h = d },
+                .top => .{ .x = r.x + r.w / 2 - d / 2, .y = r.y + 1 * scale, .w = d, .h = d },
+                .bottom => .{ .x = r.x + r.w / 2 - d / 2, .y = r.y + r.h - d - 1 * scale, .w = d, .h = d },
+            };
+            mark.fill(.all(d * 0.49), .{ .color = .{ .color = c2 } });
+            return;
+        },
+        .line => {
+            mark = switch (set.side) {
+                .right => .{ .x = r.x + r.w - t, .y = r.y + r.h * 0.25, .w = t, .h = r.h * 0.5 },
+                .left => .{ .x = r.x, .y = r.y + r.h * 0.25, .w = t, .h = r.h * 0.5 },
+                .top => .{ .x = r.x + r.w * 0.25, .y = r.y, .w = r.w * 0.5, .h = t },
+                .bottom => .{ .x = r.x + r.w * 0.25, .y = r.y + r.h - t, .w = r.w * 0.5, .h = t },
+            };
+            mark.fill(.all(t / 2), .{ .color = .{ .color = c2 } });
+        },
+    }
+}
+
+fn groupButton(g: *const Group) ButtonResult {
+    const first: ?*layer.Window = if (g.n > 0) g.wins[0] else null;
+    const icon = if (g.pin) |p| finder.find(p.icon, p.id) else finder.find(first.?.iconNameText(), first.?.appIdText());
+    const active = g.activeIndex() != null;
+    const style: dvui.Theme.Style.Name = if (active) .highlight else .control;
+    const isz: f32 = @floatFromInt(set.icon_size);
+    const size: dvui.Size = .{ .w = isz, .h = isz };
+    var bw: dvui.ButtonWidget = undefined;
+    const accent = rgba(set.accent);
+    bw.init(@src(), .{ .draw_focus = false }, .{
+        .id_extra = @truncate(std.hash.Wyhash.hash(0, g.key())),
+        .style = style,
+        .background = g.n > 0 and (set.indicator == .background or active),
+        .color_fill = if (active and accent != null) .{ .color = accent.? } else null,
+        .corners = buttonCorners(),
+        .expand = crossExpand(),
+        .margin = spacing(),
+        .padding = .all(@floatFromInt(set.button_padding)),
+    });
+    var right = false;
+    for (dvui.events()) |*e| {
+        if (!bw.matchEvent(e)) continue;
+        if (e.evt == .mouse and e.evt.mouse.button == .right and e.evt.mouse.action == .press) {
+            e.handle(@src(), bw.data());
+            right = true;
+        }
+    }
+    bw.processEvents();
+    bw.drawBackground();
+    if (g.n > 0) drawIndicator(bw.data().borderRectScale().r, active);
+    if (icon) |ic| {
+        const source: dvui.ImageSource = switch (ic) {
+            .image => |bytes| .{ .imageFile = .{ .bytes = bytes, .name = "icon" } },
+            .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height } },
+        };
+        _ = dvui.image(@src(), .{ .source = source, .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
+    } else {
+        const title = if (g.pin) |p| p.name else if (first.?.titleText().len > 0) first.?.titleText() else first.?.appIdText();
+        dvui.labelNoFmt(@src(), firstChar(title), .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .style = style, .min_size_content = size, .padding = .{} });
+    }
+    const out: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = alongRect(bw.data().borderRectScale().r), .id = bw.data().id };
+    bw.deinit();
+    return out;
+}
+
+fn buildGroups(wins: *layer.Windows, bi: usize, out: []Group) []Group {
+    var n: usize = 0;
+    for (pinned) |*p| {
+        if (n == out.len) break;
+        out[n] = .{ .pin = p };
+        n += 1;
+    }
+    for (wins.list.items) |w| {
+        if (w.skipTaskbar() or !w.onDesktop(wins.current) or barOf(w) != bi) continue;
+        const app_id = w.appIdText();
+        const found = for (out[0..n]) |*g| {
+            if (g.pin) |p| {
+                if (matcher.matches(p.*, app_id)) break g;
+            } else if (app_id.len > 0 and std.mem.eql(u8, g.app_id, app_id)) break g;
+        } else null;
+        if (found) |g| {
+            g.add(w);
+        } else if (n < out.len) {
+            out[n] = .{ .app_id = app_id };
+            out[n].add(w);
+            n += 1;
+        }
+    }
+    return out[0..n];
+}
+
+fn findGroup(groups: []Group, key: *const Key) ?*Group {
+    for (groups) |*g| if (key.eql(g.key())) return g;
+    return null;
+}
+
+fn tooltipLabel(g: *const Group, out: *[160]u8) usize {
+    const text = if (g.n == 1 and g.wins[0].titleText().len > 0)
+        std.fmt.bufPrint(out, "{s}", .{g.wins[0].titleText()}) catch out[0..out.len]
+    else if (g.n > 1)
+        std.fmt.bufPrint(out, "{s} ({d})", .{ g.name(), g.n }) catch out[0..out.len]
+    else
+        std.fmt.bufPrint(out, "{s}", .{g.name()}) catch out[0..out.len];
+    return text.len;
+}
+
+fn wakeLoop() void {
+    var e: c.SDL_Event = std.mem.zeroes(c.SDL_Event);
+    e.type = wake_type;
+    _ = c.SDL_PushEvent(&e);
+}
+
+const Tm = extern struct {
+    sec: c_int,
+    min: c_int,
+    hour: c_int,
+    mday: c_int,
+    mon: c_int,
+    year: c_int,
+    wday: c_int,
+    yday: c_int,
+    isdst: c_int,
+    gmtoff: c_long,
+    zone: ?[*:0]const u8,
+};
+extern "c" fn time(t: ?*i64) i64;
+extern "c" fn localtime_r(t: *const i64, out: *Tm) ?*Tm;
+
+fn frame(wins: *layer.Windows, bi: usize) void {
+    const b = &bars[bi];
+    const fill = (rgba(set.background) orelse dvui.themeGet().color(.window, .fill)).opacity(std.math.clamp(set.opacity, 0, 1));
+    const dir: dvui.enums.Direction = if (set.vertical()) .vertical else .horizontal;
+    var bar = dvui.box(@src(), .{ .dir = dir }, .{ .expand = .both, .background = true, .style = .window, .color_fill = .{ .color = fill }, .corners = .all(@floatFromInt(set.radius)), .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 } });
+    defer bar.deinit();
+
+    var hovered_any = false;
+    b.tip = null;
+    if (set.launcher and launcherButton(bi)) {
+        menu = null;
+        tray_menu = null;
+        launcher = if (launcher == null) bi else null;
+    }
+    {
+        var list = dvui.box(@src(), .{ .dir = dir }, .{ .expand = .both });
+        defer list.deinit();
+        var buf: [64]Group = undefined;
+        for (buildGroups(wins, bi, &buf)) |*g| {
+            const r = groupButton(g);
+            if (r.click) {
+                menu = null;
+                launcher = null;
+                tray_menu = null;
+                g.click();
+            }
+            if (r.right) {
+                launcher = null;
+                tray_menu = null;
+                menu = .{ .bar = bi, .key = .of(g.key()), .y = r.y };
+            }
+            if (r.hovered) {
+                var label: [160]u8 = undefined;
+                const len = tooltipLabel(g, &label);
+                if (hover(b, bi, g.key(), r, label[0..len], g)) hovered_any = true;
+            }
+            if (held) |h| if (h.bar == bi and h.key.eql(g.key())) {
+                held_seen = true;
+                if (!r.hovered) {
+                    var label: [160]u8 = undefined;
+                    const len = tooltipLabel(g, &label);
+                    const t = makeTip(bi, h.key.text(), h.y, label[0..len], g);
+                    held = if (t.shot_n > 0) t else null;
+                }
+            };
+        }
+    }
+    if (set.tray and trayButtons(b, bi)) hovered_any = true;
+    if (!hovered_any) b.hover_key = .{};
+    if (!set.clock) return;
+
+    var now = time(null);
+    var tm: Tm = undefined;
+    if (localtime_r(&now, &tm) == null) return;
+    const id = bar.data().id;
+    if (dvui.timerDoneOrNone(id)) dvui.timer(id, (60 - tm.sec) * std.time.us_per_s);
+    if (set.vertical()) {
+        dvui.label(@src(), "{d:0>2}", .{@as(u32, @intCast(tm.hour))}, .{ .gravity_x = 0.5, .padding = .{} });
+        dvui.label(@src(), "{d:0>2}", .{@as(u32, @intCast(tm.min))}, .{ .gravity_x = 0.5, .padding = .{ .h = 6 } });
+    } else {
+        dvui.label(@src(), "{d:0>2}:{d:0>2}", .{ @as(u32, @intCast(tm.hour)), @as(u32, @intCast(tm.min)) }, .{ .gravity_y = 0.5, .padding = .{ .x = 8, .w = 8 } });
+    }
+}
+
+fn hover(b: *Bar, bi: usize, key: []const u8, r: ButtonResult, label: []const u8, g: ?*const Group) bool {
+    if (menu != null or launcher != null or tray_menu != null) return false;
+    const now = dvui.frameTimeNS();
+    if (!b.hover_key.eql(key)) {
+        b.hover_key = .of(key);
+        b.hover_since = now;
+    }
+    const left_ns = @as(i128, set.hover_delay_ms) * std.time.ns_per_ms - (now - b.hover_since);
+    if (left_ns > 0 and !(held != null and held.?.bar == bi and held.?.key.eql(key))) {
+        dvui.timer(r.id, @intCast(@divTrunc(left_ns, std.time.ns_per_us) + 1));
+        return true;
+    }
+    b.tip = makeTip(bi, key, r.y, label, g);
+    return true;
+}
+
+fn makeTip(bi: usize, key: []const u8, y: f32, label: []const u8, g: ?*const Group) Tooltip {
+    var t: Tooltip = .{ .bar = bi, .key = .of(key), .label = undefined, .label_len = @min(label.len, 160), .y = y, .w = 0, .h = 0 };
+    @memcpy(t.label[0..t.label_len], label[0..t.label_len]);
+    const size = dvui.themeGet().font_body.textSize(t.label[0..t.label_len]);
+    t.w = @intFromFloat(@ceil(@min(size.w, 480) + 20));
+    t.h = @intFromFloat(@ceil(size.h + 12));
+    if (set.preview) if (g) |grp| addShots(&t, grp, bars[bi].bounds, size.h);
+    return t;
+}
+
+fn addShots(t: *Tooltip, g: *const Group, bounds: c.SDL_Rect, line_h: f32) void {
+    const ps: u32 = @max(48, set.preview_size);
+    const box_h = ps * 3 / 4;
+    const scale = dvui.windowNaturalScale();
+    const title_h: u32 = @max(close_size, @as(u32, @intFromFloat(@ceil(line_h))));
+    const room: i64 = if (set.vertical()) bounds.h else bounds.w;
+    var used: i64 = 2 * shot_pad;
+    var w: u32 = 0;
+    var h: u32 = 0;
+    for (g.wins[0..g.n]) |win| {
+        if (t.shot_n == preview.max) break;
+        const d = preview.fit(win.w, win.h, ps, box_h);
+        const item_w = ps + 2 * item_pad;
+        const item_h = title_h + shot_gap + d[1] + 2 * item_pad;
+        const along: i64 = if (set.vertical()) item_h else item_w;
+        const extra: i64 = if (t.shot_n == 0) along else along + item_gap;
+        if (used + extra > room) break;
+        used += extra;
+        var s: Shot = .{ .tw = d[0], .th = d[1] };
+        s.pw = @intFromFloat(@ceil(@as(f32, @floatFromInt(d[0])) * scale));
+        s.ph = @intFromFloat(@ceil(@as(f32, @floatFromInt(d[1])) * scale));
+        const u = win.uuidText();
+        @memcpy(s.uuid[0..u.len], u);
+        const title = if (win.titleText().len > 0) win.titleText() else g.name();
+        s.title_len = @min(title.len, s.title.len);
+        @memcpy(s.title[0..s.title_len], title[0..s.title_len]);
+        t.shots[t.shot_n] = s;
+        t.shot_n += 1;
+        if (set.vertical()) {
+            w = @max(w, item_w);
+            h += item_h + (if (t.shot_n > 1) @as(u32, item_gap) else 0);
+        } else {
+            w += item_w + (if (t.shot_n > 1) @as(u32, item_gap) else 0);
+            h = @max(h, item_h);
+        }
+    }
+    if (t.shot_n == 0) return;
+    t.w = w + 2 * shot_pad;
+    t.h = h + 2 * shot_pad;
+}
+
+fn sameShots(a: *const Tooltip, b: *const Tooltip) bool {
+    if (a.shot_n != b.shot_n) return false;
+    for (a.shots[0..a.shot_n], b.shots[0..b.shot_n]) |x, y| {
+        if (!std.mem.eql(u8, std.mem.sliceTo(&x.uuid, 0), std.mem.sliceTo(&y.uuid, 0))) return false;
+        if (x.tw != y.tw or x.th != y.th or x.pw != y.pw) return false;
+        if (!std.mem.eql(u8, x.title[0..x.title_len], y.title[0..y.title_len])) return false;
+    }
+    return true;
+}
+
+fn requestShots(w: Want) void {
+    for (&thumbs) |*th| if (th.*) |old| {
+        old.free();
+        th.* = null;
+    };
+    const pv = previews orelse return;
+    var targets: [preview.max]preview.Target = undefined;
+    var n: usize = 0;
+    if (w == .tooltip) {
+        for (w.tooltip.shots[0..w.tooltip.shot_n]) |s| {
+            targets[n] = .{ .uuid = s.uuid, .w = s.pw, .h = s.ph };
+            n += 1;
+        }
+    }
+    pv.request(targets[0..n]);
+}
+
+
+fn trayButtons(b: *Bar, bi: usize) bool {
+    var hovered_any = false;
+    var col = dvui.box(@src(), .{ .dir = if (set.vertical()) .vertical else .horizontal }, .{ .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 4, .h = 4 } else .{ .x = 4, .w = 4 } });
+    defer col.deinit();
+    for (tray_items[0..tray_n], 0..) |*it, i| {
+        if (it.passive) continue;
+        var bw: dvui.ButtonWidget = undefined;
+        const open = if (tray_menu) |m| m.bar == bi and m.item == i else false;
+        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 1, .h = 1 } else .{ .x = 1, .w = 1 }, .padding = .all(6) });
+        var right = false;
+        var middle = false;
+        for (dvui.events()) |*e| {
+            if (!bw.matchEvent(e)) continue;
+            if (e.evt == .mouse and e.evt.mouse.action == .press) {
+                if (e.evt.mouse.button == .right) {
+                    e.handle(@src(), bw.data());
+                    right = true;
+                } else if (e.evt.mouse.button == .middle) {
+                    e.handle(@src(), bw.data());
+                    middle = true;
+                }
+            }
+        }
+        bw.processEvents();
+        bw.drawBackground();
+        const tsz: f32 = @floatFromInt(set.tray_icon_size);
+        const size: dvui.Size = .{ .w = tsz, .h = tsz };
+        if (trayIcon(it)) |ic| {
+            _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
+        } else {
+            dvui.labelNoFmt(@src(), firstChar(it.title.get()), .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .min_size_content = size, .padding = .{} });
+        }
+        const y = alongRect(bw.data().borderRectScale().r);
+        const r: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = y, .id = bw.data().id };
+        bw.deinit();
+        const pt = screenPoint(bi, y);
+        const gx = pt[0];
+        const gy = pt[1];
+        const t = tray orelse continue;
+        const has_menu = it.menu.len > 0;
+        if (r.click) {
+            menu = null;
+            launcher = null;
+            if (it.item_is_menu and has_menu) {
+                tray_menu = .{ .bar = bi, .item = i, .y = y, .after = t.menu_generation };
+                t.openMenu(i);
+            } else {
+                tray_menu = null;
+                t.activate(i, gx, gy);
+            }
+        }
+        if (right) {
+            menu = null;
+            launcher = null;
+            if (has_menu) {
+                tray_menu = .{ .bar = bi, .item = i, .y = y, .after = t.menu_generation };
+                t.openMenu(i);
+            } else {
+                t.context(i, gx, gy);
+            }
+        }
+        if (middle) t.secondary(i, gx, gy);
+        if (r.hovered) {
+            var key_buf: [128]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buf, "tray:{s}", .{it.key()}) catch "tray";
+            const label = if (it.title.len > 0) it.title.get() else it.service.get();
+            if (hover(b, bi, key, r, label, null)) hovered_any = true;
+        }
+    }
+    return hovered_any;
+}
+
+fn trayMenuFrame(m: TrayMenu) bool {
+    const t = tray orelse return false;
+    var entries: [tray_mod.max_entries]tray_mod.MenuEntry = undefined;
+    t.lock();
+    const n = t.entry_n;
+    @memcpy(entries[0..n], t.entries[0..n]);
+    t.unlock();
+
+    var keep = true;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(m.y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(4), .min_size_content = .{ .w = 160 } }));
+    for (entries[0..n], 0..) |e, i| {
+        if (e.separator) {
+            const first = for (entries[0..i]) |p| {
+                if (!p.separator) break false;
+            } else true;
+            const last = for (entries[i + 1 .. n]) |p| {
+                if (!p.separator) break false;
+            } else true;
+            if (first or last or entries[i - 1].separator) continue;
+            _ = dvui.separator(@src(), .{ .id_extra = i, .expand = .horizontal, .margin = .{ .y = 4, .h = 4 } });
+            continue;
+        }
+        var label_buf: [200]u8 = undefined;
+        const indent = "      ";
+        const mark: []const u8 = if (e.toggle) |on| (if (on) "✓ " else "   ") else "";
+        const label = std.fmt.bufPrint(&label_buf, "{s}{s}{s}", .{ indent[0..@min(indent.len, @as(usize, e.depth) * 3)], mark, e.label.get() }) catch e.label.get();
+        if (!e.enabled) {
+            dvui.labelNoFmt(@src(), label, .{}, .{ .id_extra = i, .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 }, .color_text = .{ .color = dvui.themeGet().color(.control, .text).opacity(0.5) } });
+            continue;
+        }
+        if (menuItem(label, i)) {
+            t.clickMenu(m.item, e.id);
+            keep = false;
+        }
+    }
+    if (n == 0) dvui.labelNoFmt(@src(), "(空)", .{}, .{ .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 } });
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+    for (dvui.events()) |*e| {
+        if (e.handled) continue;
+        switch (e.evt) {
+            .mouse => |mm| if (mm.action == .press and !inside.contains(mm.p)) {
+                keep = false;
+            },
+            .key => |k| if (k.action == .down and k.code == .escape) {
+                keep = false;
+            },
+            else => {},
+        }
+    }
+    return keep;
+}
+
+fn sameWant(a: Want, b: Want) bool {
+    return switch (a) {
+        .none => b == .none,
+        .tooltip => |t| b == .tooltip and t.bar == b.tooltip.bar and t.key.eql(b.tooltip.key.text()) and t.y == b.tooltip.y and std.mem.eql(u8, t.label[0..t.label_len], b.tooltip.label[0..b.tooltip.label_len]) and sameShots(&t, &b.tooltip),
+        .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y,
+        .launcher => |l| b == .launcher and b.launcher == l,
+        .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item == b.tray_menu.item and m.after == b.tray_menu.after,
+    };
+}
+
+fn syncPopup(shell: *layer.Shell) void {
+    if (sameWant(want, shown)) return;
+    if (popup_win) |p| p.destroy(gpa);
+    popup_win = null;
+    const had_shots = shown == .tooltip and shown.tooltip.shot_n > 0;
+    shown = want;
+    tip_inside = false;
+    if (tip_left_ns == 0 and held != null) tip_left_ns = nowNs();
+    if (had_shots or (want == .tooltip and want.tooltip.shot_n > 0)) requestShots(want);
+    switch (want) {
+        .none => {},
+        .tooltip => |t| {
+            const bounds = bars[t.bar].bounds;
+            const away = edge() + gap;
+            const pos: i32 = @intFromFloat(t.y);
+            const A = layer.Anchor;
+            var anchor: u32 = 0;
+            var margin: [4]i32 = .{ 0, 0, 0, 0 };
+            if (set.vertical()) {
+                const top = std.math.clamp(pos - @as(i32, @intCast(t.h / 2)), 0, @max(0, bounds.h - @as(i32, @intCast(t.h))));
+                anchor = A.top | (if (set.side == .right) A.right else A.left);
+                margin = if (set.side == .right) .{ top, away, 0, 0 } else .{ top, 0, 0, away };
+            } else {
+                const left = std.math.clamp(pos - @as(i32, @intCast(t.w / 2)), 0, @max(0, bounds.w - @as(i32, @intCast(t.w))));
+                anchor = A.left | (if (set.side == .bottom) A.bottom else A.top);
+                margin = if (set.side == .bottom) .{ 0, 0, away, left } else .{ away, 0, 0, left };
+            }
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-tooltip",
+                .output = bars[t.bar].output,
+                .anchor = anchor,
+                .width = t.w,
+                .height = t.h,
+                .click_through = t.shot_n == 0,
+                .margin = margin,
+            }, &wakeLoop, true, 100);
+        },
+        .menu => |m| {
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-menu",
+                .output = bars[m.bar].output,
+                .keyboard = 1,
+            }, &wakeLoop, true, 101);
+        },
+        .tray_menu => |m| {
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-traymenu",
+                .output = bars[m.bar].output,
+                .keyboard = 1,
+            }, &wakeLoop, true, 103);
+        },
+        .launcher => |bi| {
+            query_buf = @splat(0);
+            if (apps == null) apps = pins.listApps(gpa, io, home);
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-launcher",
+                .output = bars[bi].output,
+                .keyboard = 1,
+            }, &wakeLoop, true, 102);
+        },
+    }
+}
+
+fn findWindow(wins: *layer.Windows, uuid: []const u8) ?*layer.Window {
+    for (wins.list.items) |w| if (std.mem.eql(u8, w.uuidText(), uuid)) return w;
+    return null;
+}
+
+fn tooltipFrame(t: *const Tooltip, wins: *layer.Windows) void {
+    if (t.shot_n == 0) {
+        var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .{ .x = 9, .y = 5, .w = 9, .h = 5 } });
+        defer box.deinit();
+        dvui.labelNoFmt(@src(), t.label[0..t.label_len], .{}, .{ .padding = .{}, .gravity_y = 0.5 });
+        return;
+    }
+    if (previews) |pv| for (0..t.shot_n) |i| if (pv.take(i)) |nt| {
+        if (thumbs[i]) |old| old.free();
+        thumbs[i] = nt;
+    };
+    const dir: dvui.enums.Direction = if (set.vertical()) .vertical else .horizontal;
+    var box = dvui.box(@src(), .{ .dir = dir }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(shot_pad) });
+    defer box.deinit();
+    const ps: f32 = @floatFromInt(@max(48, set.preview_size));
+    for (t.shots[0..t.shot_n], 0..) |s, i| {
+        const m: dvui.Rect = if (i == 0) .{} else if (set.vertical()) .{ .y = item_gap } else .{ .x = item_gap };
+        var item: dvui.ButtonWidget = undefined;
+        item.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .margin = m, .padding = .all(item_pad), .corners = .all(6), .style = .window, .background = true, .min_size_content = .{ .w = ps }, .max_size_content = .{ .w = ps, .h = 10000 } });
+        item.processHover();
+        item.drawBackground();
+        var vbox = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        var closed = false;
+        {
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = close_size } });
+            defer row.deinit();
+            dvui.labelNoFmt(@src(), s.title[0..s.title_len], .{}, .{ .padding = .{}, .gravity_y = 0.5, .max_size_content = .{ .w = ps - close_size - 4, .h = 1000 } });
+            if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .margin = .{}, .padding = .all(3), .corners = .all(4), .min_size_content = .{ .w = close_size - 6, .h = close_size - 6 } })) closed = true;
+        }
+        const size: dvui.Size = .{ .w = @floatFromInt(s.tw), .h = @floatFromInt(s.th) };
+        const opts: dvui.Options = .{ .margin = .{ .y = shot_gap }, .gravity_x = 0.5, .min_size_content = size, .max_size_content = .size(size) };
+        if (thumbs[i]) |th| {
+            _ = dvui.image(@src(), .{ .source = .{ .pixelsPMA = .{ .rgba = @ptrCast(th.pixels), .width = th.w, .height = th.h, .invalidation = .always } }, .shrink = .ratio }, opts);
+        } else {
+            var o = opts;
+            o.background = true;
+            o.style = .control;
+            o.corners = .all(4);
+            var ph = dvui.box(@src(), .{}, o);
+            ph.deinit();
+        }
+        vbox.deinit();
+        item.processEvents();
+        const clicked = item.clicked();
+        item.deinit();
+        const uuid = std.mem.sliceTo(&s.uuid, 0);
+        if (closed) {
+            if (findWindow(wins, uuid)) |w| w.close();
+        } else if (clicked) {
+            if (findWindow(wins, uuid)) |w| w.activate();
+            held = null;
+            for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+        }
+    }
+}
+
+fn menuItem(label: []const u8, idx: usize) bool {
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = .control, .background = false, .margin = .{}, .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 }, .corners = .all(4) });
+    bw.processEvents();
+    bw.drawBackground();
+    dvui.labelNoFmt(@src(), label, .{}, bw.style().strip().override(.{ .gravity_x = 0, .gravity_y = 0.5, .max_size_content = .{ .w = 360, .h = 1000 } }));
+    const click = bw.clicked();
+    bw.deinit();
+    return click;
+}
+
+fn iconSource(ic: icons.Icon) dvui.ImageSource {
+    return switch (ic) {
+        .image => |bytes| .{ .imageFile = .{ .bytes = bytes, .name = "icon" } },
+        .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height } },
+    };
+}
+
+extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
+
+fn openSettings() void {
+    var buf: [512]u8 = undefined;
+    var exec: []const u8 = "tamamo-panel-settings";
+    const n = readlink("/proc/self/exe", &buf, buf.len - 32);
+    if (n > 0) {
+        const dir = std.fs.path.dirname(buf[0..@intCast(n)]) orelse "";
+        var out: [560]u8 = undefined;
+        if (std.fmt.bufPrint(&out, "{s}/tamamo-panel-settings", .{dir})) |p| {
+            @memcpy(buf[0..p.len], p);
+            exec = buf[0..p.len];
+        } else |_| {}
+    }
+    pins.launch(io, .{ .id = "tamamo-panel-settings", .path = "", .exec = exec });
+}
+
+fn launcherButton(bi: usize) bool {
+    const open = launcher == bi;
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 8 } else .{ .x = 2, .w = 8 }, .padding = .all(@floatFromInt(set.button_padding)) });
+    for (dvui.events()) |*e| {
+        if (!bw.matchEvent(e)) continue;
+        if (e.evt == .mouse and e.evt.mouse.button == .right and e.evt.mouse.action == .press) {
+            e.handle(@src(), bw.data());
+            openSettings();
+        }
+    }
+    bw.processEvents();
+    bw.drawBackground();
+    const size: dvui.Size = .{ .w = @floatFromInt(set.icon_size), .h = @floatFromInt(set.icon_size) };
+    const icon = finder.find("start-here-kde", "") orelse finder.find("start-here", "") orelse finder.find("application-menu", "");
+    if (icon) |ic| {
+        _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
+    } else {
+        dvui.labelNoFmt(@src(), "≡", .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .padding = .{} });
+    }
+    const click = bw.clicked();
+    launcher_pos = alongRect(bw.data().borderRectScale().r);
+    bw.deinit();
+    return click;
+}
+
+fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = if (first) .highlight else .control, .background = first, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .corners = .all(4) });
+    bw.processEvents();
+    bw.drawBackground();
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer row.deinit();
+        const size: dvui.Size = .{ .w = @floatFromInt(set.icon_size), .h = @floatFromInt(set.icon_size) };
+        if (finder.find(app.icon, app.id)) |ic| {
+            _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 10 } });
+        } else {
+            _ = dvui.spacer(@src(), .{ .min_size_content = size, .margin = .{ .w = 10 } });
+        }
+        const label = if (app.name.len > 0) app.name else app.id;
+        dvui.labelNoFmt(@src(), label, .{}, bw.style().strip().override(.{ .gravity_y = 0.5, .padding = .{} }));
+    }
+    const click = bw.clicked();
+    bw.deinit();
+    return click;
+}
+
+fn matchesQuery(app: pins.Pin, q: []const u8) bool {
+    if (q.len == 0) return true;
+    return std.ascii.findIgnoreCase(app.name, q) != null or std.ascii.findIgnoreCase(app.id, q) != null;
+}
+
+fn launcherFrame() bool {
+    var keep = true;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(6), .min_size_content = .{ .w = 340, .h = 520 }, .max_size_content = .{ .w = 340, .h = 520 } }));
+
+    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query_buf[0 .. query_buf.len - 1] }, .placeholder = "検索" }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
+    if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
+    const entered = te.enter_pressed;
+    const q = te.getText();
+    te.deinit();
+
+    var first: ?pins.Pin = null;
+    {
+        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+        defer scroll.deinit();
+        var idx: usize = 0;
+        for (apps orelse &.{}) |app| {
+            if (!matchesQuery(app, q)) continue;
+            const is_first = first == null;
+            if (is_first) first = app;
+            if (appRow(app, idx, is_first and q.len > 0)) {
+                pins.launch(io, app);
+                keep = false;
+            }
+            idx += 1;
+        }
+    }
+    if (entered) {
+        if (first) |app| pins.launch(io, app);
+        keep = false;
+    }
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+
+    for (dvui.events()) |*e| {
+        if (e.handled) continue;
+        switch (e.evt) {
+            .mouse => |m| if (m.action == .press and !inside.contains(m.p)) {
+                keep = false;
+            },
+            .key => |k| if (k.action == .down and k.code == .escape) {
+                keep = false;
+            },
+            else => {},
+        }
+    }
+    return keep;
+}
+
+fn setPinned(g: *const Group, pin_it: bool) void {
+    const d = g.desktop() orelse return;
+    var next: std.ArrayList(pins.Pin) = .empty;
+    for (pinned) |p| {
+        if (!pin_it and std.mem.eql(u8, p.id, d.id)) continue;
+        next.append(gpa, p) catch return;
+    }
+    if (pin_it) next.append(gpa, d) catch return;
+    const slice = next.toOwnedSlice(gpa) catch return;
+    gpa.free(pinned);
+    pinned = slice;
+    var ids: std.ArrayList([]const u8) = .empty;
+    defer ids.deinit(gpa);
+    for (pinned) |p| ids.append(gpa, p.id) catch return;
+    var next_set = set;
+    next_set.pins = ids.items;
+    if (config.save(gpa, io, home, next_set)) |text| gpa.free(text);
+}
+
+fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
+    var keep = true;
+    var buf: [64]Group = undefined;
+    const groups = buildGroups(wins, bi, &buf);
+    const g = findGroup(groups, key) orelse return false;
+
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(4), .min_size_content = .{ .w = 160 } }));
+
+    var idx: usize = 0;
+    if (g.n > 1) {
+        for (g.wins[0..g.n]) |w| {
+            const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
+            if (menuItem(title, idx)) {
+                w.activate();
+                keep = false;
+            }
+            idx += 1;
+        }
+        _ = dvui.separator(@src(), .{ .expand = .horizontal, .margin = .{ .y = 4, .h = 4 } });
+    }
+    if (g.desktop()) |d| {
+        if (menuItem(if (g.n > 0) "新しいウィンドウ" else "起動", idx)) {
+            pins.launch(io, d);
+            keep = false;
+        }
+        idx += 1;
+        if (menuItem(if (g.pin != null) "ピン留めを外す" else "ピン留めする", idx)) {
+            setPinned(g, g.pin == null);
+            keep = false;
+        }
+        idx += 1;
+    }
+    if (g.n > 0) {
+        if (menuItem(if (g.n > 1) "すべて閉じる" else "閉じる", idx)) {
+            for (g.wins[0..g.n]) |w| w.close();
+            keep = false;
+        }
+    }
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+
+    for (dvui.events()) |*e| {
+        if (e.handled) continue;
+        switch (e.evt) {
+            .mouse => |m| if (m.action == .press and !inside.contains(m.p)) {
+                keep = false;
+            },
+            .key => |k| if (k.action == .down and k.code == .escape) {
+                keep = false;
+            },
+            else => {},
+        }
+    }
+    return keep;
+}
+
+fn currentWant() Want {
+    if (tray_menu) |m| {
+        if (tray) |t| {
+            t.lock();
+            const ready = t.menu_generation > m.after and t.menu_item == m.item;
+            t.unlock();
+            held = null;
+            if (ready) return .{ .tray_menu = m };
+        }
+        return .none;
+    }
+    if (launcher != null or menu != null) held = null;
+    if (launcher) |l| return .{ .launcher = l };
+    if (menu) |m| return .{ .menu = m };
+    for (bars[0..bar_n]) |b| if (b.tip) |t| {
+        held = if (t.shot_n > 0) t else null;
+        tip_left_ns = 0;
+        return .{ .tooltip = t };
+    };
+    const h = held orelse return .none;
+    if (!held_seen) {
+        held = null;
+        return .none;
+    }
+    if (tip_inside) return .{ .tooltip = h };
+    const now = nowNs();
+    if (tip_left_ns == 0) tip_left_ns = now;
+    if (now - tip_left_ns < tip_grace_ns) return .{ .tooltip = h };
+    held = null;
+    return .none;
+}
+
+fn createBars(shell: *layer.Shell) void {
+    bar_n = 0;
+    var count: c_int = 0;
+    const ids = c.SDL_GetDisplays(&count) orelse return;
+    defer c.SDL_free(ids);
+    const primary = c.SDL_GetPrimaryDisplay();
+    const A = layer.Anchor;
+    const anchor: u32 = switch (set.side) {
+        .right => A.top | A.bottom | A.right,
+        .left => A.top | A.bottom | A.left,
+        .top => A.left | A.right | A.top,
+        .bottom => A.left | A.right | A.bottom,
+    };
+    const f: i32 = set.float;
+    const transparent = set.float > 0 or set.radius > 0 or set.opacity < 1 or (if (config.color(set.background)) |v| v[3] < 255 else false);
+    for (ids[0..@intCast(count)]) |id| {
+        if (bar_n == max_bars) break;
+        if (set.screens == .primary and id != primary) continue;
+        var r: c.SDL_Rect = undefined;
+        if (!c.SDL_GetDisplayBounds(id, &r)) continue;
+        const output = c.SDL_GetPointerProperty(c.SDL_GetDisplayProperties(id), c.SDL_PROP_DISPLAY_WAYLAND_WL_OUTPUT_POINTER, null) orelse continue;
+        const p = popup.Popup.create(gpa, io, shell, .{
+            .layer = .top,
+            .namespace = "tamamo-panel",
+            .output = output,
+            .anchor = anchor,
+            .exclusive = set.size,
+            .width = if (set.vertical()) set.size else 0,
+            .height = if (set.vertical()) 0 else set.size,
+            .margin = .{ f, f, f, f },
+        }, &wakeLoop, transparent, bar_n) orelse continue;
+        bars[bar_n] = .{ .p = p, .bounds = r, .output = output };
+        bar_n += 1;
+    }
+}
+
+fn destroyAll() void {
+    if (popup_win) |p| p.destroy(gpa);
+    popup_win = null;
+    shown = .none;
+    want = .none;
+    menu = null;
+    launcher = null;
+    tray_menu = null;
+    for (bars[0..bar_n]) |b| b.p.destroy(gpa);
+    bar_n = 0;
+}
+
+fn isDisplayEvent(t: u32) bool {
+    return t == c.SDL_EVENT_DISPLAY_ADDED or t == c.SDL_EVENT_DISPLAY_REMOVED or t == c.SDL_EVENT_DISPLAY_MOVED or t == c.SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED;
+}
+
+pub fn main(init: std.process.Init) !void {
+    gpa = init.gpa;
+    io = init.io;
+    if (!c.SDL_Init(c.SDL_INIT_VIDEO)) {
+        std.debug.print("SDL_Init: {s}\n", .{c.SDL_GetError()});
+        return error.Sdl;
+    }
+    defer c.SDL_Quit();
+
+    const display = c.SDL_GetPointerProperty(c.SDL_GetGlobalProperties(), c.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return error.NoWayland;
+    var shell: layer.Shell = undefined;
+    if (!shell.connect(display)) return error.NoLayerShell;
+    wake_type = c.SDL_RegisterEvents(1);
+    var wins: layer.Windows = .{ .gpa = gpa };
+    if (wins.connect(&shell)) wins.wake = &wakeLoop;
+
+    finder = icons.Finder.init(gpa, init.io);
+    home = finder.home;
+    loaded = config.load(gpa, init.io, home);
+    set = loaded.?.settings;
+    pinned = pins.load(gpa, init.io, home, set.pins);
+    watcher = config.Watcher.start(gpa, init.io, home, loaded.?.source, &wakeLoop);
+    matcher = .{ .gpa = gpa, .io = init.io, .home = home };
+    tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
+    previews = preview.Previews.start(gpa, init.io, &wakeLoop);
+
+    var events: [256]c.SDL_Event = undefined;
+    var interrupted = false;
+    var rebuild = true;
+    defer destroyAll();
+    while (true) {
+        if (rebuild) {
+            destroyAll();
+            createBars(&shell);
+            rebuild = false;
+            interrupted = false;
+        }
+        if (bar_n == 0) {
+            _ = c.SDL_WaitEventTimeout(null, 1000);
+            var e: c.SDL_Event = undefined;
+            while (c.SDL_PollEvent(&e)) if (e.type == c.SDL_EVENT_QUIT) return;
+            rebuild = true;
+            continue;
+        }
+
+        const nstime = bars[0].p.win.beginWait(interrupted);
+        var n: usize = 0;
+        while (n < events.len and c.SDL_PollEvent(&events[n])) n += 1;
+        for (events[0..n]) |*e| {
+            if (isDisplayEvent(e.type)) rebuild = true;
+            if (e.type == c.SDL_EVENT_QUIT) return;
+            if (popup_win) |p| if (c.SDL_GetWindowFromEvent(e) == p.window) {
+                if (e.type == c.SDL_EVENT_WINDOW_MOUSE_ENTER) tip_inside = true;
+                if (e.type == c.SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+                    tip_inside = false;
+                    tip_left_ns = nowNs();
+                }
+            };
+        }
+
+        if (watcher) |w| if (w.take()) {
+            const next = config.load(gpa, io, home);
+            const same = config.sameLook(gpa, set, next.settings);
+            gpa.free(pinned);
+            pinned = pins.load(gpa, io, home, next.settings.pins);
+            if (loaded) |*old| old.deinit();
+            loaded = next;
+            set = next.settings;
+            if (!same) {
+                rebuild = true;
+                continue;
+            }
+            for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+        };
+        if (syncTray()) {
+            for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+        }
+        const pw = popup_win;
+        var wait: u32 = std.math.maxInt(u32);
+        held_seen = false;
+        for (bars[0..bar_n], 0..) |*b, bi| {
+            try b.p.win.begin(nstime);
+            for (events[0..n]) |*e| {
+                const target = c.SDL_GetWindowFromEvent(e);
+                if (target == b.p.window or (target == null and bi == 0)) _ = try b.p.back.addEvent(&b.p.win, e.*);
+            }
+            frame(&wins, bi);
+            const end_micros = try b.p.win.end(.{});
+            wait = @min(wait, b.p.win.waitTime(end_micros));
+        }
+        want = currentWant();
+        syncPopup(&shell);
+        if (held != null and !tip_inside and tip_left_ns != 0) {
+            const rest = tip_grace_ns - (nowNs() - tip_left_ns);
+            wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(rest, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32)))));
+        }
+
+        if (pw != null and pw == popup_win) {
+            const p = pw.?;
+            if (p.surf.ack()) |size| _ = c.SDL_SetWindowSize(p.window, @intCast(size[0]), @intCast(size[1]));
+            try p.win.begin(nstime);
+            for (events[0..n]) |*e| {
+                if (c.SDL_GetWindowFromEvent(e) == p.window) _ = try p.back.addEvent(&p.win, e.*);
+            }
+            switch (shown) {
+                .tooltip => |*t| tooltipFrame(t, &wins),
+                .menu => |m| if (!menuFrame(&wins, m.bar, &m.key, m.y)) {
+                    menu = null;
+                    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+                },
+                .tray_menu => |m| if (!trayMenuFrame(m)) {
+                    tray_menu = null;
+                    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+                },
+                .launcher => if (!launcherFrame()) {
+                    launcher = null;
+                    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+                },
+                .none => {},
+            }
+            const pend = try p.win.end(.{});
+            wait = @min(wait, p.win.waitTime(pend));
+            if (p.surf.closed) {
+                menu = null;
+                launcher = null;
+                tray_menu = null;
+                for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+            }
+        } else if (popup_win != null) {
+            wait = 0;
+        }
+
+        if (rebuild) continue;
+        interrupted = try bars[0].p.back.waitEventTimeout(wait);
+        const changed = wins.changed;
+        wins.changed = false;
+        for (bars[0..bar_n]) |*b| {
+            if (b.p.surf.closed) rebuild = true;
+            if (b.p.surf.ack()) |size| {
+                _ = c.SDL_SetWindowSize(b.p.window, @intCast(size[0]), @intCast(size[1]));
+                dvui.refresh(&b.p.win, @src(), null);
+            }
+            if (changed) dvui.refresh(&b.p.win, @src(), null);
+        }
+    }
+}

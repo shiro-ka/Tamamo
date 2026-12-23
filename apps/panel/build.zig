@@ -1,0 +1,49 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const dvui_dep = b.dependency("dvui", .{ .target = target, .optimize = optimize, .backend = .sdl3 });
+    const dvui_mod = dvui_dep.module("dvui_sdl3");
+    const theme_mod = b.createModule(.{
+        .root_source_file = b.dependency("tamamo_theme", .{}).path("src/theme.zig"),
+        .imports = &.{.{ .name = "dvui", .module = dvui_mod }},
+    });
+    const wl_mod = b.createModule(.{
+        .root_source_file = b.dependency("tamamo_wl", .{}).path("src/layer.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const exe = b.addExecutable(.{
+        .name = "tamamo-panel",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = optimize != .debug,
+            .imports = &.{
+                .{ .name = "dvui", .module = dvui_mod },
+                .{ .name = "tamamo_theme", .module = theme_mod },
+                .{ .name = "tamamo_wl", .module = wl_mod },
+            },
+        }),
+    });
+    b.installArtifact(exe);
+
+    const settings = b.addExecutable(.{
+        .name = "tamamo-panel-settings",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/settings_app.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = optimize != .debug,
+            .imports = &.{
+                .{ .name = "dvui", .module = dvui_mod },
+                .{ .name = "tamamo_theme", .module = theme_mod },
+            },
+        }),
+    });
+    b.installArtifact(settings);
+}

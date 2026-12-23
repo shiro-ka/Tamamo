@@ -1,0 +1,15 @@
+.{
+    .name = .tamamo_panel,
+    .version = "0.0.0",
+    .fingerprint = 0xd85386da11d167b,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .dvui = .{
+            .url = "git+https://github.com/david-vanderson/dvui#63b0daab77ffc1b2f4bbb8588af6d363d7228c37",
+            .hash = "dvui-0.6.0-dev-AQFJmeIeBAGCBIqjnkJa-dJVdXPaM_DIxXtTLgfVaEdN",
+        },
+        .tamamo_theme = .{ .path = "../../lib/theme" },
+        .tamamo_wl = .{ .path = "../../lib/wl" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

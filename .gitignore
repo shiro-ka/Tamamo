@@ -6,3 +6,4 @@ _build-*/**
 *_rpm-ostree_*
 zig-out/
 .zig-cache/
+zig-pkg/
