@@ -20,6 +20,17 @@ RUN set -eu; \
 COPY tamamo /src
 RUN cd /src && /opt/zig/zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux --prefix /out
 
+FROM quay.io/fedora/fedora:45 AS apps-build
+RUN dnf -y install SDL3-devel && dnf clean all
+COPY --from=tamamo-build /opt/zig /opt/zig
+COPY lib /src/lib
+COPY apps /src/apps
+RUN set -eu; \
+    for a in files panel tank; do \
+        cd /src/apps/$a; \
+        /opt/zig/zig build -fsys=sdl3 -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
+    done
+
 # Base Image
 FROM ${BASE_IMAGE}
 ## Other possible base images include:
@@ -59,6 +70,7 @@ RUN --mount=type=bind,source=build_files,target=/ctx \
     /ctx/build.sh
 
 COPY --from=tamamo-build /out/bin/tamamo /usr/bin/tamamo
+COPY --from=apps-build /out/bin/ /usr/bin/
 
 ARG TAMAMO_VERSION=0
 ARG GIT_SHA=""

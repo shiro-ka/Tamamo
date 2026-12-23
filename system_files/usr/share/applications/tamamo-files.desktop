@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Tamamo Files
+Exec=tamamo-files
+Icon=system-file-manager
+Categories=System;FileTools;FileManager;

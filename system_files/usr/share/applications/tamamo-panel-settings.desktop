@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Panel Settings
+Name[ja]=パネルの設定
+Exec=tamamo-panel-settings
+Icon=preferences-desktop
+Categories=Settings;
