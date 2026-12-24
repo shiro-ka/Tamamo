@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Tamamo Edit
+Exec=tamamo-edit %f
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-log;text/x-readme;text/csv;text/x-csrc;text/x-chdr;text/x-c++src;text/x-python;text/x-shellscript;application/x-shellscript;text/css;text/javascript;application/json;application/xml;application/toml;application/yaml;text/x-java;text/rust;text/x-diff;text/x-patch;text/x-makefile;application/x-desktop;application/x-zerosize;inode/x-empty;text/x-todo-txt;text/vnd.trolltech.linguist;application/typescript;text/x-go;application/x-ruby;application/x-perl;application/x-php;text/x-dbus-service;text/x-systemd-unit;text/x-lua;application/sql;text/x-tex;text/x-kotlin;text/x-nix;text/x-zig;application/javascript;

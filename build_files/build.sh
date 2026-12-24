@@ -14,7 +14,7 @@ done
 if (( ${#firefox[@]} )); then
     dnf5 remove -y "${firefox[@]}"
 fi
-dnf5 install -y tailscale ibus-mozc ibus-panel ffmpegthumbnailer glycin-thumbnailer papers-thumbnailer river grim slurp swaylock brightnessctl playerctl swayidle wlopm xdg-desktop-portal-wlr wlr-randr unar 7zip poppler-glib
+dnf5 install -y tailscale ibus-mozc ibus-panel ffmpegthumbnailer glycin-thumbnailer papers-thumbnailer river grim slurp swaylock brightnessctl playerctl swayidle wlopm xdg-desktop-portal-wlr wlr-randr unar 7zip poppler-glib glibc-gconv-extra
 rm -f /usr/share/locale/*/LC_MESSAGES/xdg-user-dirs.mo
 rm -f /usr/share/wayland-sessions/river.desktop
 update-desktop-database /usr/share/applications
