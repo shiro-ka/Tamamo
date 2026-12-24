@@ -3,6 +3,7 @@ const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
 const userdirs = @import("userdirs.zig");
 const fileops = @import("fileops.zig");
+const archive = @import("archive.zig");
 const apps = @import("apps.zig");
 const thumbs = @import("thumbs.zig");
 
@@ -18,6 +19,10 @@ pub const dvui_app: dvui.App = .{
     .deinitFn = deinit,
 };
 pub fn main(main_init: std.process.Init) !u8 {
+    var args = try main_init.minimal.args.iterateAllocator(main_init.gpa);
+    defer args.deinit();
+    _ = args.next();
+    if (args.next()) |a| start_at = try main_init.arena.allocator().dupe(u8, a);
     _ = dvui.backend.c.SDL_SetHint(dvui.backend.c.SDL_HINT_APP_ID, "tamamo-files");
     _ = dvui.backend.c.SDL_SetHint(dvui.backend.c.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
@@ -41,7 +46,7 @@ const Entry = struct {
 const TrashPlace = struct { path: []u8, top: ?[]u8 };
 
 const View = enum { folder, trash };
-const Mode = enum { browse, new_folder, new_file, rename, confirm_delete, confirm_empty, goto };
+const Mode = enum { browse, new_folder, new_file, rename, confirm_delete, confirm_empty, goto, pack, password };
 const Nav = enum { normal, back, forward };
 const Layout = enum { list, grid };
 const SortKey = enum { name, modified, size };
@@ -113,6 +118,8 @@ const Job = struct {
     names: [][]u8,
     is_dirs: []bool,
     cut: bool,
+    kind: enum { transfer, extract, pack } = .transfer,
+    text: []u8 = &.{},
     keep_clip: bool = false,
     created: std.ArrayList([]u8) = .empty,
     win: *dvui.Window,
@@ -143,6 +150,7 @@ var last_click_index: usize = std.math.maxInt(usize);
 var last_click_time: i128 = 0;
 var mode: Mode = .browse;
 var name_buf: [4096]u8 = @splat(0);
+var locked: std.ArrayList([]const u8) = .empty;
 var history_back: std.ArrayList([]const u8) = .empty;
 var history_fwd: std.ArrayList([]const u8) = .empty;
 var nav: Nav = .normal;
@@ -225,6 +233,17 @@ var drop_dest: ?[]u8 = null;
 
 const double_click_ns = 500 * std.time.ns_per_ms;
 
+var start_at: ?[]const u8 = null;
+
+fn openStart(gpa: std.mem.Allocator) !void {
+    const path = try fileops.realPath(gpa, start_at orelse return error.FileNotFound);
+    defer gpa.free(path);
+    const st = try std.Io.Dir.cwd().statFile(dvui.io, path, .{});
+    if (st.kind == .directory) return changeDir(gpa, try gpa.dupe(u8, path));
+    try changeDir(gpa, try gpa.dupe(u8, std.fs.path.dirname(path) orelse "/"));
+    try reload(gpa, &.{std.fs.path.basename(path)});
+}
+
 fn init(win: *dvui.Window) !void {
     const gpa = win.gpa;
     app_win = win;
@@ -244,7 +263,7 @@ fn init(win: *dvui.Window) !void {
         try std.fs.path.join(gpa, &.{ data_home, "Trash" })
     else
         try std.fs.path.join(gpa, &.{ home, ".local/share/Trash" });
-    try changeDir(gpa, try gpa.dupe(u8, home));
+    openStart(gpa) catch try changeDir(gpa, try gpa.dupe(u8, home));
     if (std.Thread.spawn(.{}, watchMounts, .{win})) |t| t.detach() else |_| {}
 }
 
@@ -1124,7 +1143,11 @@ fn autoReload(gpa: std.mem.Allocator) !void {
     const at: ?[]u8 = if (cursor) |c| try gpa.dupe(u8, entries.items[c].name) else null;
     defer if (at) |a| gpa.free(a);
     cursor = null;
+    const said = message;
+    const bad = message_is_error;
     try reload(gpa, keep.items);
+    message = said;
+    message_is_error = bad;
     scroll_to_cursor = false;
     if (at) |a| for (entries.items, 0..) |entry, i| {
         if (std.mem.eql(u8, entry.name, a)) {
@@ -1333,7 +1356,14 @@ fn errorText(err: anyerror) []const u8 {
         error.NoSpaceLeft => "空きが足りません",
         error.NoTerminal => "ターミナルが見つかりません",
         error.ReadOnlyFileSystem => "書き込めない場所です",
-        error.Busy => "ほかの貼り付けが終わってからにしてください",
+        error.Busy => "ほかの作業が終わってからにしてください",
+        error.NeedsPassword => "パスワードがかかっています",
+        error.WrongPassword => "パスワードが違います",
+        error.BadArchive => "展開できませんでした。壊れているか、対応していない形です",
+        error.EmptyArchive => "中身がありません",
+        error.UnknownFormat => "名前の最後は .zip .7z .tar.gz .tar.xz .tar.zst のどれかにしてください",
+        error.PackFailed => "圧縮できませんでした",
+        error.NoTool => "展開や圧縮に使うプログラムがありません",
         else => "できませんでした",
     };
 }
@@ -1847,6 +1877,26 @@ fn runJob(j: *Job) void {
 
 fn runJobItems(j: *Job) !void {
     const io = dvui.io;
+    switch (j.kind) {
+        .transfer => {},
+        .extract => {
+            for (j.names) |name| {
+                const made = try archive.extract(job_gpa, io, j.dst_dir, name, if (j.text.len > 0) j.text else null, &j.progress);
+                j.created.append(job_gpa, made) catch |err| {
+                    job_gpa.free(made);
+                    return err;
+                };
+                _ = j.items_done.fetchAdd(1, .monotonic);
+                dvui.refresh(j.win, @src(), null);
+            }
+            return;
+        },
+        .pack => {
+            const made = try archive.pack(job_gpa, io, j.dst_dir, j.names, j.text, &j.progress);
+            errdefer job_gpa.free(made);
+            return j.created.append(job_gpa, made);
+        },
+    }
     var src = try std.Io.Dir.cwd().openDir(io, j.src_dir, .{});
     defer src.close(io);
     var dst = try std.Io.Dir.cwd().openDir(io, j.dst_dir, .{});
@@ -1885,6 +1935,8 @@ fn freeJob(j: *Job) void {
     job_gpa.free(j.dst_dir);
     freeNames(job_gpa, j.names);
     job_gpa.free(j.is_dirs);
+    if (j.kind == .extract) std.crypto.secureZero(u8, j.text);
+    job_gpa.free(j.text);
     for (j.created.items) |n| job_gpa.free(n);
     j.created.deinit(job_gpa);
     job_gpa.destroy(j);
@@ -1897,7 +1949,7 @@ fn finishJob(gpa: std.mem.Allocator) void {
     job = null;
     defer freeJob(j);
 
-    if (j.failure == null and j.cut and !j.keep_clip) clearClip(gpa);
+    if (j.failure == null and j.kind == .transfer and j.cut and !j.keep_clip) clearClip(gpa);
     const here = view == .folder and (std.mem.eql(u8, current_path, j.dst_dir) or (j.cut and std.mem.eql(u8, current_path, j.src_dir)));
     if (here and mode == .browse) {
         const keep: []const []const u8 = if (std.mem.eql(u8, current_path, j.dst_dir)) @ptrCast(j.created.items) else &.{};
@@ -1918,14 +1970,100 @@ fn finishJob(gpa: std.mem.Allocator) void {
     }
     if (j.failure) |err| {
         if (err == error.Canceled) showInfo("やめました") else showError(err);
+        if (j.kind == .extract and (err == error.NeedsPassword or err == error.WrongPassword) and view == .folder and mode == .browse and std.mem.eql(u8, current_path, j.dst_dir)) {
+            askPassword(gpa, j.names[j.items_done.load(.monotonic)..]) catch |e| showError(e);
+        }
     } else {
-        showInfo(if (j.cut) "移動しました" else "貼り付けました");
+        showInfo(if (j.kind == .extract) "展開しました" else if (j.kind == .pack) "圧縮しました" else if (j.cut) "移動しました" else "貼り付けました");
     }
+}
+
+fn askPassword(gpa: std.mem.Allocator, names: []const []u8) !void {
+    clearPaths(gpa, &locked);
+    for (names) |n| {
+        const own = try gpa.dupe(u8, n);
+        errdefer gpa.free(own);
+        try locked.append(gpa, own);
+    }
+    startNameInput(.password, "", 0);
+}
+
+fn archivesMarked() bool {
+    var any = false;
+    for (entries.items, marks.items) |e, m| {
+        if (!m) continue;
+        if (e.is_dir or !archive.isArchive(e.name)) return false;
+        any = true;
+    }
+    return any;
+}
+
+fn startArchiveJob(kind: @FieldType(Job, "kind"), names: []const []const u8, text: []const u8) !void {
+    if (job != null) return error.Busy;
+    if (names.len == 0) return;
+    const j = try job_gpa.create(Job);
+    errdefer job_gpa.destroy(j);
+    const src_dir = try job_gpa.dupe(u8, current_path);
+    errdefer job_gpa.free(src_dir);
+    const dst_dir = try job_gpa.dupe(u8, current_path);
+    errdefer job_gpa.free(dst_dir);
+    const list = try job_gpa.alloc([]u8, names.len);
+    var filled: usize = 0;
+    errdefer {
+        for (list[0..filled]) |n| job_gpa.free(n);
+        job_gpa.free(list);
+    }
+    for (names) |n| {
+        list[filled] = try job_gpa.dupe(u8, n);
+        filled += 1;
+    }
+    const is_dirs = try job_gpa.alloc(bool, names.len);
+    errdefer job_gpa.free(is_dirs);
+    @memset(is_dirs, false);
+    const own = try job_gpa.dupe(u8, text);
+    errdefer job_gpa.free(own);
+    j.* = .{ .src_dir = src_dir, .dst_dir = dst_dir, .names = list, .is_dirs = is_dirs, .cut = false, .kind = kind, .text = own, .win = dvui.currentWindow() };
+    j.thread = try std.Thread.spawn(.{}, runJob, .{j});
+    job = j;
+    showInfo("");
+}
+
+fn extractMarked(gpa: std.mem.Allocator) !void {
+    var names = try markedNames(gpa);
+    defer names.deinit(gpa);
+    try startArchiveJob(.extract, names.items, "");
+}
+
+fn submitArchive(gpa: std.mem.Allocator) !void {
+    const name = enteredName();
+    if (name.len == 0) return;
+    if (mode == .password) {
+        try startArchiveJob(.extract, locked.items, name);
+        std.crypto.secureZero(u8, &name_buf);
+        clearPaths(gpa, &locked);
+    } else {
+        if (!archive.canPack(name)) return error.UnknownFormat;
+        var dir = try openCurrent();
+        defer dir.close(dvui.io);
+        if (fileops.exists(dvui.io, dir, name)) return error.AlreadyExists;
+        var names = try markedNames(gpa);
+        defer names.deinit(gpa);
+        try startArchiveJob(.pack, names.items, name);
+    }
+    mode = .browse;
+}
+
+fn startPack() void {
+    const one = singleMarked();
+    const base = if (one) |e| fileops.splitExt(e.name, e.is_dir)[0] else std.fs.path.basename(current_path);
+    var buf: [300]u8 = undefined;
+    const name = std.fmt.bufPrint(&buf, "{s}.zip", .{if (base.len > 0) base else "まとめ"}) catch "まとめ.zip";
+    startNameInput(.pack, name, name.len - ".zip".len);
 }
 
 const MenuEntry = struct { text: []const u8, action: Action };
 
-fn contextEntries(buf: *[17]MenuEntry) []const MenuEntry {
+fn contextEntries(buf: *[19]MenuEntry) []const MenuEntry {
     var n: usize = 0;
     const marked = markedCount();
     const list = [_]struct { ok: bool, text: []const u8, action: Action }{
@@ -1937,6 +2075,8 @@ fn contextEntries(buf: *[17]MenuEntry) []const MenuEntry {
         .{ .ok = view == .folder and clip != null, .text = "貼り付け", .action = .paste },
         .{ .ok = view == .folder and marked > 0 and split_pane != null, .text = "もう片方へコピー", .action = .copy_other },
         .{ .ok = view == .folder and marked > 0 and split_pane != null, .text = "もう片方へ移動", .action = .move_other },
+        .{ .ok = view == .folder and archivesMarked(), .text = "ここに展開", .action = .extract },
+        .{ .ok = view == .folder and marked > 0, .text = "圧縮する", .action = .pack },
         .{ .ok = view == .folder and marked > 0, .text = "ゴミ箱へ", .action = .trash },
         .{ .ok = view == .folder and marked == 0, .text = "新しいフォルダ", .action = .new_folder },
         .{ .ok = view == .folder and marked == 0, .text = "新しいファイル", .action = .new_file },
@@ -1955,7 +2095,7 @@ fn contextEntries(buf: *[17]MenuEntry) []const MenuEntry {
     return buf[0..n];
 }
 
-const Action = enum { none, back, forward, goto_path, up, enter, open, new_folder, rename, trash, copy, cut, paste, submit, cancel, select_all, clear_marks, filter, clear_filter, open_with, properties, new_file, terminal, from_template, show_grid, show_list, refresh, new_tab, close_tab, next_tab, prev_tab, select_tab, open_in_tab, toggle_split, copy_other, move_other, toggle_hidden, restore, ask_delete, ask_empty, delete, empty, go_home, go_trash };
+const Action = enum { none, back, forward, goto_path, up, enter, open, new_folder, rename, trash, copy, cut, paste, submit, cancel, select_all, clear_marks, filter, clear_filter, open_with, properties, new_file, terminal, from_template, show_grid, show_list, refresh, new_tab, close_tab, next_tab, prev_tab, select_tab, open_in_tab, toggle_split, copy_other, move_other, toggle_hidden, restore, ask_delete, ask_empty, delete, empty, go_home, go_trash, extract, pack };
 
 fn run(gpa: std.mem.Allocator, action: Action, next_path: *?[]const u8, open_path: *?[]const u8) !void {
     switch (action) {
@@ -1978,6 +2118,7 @@ fn run(gpa: std.mem.Allocator, action: Action, next_path: *?[]const u8, open_pat
         .enter, .open => {
             if (view != .folder) return;
             const entry = cursorEntry() orelse return;
+            if (!entry.is_dir and archive.isArchive(entry.name)) return startArchiveJob(.extract, &.{entry.name}, "");
             const full = try std.fs.path.join(gpa, &.{ current_path, entry.name });
             if (entry.is_dir) next_path.* = full else open_path.* = full;
         },
@@ -1994,8 +2135,17 @@ fn run(gpa: std.mem.Allocator, action: Action, next_path: *?[]const u8, open_pat
         .copy => try setClip(gpa, false),
         .cut => try setClip(gpa, true),
         .paste => try paste(),
-        .submit => if (mode == .goto) try submitGoto(gpa, next_path) else try submitName(gpa),
-        .cancel => mode = .browse,
+        .submit => switch (mode) {
+            .goto => try submitGoto(gpa, next_path),
+            .pack, .password => try submitArchive(gpa),
+            else => try submitName(gpa),
+        },
+        .cancel => {
+            if (mode == .password) std.crypto.secureZero(u8, &name_buf);
+            mode = .browse;
+        },
+        .extract => try extractMarked(gpa),
+        .pack => startPack(),
         .select_all => for (marks.items, 0..) |*m, i| {
             m.* = visible(i);
         },
@@ -2641,7 +2791,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         if (ctx.activePoint()) |cp| {
             var menu = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(cp) }, .{});
             defer menu.deinit();
-            var buf: [17]MenuEntry = undefined;
+            var buf: [19]MenuEntry = undefined;
             for (contextEntries(&buf), 0..) |item, k| {
                 if (dvui.menuItemLabel(@src(), item.text, .{}, .{ .id_extra = k, .expand = .horizontal, .font = small }) != null) {
                     action.* = item.action;
@@ -2833,14 +2983,16 @@ fn frame() !dvui.App.Result {
                         }
                     },
                 },
-                .new_folder, .new_file, .rename => {
+                .new_folder, .new_file, .rename, .pack, .password => {
                     dvui.label(@src(), "{s}", .{switch (mode) {
                         .new_folder => "新しいフォルダの名前",
                         .new_file => "新しいファイルの名前",
+                        .pack => "圧縮したファイルの名前",
+                        .password => "パスワード",
                         else => "新しい名前",
                     }}, .{ .font = small, .gravity_y = 0.5 });
                     const te_opts = (dvui.Options{ .font = small, .gravity_y = 0.5 }).min_sizeM(10, 1);
-                    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = name_buf[0 .. name_buf.len - 1] } }, te_opts);
+                    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = name_buf[0 .. name_buf.len - 1] }, .password_char = if (mode == .password) "•" else null }, te_opts);
                     if (dvui.firstFrame(te.data().id)) {
                         dvui.focusWidget(te.data().id, null, null);
                         te.textLayout.selection.start = 0;
@@ -2870,14 +3022,18 @@ fn frame() !dvui.App.Result {
             const percent: f32 = if (total == 0) 0 else @as(f32, @floatFromInt(@min(done, total))) / @as(f32, @floatFromInt(total));
             var done_buf: [32]u8 = undefined;
             var total_buf: [32]u8 = undefined;
-            dvui.label(@src(), "{s} {d}/{d}  {s} / {s}", .{
-                if (j.cut) "移動中" else "コピー中",
-                j.items_done.load(.monotonic),
-                j.names.len,
-                sizeText(&done_buf, done),
-                sizeText(&total_buf, total),
-            }, .{ .font = small, .gravity_y = 0.5 });
-            dvui.progress(@src(), .{ .percent = percent }, .{ .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 100, .h = 8 }, .margin = .{ .x = 8, .w = 8 } });
+            if (j.kind == .transfer) {
+                dvui.label(@src(), "{s} {d}/{d}  {s} / {s}", .{
+                    if (j.cut) "移動中" else "コピー中",
+                    j.items_done.load(.monotonic),
+                    j.names.len,
+                    sizeText(&done_buf, done),
+                    sizeText(&total_buf, total),
+                }, .{ .font = small, .gravity_y = 0.5 });
+            } else if (j.names.len > 1 and j.kind == .extract) {
+                dvui.label(@src(), "展開しています {d}/{d}", .{ j.items_done.load(.monotonic), j.names.len }, .{ .font = small, .gravity_y = 0.5 });
+            } else dvui.label(@src(), "{s}", .{if (j.kind == .extract) "展開しています" else "圧縮しています"}, .{ .font = small, .gravity_y = 0.5 });
+            if (j.kind == .transfer) dvui.progress(@src(), .{ .percent = percent }, .{ .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 100, .h = 8 }, .margin = .{ .x = 8, .w = 8 } });
             if (dvui.button(@src(), "やめる", .{}, .{ .font = small })) j.progress.cancel.store(true, .monotonic);
             dvui.timer(row.data().id, 200_000);
         }

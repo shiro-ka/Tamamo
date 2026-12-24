@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Tamamo Files
-Exec=tamamo-files
+Exec=tamamo-files %f
+MimeType=inode/directory;
 Icon=system-file-manager
 Categories=System;FileTools;FileManager;

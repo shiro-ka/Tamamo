@@ -28,7 +28,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const test_step = b.step("test", "");
-    for ([_][]const u8{ "src/userdirs.zig", "src/fileops.zig", "src/apps.zig", "src/thumbs.zig" }) |file| {
+    for ([_][]const u8{ "src/userdirs.zig", "src/fileops.zig", "src/archive.zig", "src/apps.zig", "src/thumbs.zig" }) |file| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = target,
