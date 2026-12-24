@@ -32,6 +32,7 @@ pub fn main(main_init: std.process.Init) !u8 {
     if (args.next()) |a| start_at = try main_init.arena.allocator().dupe(u8, a);
     cells.start();
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-edit");
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
     if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
@@ -685,10 +686,16 @@ fn askClose() void {
 }
 
 fn frame() !dvui.App.Result {
-    for (dvui.events()) |*e| if (e.evt == .window and e.evt.window.action == .close and buf.dirty()) {
+    for (dvui.events()) |*e| {
+        const leaving = switch (e.evt) {
+            .window => |w| w.action == .close,
+            .app => |a| a.action == .quit,
+            else => false,
+        };
+        if (!leaving or !buf.dirty()) continue;
         e.handled = true;
         askClose();
-    };
+    }
     lookOutside();
     {
         var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window });
