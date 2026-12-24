@@ -19,6 +19,8 @@ fn store(gpa: std.mem.Allocator) void {
     now.timer.sound = set.?.timer.sound;
     now.clipboard = set.?.clipboard;
     now.windows = set.?.windows;
+    now.idle = set.?.idle;
+    now.notes = set.?.notes;
     widgets.save(arena.allocator(), dvui.io, home(), now) catch run.say("設定を保存できませんでした");
 }
 
@@ -31,12 +33,63 @@ fn size(label: []const u8, idx: usize, value: *u16, min: u16, max: u16) bool {
     return true;
 }
 
-pub fn frame(gpa: std.mem.Allocator) void {
-    if (set == null) {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        set = widgets.load(arena.allocator(), dvui.io, home());
+pub fn printIdle(arena: std.mem.Allocator, io: std.Io) void {
+    const s = widgets.load(arena, io, home()).idle.seconds();
+    var buf: [64]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, "{d} {d} {d}\n", .{ s[0], s[1], s[2] }) catch return;
+    _ = std.c.write(1, text.ptr, text.len);
+}
+
+fn load(gpa: std.mem.Allocator) void {
+    if (set != null) return;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    set = widgets.load(arena.allocator(), dvui.io, home());
+}
+
+const minutes = [_]u16{ 0, 1, 3, 5, 10, 15, 30, 60, 120 };
+const minute_names = [_][]const u8{ "しない", "1分", "3分", "5分", "10分", "15分", "30分", "1時間", "2時間" };
+
+fn after(label: []const u8, idx: usize, value: *u16) bool {
+    var at: usize = 0;
+    for (minutes, 0..) |m, i| if (m <= value.*) {
+        at = i;
+    };
+    if (!ui.choose(label, idx, &minute_names, &at)) return false;
+    value.* = minutes[at];
+    return true;
+}
+
+pub fn powerFrame(gpa: std.mem.Allocator) void {
+    load(gpa);
+    const i = &set.?.idle;
+    ui.heading("触っていないとき", 0);
+    var changed = after("ロックするまで", 0, &i.lock);
+    if (after("画面を消すまで", 1, &i.screen_off)) changed = true;
+    if (after("スリープするまで", 2, &i.sleep)) changed = true;
+    ui.note("動画の再生中など、アプリが止めている間は数えません。スリープするときは、いつもロックします。", 0);
+    if (!changed) return;
+    store(gpa);
+    run.act(&.{ "pkill", "-x", "swayidle" });
+}
+
+pub fn notesFrame(gpa: std.mem.Allocator) void {
+    load(gpa);
+    const n = &set.?.notes;
+    ui.heading("通知", 0);
+    if (ui.check("通知を画面に出す", 0, &n.show)) store(gpa);
+    ui.note("出さないときも、届いた通知はパネルのベルから読めます。急ぎの通知は、いつも出します。", 0);
+    if (!n.show) return;
+    if (size("出しておく秒数", 1, &n.seconds, 2, 30)) store(gpa);
+    var at: usize = @backingInt(n.corner);
+    if (ui.choose("出す場所", 2, &.{ "左上", "右上", "左下", "右下" }, &at)) {
+        n.corner = @fromBackingInt(@intCast(at));
+        store(gpa);
     }
+}
+
+pub fn frame(gpa: std.mem.Allocator) void {
+    load(gpa);
     ui.heading("ウィンドウ", 2);
     const w = &set.?.windows;
     var moved = size("枠の太さ", 10, &w.border, 0, 8);

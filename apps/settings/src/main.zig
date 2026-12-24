@@ -29,6 +29,8 @@ const Page = enum {
     bluetooth,
     ring,
     desk,
+    power,
+    notes,
     panel,
 
     fn label(self: Page) []const u8 {
@@ -39,6 +41,8 @@ const Page = enum {
             .bluetooth => "Bluetooth",
             .ring => "リング",
             .desk => "デスクトップ",
+            .power => "ロックとスリープ",
+            .notes => "通知",
             .panel => "パネル",
         };
     }
@@ -56,6 +60,10 @@ pub fn main(main_init: std.process.Init) !u8 {
             run.gpa = main_init.gpa;
             run.io = main_init.io;
             try screens.restore(main_init.gpa, main_init.io);
+            return 0;
+        }
+        if (std.mem.eql(u8, arg, "--idle")) {
+            desk.printIdle(main_init.arena.allocator(), main_init.io);
             return 0;
         }
         if (std.meta.stringToEnum(Page, arg)) |p| page = p;
@@ -76,7 +84,7 @@ fn init(win: *dvui.Window) !void {
     run.gpa = std.heap.c_allocator;
     run.io = dvui.io;
     run.window = win;
-    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null });
+    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null, null, null });
     run.show(@backingInt(page));
 }
 
@@ -133,6 +141,8 @@ fn frame() !dvui.App.Result {
         .bluetooth => bluetooth.frame(gpa),
         .ring => ring.frame(gpa),
         .desk => desk.frame(gpa),
+        .power => desk.powerFrame(gpa),
+        .notes => desk.notesFrame(gpa),
         .panel => {},
     }
     return .ok;

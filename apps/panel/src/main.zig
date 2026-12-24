@@ -216,6 +216,7 @@ var ask_bar: usize = 0;
 var password: secrets.Field(c) = .{};
 var clips: ?*clip.Clips = null;
 var clip_set: widgets.Clipboard = .{};
+var notes_set: widgets.Notes = .{};
 var clip_bar: ?usize = null;
 var clip_at: usize = 0;
 var clip_query: [128]u8 = @splat(0);
@@ -973,16 +974,22 @@ fn syncNotes(shell: *layer.Shell) void {
     var h: f32 = -card_gap;
     for (cards[0..card_n]) |card| h += card.h + card_gap;
     const A = layer.Anchor;
-    const top: i32 = if (set.side == .top) edge() + 12 else 12;
-    const right: i32 = if (set.side == .right) edge() + 12 else 12;
+    const at = notes_set.corner;
+    const up = at == .top_left or at == .top_right;
+    const on_left = at == .top_left or at == .bottom_left;
+    const near = struct {
+        fn near(side: config.Side) i32 {
+            return if (set.side == side) edge() + 12 else 12;
+        }
+    }.near;
     notes_win = popup.Popup.create(gpa, io, shell, .{
         .layer = .overlay,
         .namespace = "tamamo-notify",
         .output = bars[0].output,
-        .anchor = A.top | A.right,
+        .anchor = @as(u32, if (up) A.top else A.bottom) | @as(u32, if (on_left) A.left else A.right),
         .width = card_w,
         .height = @intFromFloat(@ceil(h)),
-        .margin = .{ top, right, 0, 0 },
+        .margin = .{ near(.top), near(.right), near(.bottom), near(.left) },
     }, &wakeLoop, true, 104);
 }
 
@@ -1459,6 +1466,12 @@ fn loadWidgets() void {
     const all = widgets.load(arena.allocator(), io, home);
     timer.set = all.timer;
     clip_set = all.clipboard;
+    if (notes_set.corner != all.notes.corner) cards_dirty = true;
+    notes_set = all.notes;
+    if (center) |n| {
+        n.show.store(notes_set.show, .release);
+        n.default_ms.store(@as(u32, notes_set.seconds) * 1000, .release);
+    }
     if (clips) |k| k.keep = @max(1, clip_set.keep);
     if (clips) |k| {
         k.on.store(clip_set.on, .release);
@@ -1517,7 +1530,7 @@ fn timerHidden(wins: *const layer.Windows) bool {
 
 fn ringTimer() void {
     var buf: [160]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, "notify-send -a タイマー -i alarm-symbolic 時間です {d}分たちました", .{@divTrunc(timer.whole + 30 * std.time.ns_per_s, 60 * std.time.ns_per_s)}) catch return;
+    const text = std.fmt.bufPrint(&buf, "notify-send -u critical -t 10000 -a タイマー -i alarm-symbolic 時間です {d}分たちました", .{@divTrunc(timer.whole + 30 * std.time.ns_per_s, 60 * std.time.ns_per_s)}) catch return;
     pins.launch(io, .{ .id = "timer", .path = "", .exec = text });
     if (timer.set.sound) pins.launch(io, .{ .id = "timer", .path = "", .exec = "pw-play /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga" });
 }
@@ -2181,6 +2194,7 @@ pub fn main(init: std.process.Init) !void {
     }
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
     if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop) else center = notify.Center.start(gpa, init.io, &wakeLoop);
+    loadWidgets();
     tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
 
     var events: [256]c.SDL_Event = undefined;
@@ -2201,7 +2215,7 @@ pub fn main(init: std.process.Init) !void {
         if (bar_n == 0) {
             _ = c.SDL_WaitEventTimeout(null, 1000);
             var e: c.SDL_Event = undefined;
-            while (c.SDL_PollEvent(&e)) if (e.type == c.SDL_EVENT_QUIT) return;
+            while (c.SDL_PollEvent(&e)) if (e.type == c.SDL_EVENT_QUIT) std.c._exit(0);
             rebuild = true;
             continue;
         }
@@ -2211,7 +2225,7 @@ pub fn main(init: std.process.Init) !void {
         while (n < events.len and c.SDL_PollEvent(&events[n])) n += 1;
         for (events[0..n]) |*e| {
             if (isDisplayEvent(e.type)) rebuild = true;
-            if (e.type == c.SDL_EVENT_QUIT) return;
+            if (e.type == c.SDL_EVENT_QUIT) std.c._exit(0);
             if (notes_win) |p| if (c.SDL_GetWindowFromEvent(e) == p.window) {
                 if (e.type == c.SDL_EVENT_WINDOW_MOUSE_ENTER) notes_inside = true;
                 if (e.type == c.SDL_EVENT_WINDOW_MOUSE_LEAVE) notes_inside = false;

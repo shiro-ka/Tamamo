@@ -1,6 +1,14 @@
 #!/bin/sh
-wait=${1:-900}
-exec swayidle -w \
-    timeout "$wait" '/usr/libexec/tamamo-key lock' \
-    timeout $((wait + 30)) 'wlopm --off "*"' resume '/usr/libexec/tamamo-key wake' \
-    before-sleep '/usr/libexec/tamamo-key lock'
+key=/usr/libexec/tamamo-key
+while [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
+    set -- $(tamamo-settings --idle 2>/dev/null)
+    lock=${1:-900}
+    off=${2:-930}
+    sleep=${3:-0}
+    set --
+    [ "$lock" -gt 0 ] && set -- "$@" timeout "$lock" "$key lock"
+    [ "$off" -gt 0 ] && set -- "$@" timeout "$off" 'wlopm --off "*"' resume "$key wake"
+    [ "$sleep" -gt 0 ] && set -- "$@" timeout "$sleep" "$key suspend"
+    swayidle -w "$@" before-sleep "$key lock"
+    sleep 1
+done

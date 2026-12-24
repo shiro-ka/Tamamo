@@ -24,10 +24,28 @@ pub const Windows = struct {
     }
 };
 
+pub const Idle = struct {
+    lock: u16 = 15,
+    screen_off: u16 = 15,
+    sleep: u16 = 0,
+
+    pub fn seconds(self: Idle) [3]u32 {
+        const lock = @as(u32, self.lock) * 60;
+        const off = @as(u32, self.screen_off) * 60;
+        const sleep = @as(u32, self.sleep) * 60;
+        return .{ lock, if (off > 0 and off == lock) off + 30 else off, if (sleep > 0 and (sleep == lock or sleep == off)) sleep + 60 else sleep };
+    }
+};
+
+pub const Corner = enum { top_left, top_right, bottom_left, bottom_right };
+pub const Notes = struct { show: bool = true, seconds: u16 = 6, corner: Corner = .top_right };
+
 pub const Settings = struct {
     timer: Timer = .{},
     clipboard: Clipboard = .{},
     windows: Windows = .{},
+    idle: Idle = .{},
+    notes: Notes = .{},
 };
 
 pub fn pathOf(a: std.mem.Allocator, home: []const u8) ![]const u8 {
@@ -70,4 +88,10 @@ test "a widget stays on the screen" {
     try std.testing.expectEqual(@as(i32, 0), placed(-1, 1280, 200));
     try std.testing.expectEqual(@as(i32, 1080), placed(1, 1280, 200));
     try std.testing.expectEqual(@as(i32, 540), placed(partOf(540, 1280, 200), 1280, 200));
+}
+
+test "the lock screen is seen before the screen goes dark" {
+    try std.testing.expectEqual([3]u32{ 900, 930, 0 }, (Idle{}).seconds());
+    try std.testing.expectEqual([3]u32{ 0, 300, 0 }, (Idle{ .lock = 0, .screen_off = 5 }).seconds());
+    try std.testing.expectEqual([3]u32{ 600, 300, 660 }, (Idle{ .lock = 10, .screen_off = 5, .sleep = 10 }).seconds());
 }

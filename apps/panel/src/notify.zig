@@ -9,10 +9,10 @@ const Err = tray.Err;
 const Text = tray.Text;
 
 pub const max_notes = 5;
+const name_queue = 1 << 2;
 pub const max_actions = 3;
 pub const max_past = 30;
 pub const image_px = 64;
-const default_ms = 6000;
 
 pub const Action = struct { key: Text(64) = .{}, label: Text(64) = .{} };
 
@@ -70,6 +70,8 @@ pub const Center = struct {
     past: [max_past]Past = undefined,
     past_n: usize = 0,
     unseen: usize = 0,
+    show: std.atomic.Value(bool) = .init(true),
+    default_ms: std.atomic.Value(u32) = .init(6000),
     requests: [16]Request = undefined,
     request_n: usize = 0,
 
@@ -81,7 +83,7 @@ pub const Center = struct {
         self.* = .{ .io = io, .sd = sd, .bus = bus.?, .wake = wake };
         if (std.c.pipe(&self.pipe) != 0) return null;
         if (sd.add_object(self.bus, null, path, &onCall, self) < 0) return null;
-        if (sd.request_name(self.bus, iface, 0) < 0) return null;
+        if (sd.request_name(self.bus, iface, name_queue) < 0) return null;
         Watcher.attach(gpa, sd, self.bus);
         const t = std.Thread.spawn(.{}, run, .{self}) catch return null;
         t.detach();
@@ -331,7 +333,7 @@ pub const Center = struct {
         }
         var expire: i32 = -1;
         _ = sd.read_basic(m, 'i', &expire);
-        const ms: i64 = if (expire < 0) (if (note.critical) 0 else default_ms) else expire;
+        const ms: i64 = if (expire < 0) (if (note.critical) 0 else self.default_ms.load(.acquire)) else expire;
         note.left_ns = if (ms == 0) null else ms * std.time.ns_per_ms;
 
         self.lock();
@@ -346,6 +348,10 @@ pub const Center = struct {
         self.next_id +%= 1;
         if (self.next_id == 0) self.next_id = 1;
         note.id = self.next_id;
+        if (!self.show.load(.acquire) and !note.critical and note.tag.len == 0) {
+            self.queue(.{ .closed = .{ .id = note.id, .reason = .expired } });
+            return note.id;
+        }
         if (self.note_n == max_notes) {
             const gone = self.notes[0].id;
             self.drop(0);
