@@ -166,6 +166,18 @@ var shown: Want = .none;
 var popup_win: ?*popup.Popup = null;
 var menu: ?Menu = null;
 var launcher: ?usize = null;
+var power_view = false;
+var power_at: usize = 0;
+var power_armed: ?usize = null;
+
+const PowerItem = struct { label: []const u8, armed: ?[]const u8 = null, verb: []const u8 };
+const power_items = [_]PowerItem{
+    .{ .label = "ロック", .verb = "lock" },
+    .{ .label = "スリープ", .verb = "suspend" },
+    .{ .label = "ログアウト", .armed = "もう一度押すとログアウト", .verb = "logout" },
+    .{ .label = "再起動", .armed = "もう一度押すと再起動", .verb = "reboot" },
+    .{ .label = "電源を切る", .armed = "もう一度押すと電源を切る", .verb = "poweroff" },
+};
 var history: ?usize = null;
 var history_pos: f32 = 0;
 var apps: ?[]pins.Pin = null;
@@ -245,6 +257,10 @@ fn barOf(w: *const layer.Window) usize {
     if (bar_n <= 1 or w.w == 0) return 0;
     const cx = w.x + @as(i32, @intCast(w.w / 2));
     const cy = w.y + @as(i32, @intCast(w.h / 2));
+    return barAt(cx, cy);
+}
+
+fn barAt(cx: i32, cy: i32) usize {
     for (bars[0..bar_n], 0..) |b, i| {
         const r = b.bounds;
         if (cx >= r.x and cx < r.x + r.w and cy >= r.y and cy < r.y + r.h) return i;
@@ -457,6 +473,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
     if (set.launcher and launcherButton(bi)) {
         menu = null;
         tray_menu = null;
+        openPower(false);
         launcher = if (launcher == null) bi else null;
     }
     {
@@ -1200,17 +1217,132 @@ fn historyFrame() bool {
     return keep;
 }
 
-fn launcherFrame() bool {
+var power_icon: ?icons.Icon = null;
+
+fn powerIcon() ?icons.Icon {
+    if (power_icon) |ic| return ic;
+    const svg = finder.svg orelse return null;
+    const col = dvui.themeGet().color(.window, .text);
+    var buf: [320]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf,
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#{x:0>2}{x:0>2}{x:0>2}" stroke-width="2" stroke-linecap="round"><path d="M12 3v8"/><path d="M7.5 6.2a8 8 0 1 0 9 0"/></g></svg>
+    , .{ col.r, col.g, col.b }) catch return null;
+    power_icon = svg.render(gpa, text);
+    return power_icon;
+}
+
+fn powerButton() bool {
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(@src(), .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control, .background = false, .margin = .{ .x = 6 }, .padding = .all(5), .corners = .all(4) });
+    bw.processEvents();
+    bw.drawBackground();
+    const size: dvui.Size = .all(22);
+    if (powerIcon()) |ic| {
+        _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
+    } else dvui.icon(@src(), "電源", dvui.entypo.power_plug, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size });
+    const click = bw.clicked();
+    bw.deinit();
+    return click;
+}
+
+fn openPower(on: bool) void {
+    power_view = on;
+    power_at = 0;
+    power_armed = null;
+}
+
+fn answer(wins: *layer.Windows) void {
+    if (!wins.ask.waiting) return;
+    wins.ask.waiting = false;
+    const wants_power = wins.ask.kind == .power;
+    const open = launcher != null and power_view == wants_power;
+    menu = null;
+    tray_menu = null;
+    history = null;
+    openPower(wants_power);
+    launcher = if (open) null else barAt(wins.ask.x, wins.ask.y);
+}
+
+fn choosePower(wins: *layer.Windows, i: usize) bool {
+    const it = power_items[i];
+    power_at = i;
+    if (it.armed != null and power_armed != i) {
+        power_armed = i;
+        return true;
+    }
+    if (wins.remote != null and std.mem.eql(u8, it.verb, "logout")) {
+        wins.leave();
+        return false;
+    }
+    var buf: [64]u8 = undefined;
+    const exec = std.fmt.bufPrint(&buf, "/usr/libexec/tamamo-key {s}", .{it.verb}) catch return false;
+    pins.launch(io, .{ .id = "tamamo-key", .path = "", .exec = exec });
+    return false;
+}
+
+fn powerFrame(wins: *layer.Windows) bool {
+    var keep = true;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .key or e.evt.key.action != .down) continue;
+        const last = power_items.len - 1;
+        switch (e.evt.key.code) {
+            .up => power_at = if (power_at == 0) last else power_at - 1,
+            .down => power_at = if (power_at == last) 0 else power_at + 1,
+            .enter, .kp_enter => {
+                e.handled = true;
+                if (!choosePower(wins, power_at)) keep = false;
+                continue;
+            },
+            .escape => {
+                keep = false;
+                continue;
+            },
+            else => continue,
+        }
+        power_armed = null;
+        e.handled = true;
+    }
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(6), .min_size_content = .{ .w = 260 } }));
+    for (power_items, 0..) |it, i| {
+        const armed = power_armed == i;
+        const on = power_at == i;
+        var bw: dvui.ButtonWidget = undefined;
+        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .expand = .horizontal, .style = if (armed) .err else if (on) .highlight else .control, .background = on or armed, .margin = .{}, .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 }, .corners = .all(4) });
+        bw.processEvents();
+        bw.drawBackground();
+        dvui.labelNoFmt(@src(), if (armed) it.armed.? else it.label, .{}, bw.style().strip().override(.{ .gravity_x = 0, .gravity_y = 0.5, .padding = .{} }));
+        const click = bw.clicked();
+        bw.deinit();
+        if (click and !choosePower(wins, i)) keep = false;
+    }
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .mouse) continue;
+        const m = e.evt.mouse;
+        if (m.action == .press and !inside.contains(m.p)) keep = false;
+    }
+    return keep;
+}
+
+fn launcherFrame(wins: *layer.Windows) bool {
+    if (power_view) return powerFrame(wins);
     var keep = true;
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
     var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(6), .min_size_content = .{ .w = 340, .h = 520 }, .max_size_content = .{ .w = 340, .h = 520 } }));
 
-    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query_buf[0 .. query_buf.len - 1] }, .placeholder = "検索" }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
+    var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
+    const power = powerButton();
+    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query_buf[0 .. query_buf.len - 1] }, .placeholder = "検索" }, .{ .expand = .horizontal });
     if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
     const entered = te.enter_pressed;
     const q = te.getText();
     te.deinit();
+    head.deinit();
+    if (power) openPower(true);
 
     var first: ?pins.Pin = null;
     {
@@ -1566,7 +1698,7 @@ pub fn main(init: std.process.Init) !void {
                     history = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
-                .launcher => if (!launcherFrame()) {
+                .launcher => if (!launcherFrame(&wins)) {
                     launcher = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
@@ -1588,6 +1720,7 @@ pub fn main(init: std.process.Init) !void {
         if (rebuild) continue;
         interrupted = try bars[0].p.back.waitEventTimeout(wait);
         wins.pull();
+        answer(&wins);
         const changed = wins.changed;
         wins.changed = false;
         for (bars[0..bar_n]) |*b| {

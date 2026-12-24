@@ -61,5 +61,16 @@ case $1 in
     screenshot) shot ;;
     screenshot-area) shot area ;;
     wake) wake ;;
-    lock) pidof -q swaylock || exec swaylock -f -c 0a293d --font "Noto Sans CJK JP" --ring-color 45bcd3 --key-hl-color ffffff --inside-color 10172a --line-uses-inside ;;
+    suspend) systemctl suspend ;;
+    reboot | poweroff | logout)
+        case $XDG_CURRENT_DESKTOP:$1 in
+            *KDE*:logout) exec busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout ;;
+            *KDE*:reboot) exec busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logoutAndReboot ;;
+            *KDE*:poweroff) exec busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logoutAndShutdown ;;
+            *:logout) exec loginctl terminate-session "$XDG_SESSION_ID" ;;
+        esac
+        systemctl "$1" ;;
+    lock)
+        case $XDG_CURRENT_DESKTOP in *KDE*) exec loginctl lock-session ;; esac
+        pidof -q swaylock || exec swaylock -f -c 0a293d --font "Noto Sans CJK JP" --ring-color 45bcd3 --key-hl-color ffffff --inside-color 10172a --line-uses-inside ;;
 esac

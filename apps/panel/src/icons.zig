@@ -44,7 +44,7 @@ const Svg = struct {
         return out;
     }
 
-    fn render(self: Svg, gpa: std.mem.Allocator, svg: []const u8) ?Icon {
+    pub fn render(self: Svg, gpa: std.mem.Allocator, svg: []const u8) ?Icon {
         const handle = self.new_from_data(svg.ptr, svg.len, null) orelse return null;
         defer self.unref(handle);
         const surface = self.surface_create(0, raster_size, raster_size) orelse return null;

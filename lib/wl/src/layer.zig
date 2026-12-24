@@ -459,6 +459,8 @@ pub const Windows = struct {
     vd: ?*Proxy = null,
     wake: ?*const fn () void = null,
     remote: ?*Remote = null,
+    ask: Ask = .{},
+    ask_seen: bool = false,
 
     fn notify(self: *Windows) void {
         self.changed = true;
@@ -584,7 +586,24 @@ pub const Windows = struct {
         self.changed = true;
     }
 
+    pub fn leave(self: *Windows) void {
+        self.command("exit", 0);
+    }
+
+    fn applyAsk(self: *Windows, line: []const u8) !void {
+        var it = std.mem.splitScalar(u8, line, '\t');
+        _ = it.first();
+        const seq = try std.fmt.parseInt(u32, it.next() orelse return error.Short, 10);
+        const kind = std.meta.stringToEnum(Ask.Kind, it.next() orelse return error.Short) orelse return error.Unknown;
+        const x = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
+        const y = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
+        const fresh = self.ask_seen and seq != self.ask.seq;
+        self.ask_seen = true;
+        self.ask = .{ .seq = seq, .kind = kind, .x = x, .y = y, .waiting = fresh or self.ask.waiting };
+    }
+
     fn applyLine(self: *Windows, line: []const u8) !void {
+        if (std.mem.startsWith(u8, line, "ask\t")) return self.applyAsk(line);
         var it = std.mem.splitScalar(u8, line, '\t');
         var n: [8]i32 = undefined;
         for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
@@ -721,6 +740,16 @@ fn copySlice(dst: []u8, src: []const u8) void {
     @memset(dst, 0);
     @memcpy(dst[0..n], src[0..n]);
 }
+
+pub const Ask = struct {
+    pub const Kind = enum { launcher, power };
+
+    seq: u32 = 0,
+    kind: Kind = .launcher,
+    x: i32 = 0,
+    y: i32 = 0,
+    waiting: bool = false,
+};
 
 const Remote = struct {
     gpa: std.mem.Allocator,

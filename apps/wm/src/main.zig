@@ -219,6 +219,8 @@ const Action = union(enum) {
     fullscreen,
     last,
     exit,
+    ask: Ask,
+    tap,
     spawn: []const u8,
     key: []const u8,
 };
@@ -234,6 +236,8 @@ const super_alt: Mods = .{ .mod4 = true, .mod1 = true };
 const super_alt_shift: Mods = .{ .mod4 = true, .mod1 = true, .shift = true };
 const alt: Mods = .{ .mod1 = true };
 
+const Ask = enum { launcher, power };
+
 const Bind = struct { u32, Mods, Action };
 const binds = [_]Bind{
     .{ 'q', super, .close },
@@ -246,7 +250,12 @@ const binds = [_]Bind{
     .{ 0xff09, alt, .last },
     .{ 0xff09, super, .last },
     .{ 'r', super, .{ .mode = .resize } },
-    .{ 0xff1b, super_shift, .exit },
+    .{ 0xff1b, super_shift, .{ .ask = .power } },
+    .{ 0x1008ff2a, .{}, .{ .ask = .power } },
+    .{ 0xffff, .{ .ctrl = true, .mod1 = true }, .exit },
+    .{ 0xffeb, .{}, .tap },
+    .{ 0xffec, .{}, .tap },
+    .{ '/', super, .{ .ask = .launcher } },
     .{ 't', super, .{ .spawn = "tamamo-term" } },
     .{ 'f', super, .{ .spawn = "tamamo-files" } },
     .{ 0xff1b, super, .{ .key = "lock" } },
@@ -289,6 +298,9 @@ var mode: Mode = .normal;
 var drop: ?*Window = null;
 var running = true;
 var next_id: u32 = 0;
+var ask_seq: u32 = 0;
+var asked_for: Ask = .launcher;
+var tap = false;
 var registry_obj: ?*wl.Registry = null;
 var server: Server = undefined;
 var snapshot: std.ArrayList(u8) = .empty;
@@ -328,7 +340,12 @@ pub fn main(init: std.process.Init) !u8 {
     return 0;
 }
 
+fn leave() void {
+    if (manager.?.getVersion() >= 4) manager.?.exitSession();
+}
+
 fn onCommand(line: []const u8) void {
+    if (std.mem.eql(u8, line, "exit 0")) return leave();
     var it = std.mem.splitScalar(u8, line, ' ');
     const verb = it.first();
     const id = std.fmt.parseInt(u32, it.next() orelse return, 10) catch return;
@@ -364,6 +381,7 @@ fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
 
 fn publish() !void {
     snapshot.clearRetainingCapacity();
+    if (current) |o| try snapshot.print(gpa, "ask\t{d}\t{s}\t{d}\t{d}\n", .{ ask_seq, @tagName(asked_for), o.rect.x + @divTrunc(o.rect.w, 2), o.rect.y + @divTrunc(o.rect.h, 2) });
     const f = focused();
     for (windows.items) |w| {
         if (w.fresh) continue;
@@ -559,12 +577,23 @@ fn bind(s: *Seat, in: Mode, sym: u32, mods: Mods, action: Action) !void {
 }
 
 fn onKey(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, k: *Key) void {
-    if (event == .pressed) act(k.action) catch |err| std.log.err("key: {}", .{err});
+    switch (event) {
+        .pressed => {
+            tap = k.action == .tap;
+            act(k.action) catch |err| std.log.err("key: {}", .{err});
+        },
+        .stop_repeat => tap = false,
+        .released => if (tap and k.action == .tap) {
+            tap = false;
+            ask(.launcher);
+        },
+    }
 }
 
 fn onButton(_: *river.PointerBindingV1, event: river.PointerBindingV1.Event, b: *Button) void {
     if (event != .pressed) return;
     const w = b.seat.hover orelse return;
+    tap = false;
     focus(w);
     startOp(b.seat, w, if (b.resize) .resize else .move);
 }
@@ -728,13 +757,21 @@ fn act(action: Action) !void {
             x.fullscreen = !x.fullscreen;
         },
         .last => if (s.nth(1)) |x| focus(x),
-        .exit => if (manager.?.getVersion() >= 4) manager.?.exitSession(),
+        .exit => leave(),
+        .ask => |what| ask(what),
+        .tap => {},
         .spawn => |cmd| spawn(cmd),
         .key => |what| {
             var buf: [64]u8 = undefined;
             spawn(std.fmt.bufPrint(&buf, "/usr/libexec/tamamo-key {s}", .{what}) catch return);
         },
     }
+}
+
+fn ask(what: Ask) void {
+    ask_seq +%= 1;
+    asked_for = what;
+    manager.?.manageDirty();
 }
 
 fn stepped(i: usize, d: i8) usize {
