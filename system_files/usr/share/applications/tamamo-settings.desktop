@@ -2,6 +2,9 @@
 Type=Application
 Name=Settings
 Name[ja]=設定
+GenericName=System Settings
+GenericName[ja]=画面・音・ネットワークなど
+Keywords=display;sound;wifi;bluetooth;ring;画面;音;ネットワーク;
 Exec=tamamo-settings
 Icon=preferences-system
 Categories=Settings;

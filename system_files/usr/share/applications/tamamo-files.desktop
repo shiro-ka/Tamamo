@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Tamamo Files
+GenericName=File Manager
+GenericName[ja]=ファイルを見る・動かす
+Keywords=folder;disk;フォルダ;ファイル;ファイラ;
 Exec=tamamo-files %f
 MimeType=inode/directory;
 Icon=system-file-manager

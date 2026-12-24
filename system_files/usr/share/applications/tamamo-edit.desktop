@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Tamamo Edit
+GenericName=Text Editor
+GenericName[ja]=文字を書く
+Keywords=memo;note;text;テキスト;メモ;エディタ;
 Exec=tamamo-edit %f
 Icon=accessories-text-editor
 Categories=Utility;TextEditor;

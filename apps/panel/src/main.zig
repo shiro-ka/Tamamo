@@ -1190,16 +1190,27 @@ fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
             _ = dvui.spacer(@src(), .{ .min_size_content = size, .margin = .{ .w = 10 } });
         }
         const label = if (app.name.len > 0) app.name else app.id;
-        dvui.labelNoFmt(@src(), label, .{}, bw.style().strip().override(.{ .gravity_y = 0.5, .padding = .{} }));
+        var texts = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
+        defer texts.deinit();
+        dvui.labelNoFmt(@src(), label, .{}, bw.style().strip().override(.{ .expand = .horizontal, .padding = .{} }));
+        if (app.role.len > 0 and !std.ascii.eqlIgnoreCase(app.role, label)) {
+            const before = dvui.alpha(0.65);
+            defer dvui.alphaSet(before);
+            dvui.labelNoFmt(@src(), app.role, .{}, bw.style().strip().override(.{ .expand = .horizontal, .padding = .{}, .font = dvui.themeGet().font_body.withSize(12) }));
+        }
     }
     const click = bw.clicked();
     bw.deinit();
     return click;
 }
 
-fn matchesQuery(app: pins.Pin, q: []const u8) bool {
-    if (q.len == 0) return true;
-    return std.ascii.findIgnoreCase(app.name, q) != null or std.ascii.findIgnoreCase(app.id, q) != null;
+const Match = enum { name, role, none };
+
+fn matchOf(app: pins.Pin, q: []const u8) Match {
+    if (q.len == 0) return .name;
+    if (std.ascii.findIgnoreCase(app.name, q) != null or std.ascii.findIgnoreCase(app.id, q) != null) return .name;
+    for ([_][]const u8{ app.role, app.words, app.plain[0], app.plain[1] }) |text| if (std.ascii.findIgnoreCase(text, q) != null) return .role;
+    return .none;
 }
 
 fn bellButton(cc: *notify.Center, bi: usize) void {
@@ -1908,8 +1919,8 @@ fn launcherFrame(wins: *layer.Windows) bool {
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
         defer scroll.deinit();
         var idx: usize = 0;
-        for (apps orelse &.{}) |app| {
-            if (!matchesQuery(app, q)) continue;
+        for ([_]Match{ .name, .role }) |kind| for (apps orelse &.{}) |app| {
+            if (matchOf(app, q) != kind) continue;
             const is_first = first == null;
             if (is_first) first = app;
             if (appRow(app, idx, is_first and q.len > 0)) {
@@ -1917,7 +1928,7 @@ fn launcherFrame(wins: *layer.Windows) bool {
                 keep = false;
             }
             idx += 1;
-        }
+        };
     }
     if (entered) {
         if (first) |app| pins.launch(io, app);

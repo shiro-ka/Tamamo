@@ -4,6 +4,9 @@ pub const Pin = struct {
     id: []const u8,
     path: []const u8,
     name: []const u8 = "",
+    role: []const u8 = "",
+    words: []const u8 = "",
+    plain: [2][]const u8 = @splat(""),
     exec: []const u8 = "",
     icon: []const u8 = "",
     wm_class: []const u8 = "",
@@ -127,7 +130,13 @@ fn langs() [2][]const u8 {
 
 fn parseEntry(bytes: []const u8, pin: *Pin) void {
     const lang = langs();
-    var name_rank: u8 = 0;
+    var ranks: [4]u8 = @splat(0);
+    var texts: [4][]const u8 = @splat("");
+    defer {
+        pin.name = texts[0];
+        pin.role = if (texts[1].len > 0 and ranks[1] >= ranks[2]) texts[1] else if (texts[2].len > 0) texts[2] else texts[1];
+        pin.words = texts[3];
+    }
     var in_entry = false;
     var it = std.mem.splitScalar(u8, bytes, '\n');
     while (it.next()) |raw| {
@@ -140,19 +149,20 @@ fn parseEntry(bytes: []const u8, pin: *Pin) void {
         const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
         const key = std.mem.trim(u8, line[0..eq], " ");
         const value = std.mem.trim(u8, line[eq + 1 ..], " ");
-        if (std.mem.startsWith(u8, key, "Name")) {
-            const rank: u8 = if (std.mem.eql(u8, key, "Name"))
-                1
-            else if (key.len > 6 and key[4] == '[' and key[key.len - 1] == ']') blk: {
-                const l = key[5 .. key.len - 1];
-                if (lang[0].len > 0 and std.mem.eql(u8, l, lang[0])) break :blk 3;
-                if (lang[1].len > 0 and std.mem.eql(u8, l, lang[1])) break :blk 2;
-                break :blk 0;
-            } else 0;
-            if (rank > name_rank) {
-                name_rank = rank;
-                pin.name = value;
-            }
+        const open = std.mem.indexOfScalar(u8, key, '[') orelse key.len;
+        const rank: u8 = if (open == key.len) 1 else rank: {
+            const l = std.mem.trimEnd(u8, key[open + 1 ..], "]");
+            if (lang[0].len > 0 and std.mem.eql(u8, l, lang[0])) break :rank 3;
+            if (lang[1].len > 0 and std.mem.eql(u8, l, lang[1])) break :rank 2;
+            break :rank 0;
+        };
+        for ([_][]const u8{ "Name", "GenericName", "Comment", "Keywords" }, &ranks, &texts) |want, *best, *text| {
+            if (!std.mem.eql(u8, key[0..open], want)) continue;
+            if (open == key.len and std.mem.eql(u8, want, "Name")) pin.plain[0] = value;
+            if (open == key.len and std.mem.eql(u8, want, "GenericName")) pin.plain[1] = value;
+            if (rank <= best.*) continue;
+            best.* = rank;
+            text.* = value;
         }
         if (std.mem.eql(u8, key, "Exec")) pin.exec = value;
         if (std.mem.eql(u8, key, "Icon")) pin.icon = value;
@@ -313,4 +323,12 @@ test "matches app ids" {
     try std.testing.expect(!p.matches("dolphin"));
     const f: Pin = .{ .id = "firefox", .path = "", .wm_class = "firefox" };
     try std.testing.expect(f.matches("org.mozilla.firefox"));
+}
+
+test "roles come from the desktop entry" {
+    var pin: Pin = .{ .id = "x", .path = "" };
+    parseEntry("[Desktop Entry]\nName=Files\nGenericName=File Manager\nComment=Browse files\nKeywords=folder;disk;\nExec=x\n[Other]\nName=no\n", &pin);
+    try std.testing.expectEqualStrings("Files", pin.name);
+    try std.testing.expectEqualStrings("File Manager", pin.role);
+    try std.testing.expectEqualStrings("folder;disk;", pin.words);
 }

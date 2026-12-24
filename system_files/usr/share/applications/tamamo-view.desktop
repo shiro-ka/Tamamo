@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Tamamo View
+GenericName=Image and PDF Viewer
+GenericName[ja]=画像と PDF を見る
+Keywords=photo;picture;pdf;写真;画像;
 Exec=tamamo-view %f
 Icon=image-viewer
 Categories=Graphics;Viewer;

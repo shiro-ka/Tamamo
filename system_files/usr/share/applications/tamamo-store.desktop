@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Tamamo Store
+GenericName=App Store
+GenericName[ja]=アプリを入れる・消す
+Keywords=flatpak;install;software;インストール;ストア;
 Exec=tamamo-store
 Icon=system-software-install
 Categories=System;PackageManager;

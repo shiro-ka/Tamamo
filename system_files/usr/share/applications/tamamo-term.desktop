@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Tamamo Term
+GenericName=Terminal
+GenericName[ja]=ターミナル
+Keywords=shell;command;console;コマンド;端末;
 Exec=tamamo-term
 Icon=utilities-terminal
 Categories=System;TerminalEmulator;

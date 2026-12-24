@@ -1,6 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Tamamo Monitor
+GenericName=System Monitor
+GenericName[ja]=動いているものを見る
+Keywords=task;process;cpu;memory;タスク;プロセス;メモリ;
 Exec=tamamo-monitor
 Icon=utilities-system-monitor
 Categories=System;Monitor;

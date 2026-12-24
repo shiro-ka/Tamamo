@@ -2,6 +2,9 @@
 Type=Application
 Name=Panel Settings
 Name[ja]=パネルの設定
+GenericName=Panel Settings
+GenericName[ja]=パネルの位置や大きさ
+Keywords=dock;taskbar;ドック;タスクバー;
 Exec=tamamo-panel-settings
 Icon=preferences-desktop
 Categories=Settings;
