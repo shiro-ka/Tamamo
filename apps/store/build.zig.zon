@@ -8,6 +8,7 @@
             .url = "git+https://github.com/david-vanderson/dvui#63b0daab77ffc1b2f4bbb8588af6d363d7228c37",
             .hash = "dvui-0.6.0-dev-AQFJmeIeBAGCBIqjnkJa-dJVdXPaM_DIxXtTLgfVaEdN",
         },
+        .tamamo_dvui = .{ .path = "../../lib/dvui" },
         .tamamo_theme = .{ .path = "../../lib/theme" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src" },

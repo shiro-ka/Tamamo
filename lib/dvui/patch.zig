@@ -1,0 +1,83 @@
+const std = @import("std");
+
+const Change = struct { file: []const u8, old: []const u8, new: []const u8 };
+
+const changes = [_]Change{
+    .{
+        .file = "FontCache.zig",
+        .old = "const Cache = @This();\n",
+        .new = "const Cache = @This();\nconst Outside = @import(\"outside.zig\");\n",
+    },
+    .{
+        .file = "FontCache.zig",
+        .old = "    glyph_info: std.AutoHashMapUnmanaged(u32, GlyphInfo) = .empty,\n",
+        .new = "    glyph_info: std.AutoHashMapUnmanaged(u32, GlyphInfo) = .empty,\n    outside: Outside = .{},\n",
+    },
+    .{
+        .file = "FontCache.zig",
+        .old = "        uv: @Vector(2, f32),\n    };\n",
+        .new = "        uv: @Vector(2, f32),\n        colored: bool = false,\n    };\n",
+    },
+    .{
+        .file = "FontCache.zig",
+        .old = "        self.glyph_info.deinit(gpa);\n",
+        .new = "        self.glyph_info.deinit(gpa);\n        self.outside.deinit();\n",
+    },
+    .{
+        .file = "FontCache.zig",
+        .old = "            try self.loadGlyph(codepoint);\n",
+        .new =
+        \\            if ((codepoint >= 0x1F000 and codepoint < 0x1FB00) or c.FT_Get_Char_Index(self.face, codepoint) == 0) if (self.outside.get(codepoint, @floatFromInt(self.face.*.size.*.metrics.y_ppem))) |g| break :blk .{
+        \\                .advance = g.advance,
+        \\                .leftBearing = g.left,
+        \\                .topBearing = g.top,
+        \\                .w = @floatFromInt(g.w),
+        \\                .h = @floatFromInt(g.h),
+        \\                .uv = .{ 0, 0 },
+        \\                .colored = g.colored,
+        \\            };
+        \\            try self.loadGlyph(codepoint);
+        \\
+        ,
+    },
+    .{
+        .file = "FontCache.zig",
+        .old = "            if (impl == .FreeType) blk: {\n                self.loadGlyph(codepoint) catch {\n",
+        .new =
+        \\            if (impl == .FreeType) blk: {
+        \\                if (self.outside.glyphs.get(codepoint)) |g| {
+        \\                    row_height = @max(row_height, g.h);
+        \\                    for (0..g.h) |row| for (0..g.w) |col| {
+        \\                        const px = g.pixels[(row * g.w + col) * 4 ..][0..4];
+        \\                        pixels[(@as(usize, @intCast(y)) + row + pad) * @as(usize, @trunc(s.w)) + @as(usize, @intCast(x)) + col + pad] = .{ .r = px[2], .g = px[1], .b = px[0], .a = px[3] };
+        \\                    };
+        \\                    break :blk;
+        \\                }
+        \\                self.loadGlyph(codepoint) catch {
+        \\
+        ,
+    },
+    .{
+        .file = "render.zig",
+        .old = ".opacity(cw.alpha)) else col;\n            v.uv = gi.uv;\n",
+        .new = ".opacity(cw.alpha)) else if (gi.colored) .fromColor(.{ .r = 255, .g = 255, .b = 255, .a = color.a }) else col;\n            v.uv = gi.uv;\n",
+    },
+};
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    const name = args[1];
+    const cwd = std.Io.Dir.cwd();
+    var text: []const u8 = try cwd.readFileAlloc(init.io, args[2], arena, .limited(1 << 22));
+    for (changes) |change| {
+        if (!std.mem.eql(u8, change.file, name)) continue;
+        const n = std.mem.count(u8, text, change.old);
+        if (n != 1) {
+            std.debug.print("{s}: 変える場所が {d} か所あります。dvui のバージョンが変わっていないか見てください:\n{s}\n", .{ name, n, change.old });
+            return error.Changed;
+        }
+        text = try std.mem.replaceOwned(u8, arena, text, change.old, change.new);
+    }
+    try cwd.writeFile(init.io, .{ .sub_path = args[3], .data = text });
+}

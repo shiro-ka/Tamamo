@@ -6,6 +6,7 @@ pub fn build(b: *std.Build) void {
 
     const dvui_dep = b.dependency("dvui", .{ .target = target, .optimize = optimize, .backend = .sdl3 });
     const dvui_mod = dvui_dep.module("dvui_sdl3");
+    @import("tamamo_dvui").patch(b, dvui_dep, dvui_mod);
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
