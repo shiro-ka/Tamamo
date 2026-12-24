@@ -118,6 +118,8 @@ const Output = struct {
     active: usize = 0,
     removed: bool = false,
     wl_obj: ?*wl.Output = null,
+    frame_ns: i128 = std.time.ns_per_s / 60,
+    shown: Rect = .{},
     name: Name = .{},
     named: bool = false,
 
@@ -187,6 +189,11 @@ const Window = struct {
     full_on: ?*Output = null,
     rect: Rect = .{},
     visible: bool = false,
+    at: ?Rect = null,
+    at_on: ?*Output = null,
+    goal: Rect = .{},
+    from: Rect = .{},
+    since: i128 = 0,
 
     fn isTiled(self: *const Window) bool {
         return self.space.tiles.find(@constCast(self)) != null;
@@ -206,6 +213,7 @@ const Op = struct {
     checked: bool = false,
     released: bool = false,
     gap: bool = false,
+    carry: bool = false,
     moved: bool = false,
     born: i128 = 0,
 };
@@ -245,6 +253,7 @@ const Seat = struct {
     shape: ?*wp.CursorShapeDeviceV1 = null,
     serial: u32 = 0,
     over: ?*Grip = null,
+    carry: ?*Window = null,
     tapped: struct { id: u32 = 0, side: Dir = .left, at: i128 = 0 } = .{},
     sync: ?*wl.Callback = null,
 };
@@ -292,7 +301,7 @@ const Hold = struct {
     stirred: i128 = 0,
 };
 
-const Mode = enum { normal, resize, switching };
+const Mode = enum { normal, resize, switching, carrying };
 
 const max_switch = 32;
 const Switch = struct { ids: [max_switch]u32 = undefined, n: usize = 0, at: usize = 0 };
@@ -317,6 +326,7 @@ const Action = union(enum) {
     fullscreen,
     cycle: i8,
     cancel,
+    put_back,
     exit,
     ask: Ask,
     tap,
@@ -406,6 +416,8 @@ var board: ?frames.Board = null;
 var grips: std.ArrayList(*Grip) = .empty;
 var in_middle: widgets.Windows.Middle = .tabs;
 var grab = true;
+var glide_ms: u16 = 0;
+var glide_at: i128 = 0;
 var shapes: ?*wp.CursorShapeManagerV1 = null;
 var running = true;
 var locked = false;
@@ -498,6 +510,13 @@ fn onCommand(line: []const u8) void {
         if (verb[1] == 'i') loadRing() else ring_rest = if (id == 0) 0 else nowNs() + 20 * std.time.ns_per_s;
         return manager.?.manageDirty();
     }
+    if (std.mem.eql(u8, verb, "arrange")) {
+        const x = std.fmt.parseInt(i32, it.next() orelse return, 10) catch return;
+        const y = std.fmt.parseInt(i32, it.next() orelse return, 10) catch return;
+        const shape = std.enums.fromInt(tree.Shape, id) orelse return;
+        rearrange(outputAt(x, y) orelse return, shape) catch |err| std.log.err("arrange: {}", .{err});
+        return manager.?.manageDirty();
+    }
     if (std.mem.eql(u8, verb, "screens")) {
         screens_rest = if (id == 0) 0 else nowNs() + 30 * std.time.ns_per_s;
         if (id != 0) restore_at = 0;
@@ -531,6 +550,17 @@ fn onCommand(line: []const u8) void {
         w.want_close = true;
     } else return;
     manager.?.manageDirty();
+}
+
+fn rearrange(o: *Output, shape: tree.Shape) !void {
+    const s = o.space();
+    s.tiling = true;
+    for (s.stack.items) |w| {
+        w.maximized = false;
+        w.fullscreen = false;
+        try s.settle(w);
+    }
+    try s.tiles.arrange(shape, s.lastTile());
 }
 
 fn setMinimized(w: *Window, on: bool) void {
@@ -747,6 +777,9 @@ fn onOutput(_: *river.OutputV1, event: river.OutputV1.Event, o: *Output) void {
 fn onWlOutput(_: *wl.Output, event: wl.Output.Event, o: *Output) void {
     switch (event) {
         .scale => |e| o.scale = e.factor,
+        .mode => |e| if (e.flags.current and e.refresh > 0) {
+            o.frame_ns = @divTrunc(std.time.ns_per_s * 1000, @as(i128, e.refresh));
+        },
         .name => |e| {
             o.name.set(std.mem.span(e.name));
             o.named = true;
@@ -804,6 +837,7 @@ fn addSeat(obj: *river.SeatV1) !void {
     }
     for ([_]u32{ 0xff1b, 0xff0d }) |sym| try bind(s, .resize, sym, .{}, .{ .mode = .normal });
     try bind(s, .resize, 'r', super, .{ .mode = .normal });
+    try bind(s, .carrying, 0xff1b, .{}, .put_back);
     try addPicks(s);
     try addTriggers(s);
     for (&s.buttons, [_]u32{ btn_left, btn_right }, [_]bool{ false, true }) |*slot, code, resize| {
@@ -871,7 +905,10 @@ fn pressTrigger(t: *Trigger) void {
         }
         return;
     }
-    if (s.op != null) return;
+    if (s.op) |op| {
+        if (op.carry and t.kind == .menu) putBack(s);
+        return;
+    }
     s.hold = .{ .phase = if (t.kind == .menu or t.kind == .main) .look else .waiting, .trigger = t, .win = if (t.obj == .key) focused() else s.hover, .since = nowNs() };
 }
 
@@ -939,7 +976,7 @@ fn waitMs() i32 {
     for (seats.items) |s| for ([_]i128{ s.quiet, s.tick }) |t| if (t != 0) {
         next = @min(next, t);
     };
-    for ([_]i128{ restore_at, scatter_at, ring_rest }) |t| if (t != 0) {
+    for ([_]i128{ restore_at, scatter_at, ring_rest, glide_at }) |t| if (t != 0) {
         next = @min(next, t);
     };
     if (next == std.math.maxInt(i128)) return -1;
@@ -960,6 +997,7 @@ fn onTime() bool {
         if (due(&s.tick, now)) again = true;
     }
     if (due(&ring_rest, now)) again = true;
+    if (due(&glide_at, now)) again = true;
     if (scatter_at != 0 and now >= scatter_at) again = true;
     if (due(&restore_at, now)) spawn("tamamo-settings --restore-screens");
     return again;
@@ -981,6 +1019,7 @@ fn settled(s: *Seat, h: *Hold) bool {
 
 fn wantsTrigger(s: *Seat, t: *Trigger) bool {
     if (locked) return false;
+    if (s.op) |op| if (op.carry) return t.kind == .menu;
     if (t.kind != .plain and fake == null) return false;
     if (t.kind == .drag and s.quiet != 0) return false;
     if (s.hold) |h| if (h.trigger == t) switch (h.phase) {
@@ -1249,7 +1288,7 @@ fn itemAt(h: Hold, i: usize) ring.Item {
     const item = ring_set.items[i];
     return switch (item) {
         .none, .launcher, .screenshot, .mute, .history => item,
-        .close => if (h.win == null) .none else item,
+        .close, .move => if (h.win == null) .none else item,
         else => if (h.win) |w| if (ring.pressFor(item, w.app_id.items) == null) .none else item else .none,
     };
 }
@@ -1261,6 +1300,7 @@ fn doItem(s: *Seat, item: ring.Item, win: ?*Window) !void {
             w.want_close = true;
             manager.?.manageDirty();
         },
+        .move => s.carry = win,
         .launcher => ask(.launcher),
         .history => ask(.clipboard),
         .screenshot => spawn("/usr/libexec/tamamo-key screenshot-area"),
@@ -1628,6 +1668,12 @@ fn loadLook() void {
     radius = look.corner();
     in_middle = look.middle;
     grab = look.grab;
+    const moves = switch (look.motion) {
+        .desktop => ring.desktopMoves(arena.allocator(), io),
+        .on => true,
+        .off => false,
+    };
+    glide_ms = if (moves) @min(look.glide_ms, 1000) else 0;
 }
 
 fn lockerRuns() bool {
@@ -1737,6 +1783,7 @@ fn act(action: Action) !void {
         .close => if (w) |x| {
             x.want_close = true;
         },
+        .put_back => for (seats.items) |x| if (x.op) |op| if (op.carry) putBack(x),
         .turn => if (w) |x| s.tiles.turn(x),
         .toggle_tabs => if (w) |x| try s.tiles.toggle(x),
         .toggle_tiling => {
@@ -1908,6 +1955,14 @@ fn endOp(s: *Seat) void {
     s.op = null;
     ahead = null;
     if (op.gap) point(s);
+    if (op.carry and mode == .carrying) mode = .normal;
+}
+
+fn putBack(s: *Seat) void {
+    const op = s.op orelse return;
+    if (!op.win.isTiled()) op.win.float = op.start;
+    s.abandon = true;
+    manager.?.manageDirty();
 }
 
 fn tapGap(s: *Seat, op: *const Op) void {
@@ -2023,6 +2078,10 @@ fn sweepOutputs() !void {
         }
         _ = outputs.orderedRemove(i);
         if (current == o) current = if (outputs.items.len > 0) outputs.items[0] else null;
+        for (windows.items) |w| if (w.at_on == o) {
+            w.at = null;
+            w.at_on = null;
+        };
         for (windows.items) |w| if (w.full_on == o) {
             w.full_on = null;
         };
@@ -2126,6 +2185,7 @@ fn sweep() !void {
                 h.lost = true;
             };
             if (s.hover == w) s.hover = null;
+            if (s.carry == w) s.carry = null;
             if (s.focused == w) s.focused = null;
             s.refocus = true;
         }
@@ -2196,6 +2256,15 @@ fn manage() !void {
             if (on) k.obj.enable() else k.obj.disable();
         }
         runHold(s);
+        if (s.hold == null) if (s.carry) |w| {
+            s.carry = null;
+            startOp(s, w, .move);
+            if (s.op) |*op| if (op.win == w) {
+                op.carry = true;
+                op.checked = true;
+                mode = .carrying;
+            };
+        };
         try runOp(s);
     }
     for (windows.items) |w| {
@@ -2306,15 +2375,24 @@ fn propose(w: *Window, width: i32, height: i32) void {
 
 fn render() void {
     var grip_n: usize = 0;
+    glide_at = 0;
     for (outputs.items) |o| {
         const s = o.space();
+        const jumped = !std.meta.eql(o.shown, o.area());
+        o.shown = o.area();
+        if (jumped) for (s.stack.items) |w| {
+            w.at = null;
+        };
         for ([_]bool{ true, false }) |low| {
             for (s.stack.items) |w| if (w.visible and (w.isTiled() and !w.maximized and !w.fullscreen) == low) show(o, w);
             if (low and grab and !locked) if (s.tiles.root) |root| layGrips(root, &grip_n) catch |err| std.log.err("grip: {}", .{err});
         }
         for (seats.items) |seat| if (seat.op) |op| if (op.kind == .move) op.win.node.placeTop();
     }
-    for (windows.items) |w| if (!w.visible) w.obj.hide();
+    for (windows.items) |w| if (!w.visible) {
+        w.obj.hide();
+        w.at = null;
+    };
     while (grips.items.len > grip_n) {
         const g = grips.pop().?;
         for (seats.items) |s| if (s.over == g) {
@@ -2395,14 +2473,8 @@ fn show(o: *Output, w: *Window) void {
     }
     w.obj.show();
     const edge: i32 = if (w.maximized or w.fullscreen) 0 else border;
-    const r = w.rect.inset(edge);
-    var dx: i32 = 0;
-    var dy: i32 = 0;
-    for (seats.items) |s| if (s.op) |op| if (op.win == w and op.kind == .move and w.isTiled()) {
-        dx = op.dx;
-        dy = op.dy;
-    };
-    w.node.setPosition(r.x + dx, r.y + dy);
+    const r = glide(o, w).inset(edge);
+    w.node.setPosition(r.x, r.y);
     w.node.placeTop();
     if (w.fullscreen) return dropFrame(w);
     const clip = w.isTiled() and (w.w > r.w or w.h > r.h);
@@ -2420,6 +2492,47 @@ fn show(o: *Output, w: *Window) void {
     };
     dropFrame(w);
     w.obj.setBorders(if (edge == 0) .{} else .{ .top = true, .bottom = true, .left = true, .right = true }, edge, wide(c.r, c.a), wide(c.g, c.a), wide(c.b, c.a), wide(c.a, 255));
+}
+
+fn glide(o: *Output, w: *Window) Rect {
+    var r = w.rect;
+    var may = glide_ms > 0 and w.at != null and w.at_on == o and w.isTiled() and !w.maximized and !w.fullscreen;
+    for (seats.items) |s| if (s.op) |op| {
+        if (op.kind == .resize) may = false;
+        if (op.kind == .move and op.win == w and w.isTiled()) {
+            r.x += op.dx;
+            r.y += op.dy;
+            w.goal = .{};
+            w.since = 0;
+            w.at = r;
+            w.at_on = o;
+            return r;
+        }
+    };
+    const now = nowNs();
+    if (!std.meta.eql(w.goal, r)) {
+        w.goal = r;
+        w.from = w.at orelse r;
+        w.since = if (may) now else 0;
+    }
+    if (!may) w.since = 0;
+    if (w.since != 0) {
+        const part = @as(f32, @floatFromInt(now - w.since)) / (@as(f32, @floatFromInt(glide_ms)) * std.time.ns_per_ms);
+        if (part >= 1) w.since = 0 else {
+            const left = 1 - part;
+            const done = 1 - left * left * left;
+            r = .{ .x = between(w.from.x, r.x, done), .y = between(w.from.y, r.y, done), .w = between(w.from.w, r.w, done), .h = between(w.from.h, r.h, done) };
+            const next = now + o.frame_ns;
+            glide_at = if (glide_at == 0) next else @min(glide_at, next);
+        }
+    }
+    w.at = r;
+    w.at_on = o;
+    return r;
+}
+
+fn between(a: i32, b: i32, part: f32) i32 {
+    return a + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(b - a)) * part)));
 }
 
 fn dropFrame(w: *Window) void {

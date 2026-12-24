@@ -163,6 +163,7 @@ const Want = union(enum) {
     menu: Menu,
     launcher: usize,
     history: usize,
+    arranging: usize,
     tray_menu: TrayMenu,
     switcher: usize,
     ring: RingAt,
@@ -200,6 +201,8 @@ const power_items = [_]PowerItem{
 };
 var history: ?usize = null;
 var history_pos: f32 = 0;
+var arranging: ?usize = null;
+var arrange_pos: f32 = 0;
 var apps: ?[]pins.Pin = null;
 var query_buf: [128]u8 = @splat(0);
 var tray: ?*tray_mod.Tray = null;
@@ -558,6 +561,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
     }
     if (set.tray and trayButtons(b, bi)) hovered_any = true;
     if (!hovered_any) b.hover_key = .{};
+    if (set.arrange) arrangeButton(bi);
     if (center) |cc| if (cc.past_n > 0) bellButton(cc, bi);
     if (!set.clock) return;
 
@@ -575,7 +579,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
 }
 
 fn hover(b: *Bar, bi: usize, key: []const u8, r: ButtonResult, label: []const u8, g: ?*const Group) bool {
-    if (menu != null or launcher != null or tray_menu != null or history != null) return false;
+    if (menu != null or launcher != null or tray_menu != null or history != null or arranging != null) return false;
     const now = dvui.frameTimeNS();
     if (!b.hover_key.eql(key)) {
         b.hover_key = .of(key);
@@ -802,6 +806,7 @@ fn sameWant(a: Want, b: Want) bool {
         .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y,
         .launcher => |l| b == .launcher and b.launcher == l,
         .history => |l| b == .history and b.history == l,
+        .arranging => |l| b == .arranging and b.arranging == l,
         .switcher => |l| b == .switcher and b.switcher == l,
         .ring => |r| b == .ring and std.meta.eql(r, b.ring),
         .clips => |l| b == .clips and b.clips == l,
@@ -919,6 +924,14 @@ fn syncPopup(shell: *layer.Shell) void {
                 .output = bars[bi].output,
                 .keyboard = 1,
             }, &wakeLoop, true, 105);
+        },
+        .arranging => |bi| {
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-arrange",
+                .output = bars[bi].output,
+                .keyboard = 1,
+            }, &wakeLoop, true, 113);
         },
         .launcher => |bi| {
             query_buf = @splat(0);
@@ -1138,6 +1151,86 @@ fn tooltipFrame(t: *const Tooltip, wins: *layer.Windows) void {
     }
 }
 
+const arrange_pictures = [_]struct { []const u8, []const [4]f32 }{
+    .{ "左右に2つ", &.{ .{ 0, 0, 0.5, 1 }, .{ 0.5, 0, 0.5, 1 } } },
+    .{ "1つを大きく", &.{ .{ 0, 0, 0.6, 1 }, .{ 0.6, 0, 0.4, 0.5 }, .{ 0.6, 0.5, 0.4, 0.5 } } },
+    .{ "3つ並べる", &.{ .{ 0, 0, 1.0 / 3.0, 1 }, .{ 1.0 / 3.0, 0, 1.0 / 3.0, 1 }, .{ 2.0 / 3.0, 0, 1.0 / 3.0, 1 } } },
+    .{ "4つに分ける", &.{ .{ 0, 0, 0.5, 0.5 }, .{ 0.5, 0, 0.5, 0.5 }, .{ 0, 0.5, 0.5, 0.5 }, .{ 0.5, 0.5, 0.5, 0.5 } } },
+};
+
+fn picture(r: dvui.Rect.Physical, spots: []const [4]f32, space: f32, color: dvui.Color) void {
+    for (spots) |p| (dvui.Rect.Physical{ .x = r.x + p[0] * (r.w + space), .y = r.y + p[1] * (r.h + space), .w = p[2] * (r.w + space) - space, .h = p[3] * (r.h + space) - space }).fill(.round(space), .{ .color = .{ .color = color } });
+}
+
+fn arrangeButton(bi: usize) void {
+    const open = arranging == bi;
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 4 } else .{ .x = 2, .w = 4 }, .padding = .all(4) });
+    bw.processEvents();
+    bw.drawBackground();
+    var spot = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .{ .w = 18, .h = 14 } });
+    const rs = spot.data().contentRectScale();
+    spot.deinit();
+    picture(rs.r, arrange_pictures[1][1], 2 * rs.s, dvui.themeGet().color(if (open) .highlight else .control, .text));
+    arrange_pos = alongRect(bw.data().borderRectScale().r);
+    if (bw.clicked()) {
+        menu = null;
+        launcher = null;
+        tray_menu = null;
+        history = null;
+        arranging = if (open) null else bi;
+    }
+    bw.deinit();
+}
+
+fn arrangeFrame(wins: *layer.Windows, bi: usize) bool {
+    var keep = true;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(arrange_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(8), .padding = .all(8) }));
+    for (0..2) |line| {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = line });
+        defer row.deinit();
+        for (arrange_pictures[line * 2 ..][0..2], line * 2..) |it, i| {
+            var bw: dvui.ButtonWidget = undefined;
+            bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = .control, .background = false, .margin = .all(2), .padding = .all(10), .corners = .all(6) });
+            bw.processEvents();
+            bw.drawBackground();
+            {
+                var column = dvui.box(@src(), .{}, .{});
+                defer column.deinit();
+                var spot = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .min_size_content = .{ .w = 96, .h = 60 }, .margin = .{ .h = 8 } });
+                const rs = spot.data().contentRectScale();
+                spot.deinit();
+                picture(rs.r, it[1], 4 * rs.s, if (bw.hovered()) dvui.themeGet().focus else dvui.themeGet().color(.control, .text).opacity(0.4));
+                dvui.labelNoFmt(@src(), it[0], .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .padding = .{}, .min_size_content = .{ .w = 110 }, .font = dvui.themeGet().font_body.withSize(13) });
+            }
+            const click = bw.clicked();
+            bw.deinit();
+            if (click) {
+                const o = bars[bi].bounds;
+                wins.arrange(@intCast(i), o.x + @divTrunc(o.w, 2), o.y + @divTrunc(o.h, 2));
+                keep = false;
+            }
+        }
+    }
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+    for (dvui.events()) |*e| {
+        if (e.handled) continue;
+        switch (e.evt) {
+            .mouse => |m| if (m.action == .press and !inside.contains(m.p)) {
+                keep = false;
+            },
+            .key => |k| if (k.action == .down and k.code == .escape) {
+                keep = false;
+            },
+            else => {},
+        }
+    }
+    return keep;
+}
+
 fn menuItem(label: []const u8, idx: usize) bool {
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = .control, .background = false, .margin = .{}, .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 }, .corners = .all(4) });
@@ -1254,6 +1347,7 @@ fn bellButton(cc: *notify.Center, bi: usize) void {
         menu = null;
         launcher = null;
         tray_menu = null;
+        arranging = null;
         history = if (open) null else bi;
         cc.unseen = 0;
     }
@@ -1407,6 +1501,7 @@ fn ringLook(item: layer.Ring.Item) ?RingLook {
         .mute => .{ .label = "ミュート", .icon = e.sound_mute },
         .launcher => .{ .label = "起動メニュー", .icon = e.grid },
         .history => .{ .label = "履歴", .icon = e.archive },
+        .move => .{ .label = "動かす", .icon = e.hand },
     };
 }
 
@@ -1859,6 +1954,7 @@ fn answer(wins: *layer.Windows) void {
         menu = null;
         tray_menu = null;
         history = null;
+        arranging = null;
         launcher = null;
         if (clips != null and clip_set.on) clip_bar = if (shown_now) null else barAt(wins.ask.x, wins.ask.y);
         return;
@@ -1869,6 +1965,7 @@ fn answer(wins: *layer.Windows) void {
     menu = null;
     tray_menu = null;
     history = null;
+    arranging = null;
     openPower(wants_power);
     launcher = if (open) null else barAt(wins.ask.x, wins.ask.y);
 }
@@ -2146,9 +2243,10 @@ fn currentWant() Want {
         }
         return .none;
     }
-    if (launcher != null or menu != null or history != null or clip_bar != null) held = null;
+    if (launcher != null or menu != null or history != null or arranging != null or clip_bar != null) held = null;
     if (clip_bar) |l| return .{ .clips = l };
     if (history) |l| return .{ .history = l };
+    if (arranging) |l| return .{ .arranging = l };
     if (launcher) |l| return .{ .launcher = l };
     if (menu) |m| return .{ .menu = m };
     for (bars[0..bar_n]) |b| if (b.tip) |t| {
@@ -2221,6 +2319,7 @@ fn destroyAll() void {
     want = .none;
     menu = null;
     history = null;
+    arranging = null;
     launcher = null;
     clip_bar = null;
     tray_menu = null;
@@ -2464,8 +2563,13 @@ pub fn main(init: std.process.Init) !void {
                     tray_menu = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
+                .arranging => |bi| if (!arrangeFrame(&wins, bi)) {
+                    arranging = null;
+                    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+                },
                 .history => if (!historyFrame()) {
                     history = null;
+                    arranging = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
                 .launcher => if (!launcherFrame(&wins)) {
@@ -2488,6 +2592,7 @@ pub fn main(init: std.process.Init) !void {
                 menu = null;
                 launcher = null;
                 history = null;
+                arranging = null;
                 clip_bar = null;
                 tray_menu = null;
                 for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);

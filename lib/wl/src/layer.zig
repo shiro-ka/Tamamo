@@ -712,10 +712,18 @@ pub const Windows = struct {
         return true;
     }
 
-    fn command(self: *Windows, verb: []const u8, id: u32) void {
-        const r = self.remote orelse return;
+    pub fn arrange(self: *Windows, shape: u32, x: i32, y: i32) void {
         var buf: [64]u8 = undefined;
-        const line = std.fmt.bufPrint(&buf, "{s} {d}\n", .{ verb, id }) catch return;
+        self.send(std.fmt.bufPrint(&buf, "arrange {d} {d} {d}\n", .{ shape, x, y }) catch return);
+    }
+
+    fn command(self: *Windows, verb: []const u8, id: u32) void {
+        var buf: [64]u8 = undefined;
+        self.send(std.fmt.bufPrint(&buf, "{s} {d}\n", .{ verb, id }) catch return);
+    }
+
+    fn send(self: *Windows, line: []const u8) void {
+        const r = self.remote orelse return;
         const fd = r.fd.load(.acquire);
         if (fd >= 0) _ = linux.sendto(fd, line.ptr, line.len, linux.MSG.NOSIGNAL, null, 0);
     }
@@ -957,7 +965,7 @@ pub const max_tabs = 16;
 pub const Tabs = struct { x: i32, y: i32, w: u32, at: u32, ids: [32]u32 = undefined, n: usize = 0 };
 
 pub const Ring = struct {
-    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history };
+    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history, move };
 
     seq: i32,
     x: i32,

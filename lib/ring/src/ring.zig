@@ -1,7 +1,7 @@
 const std = @import("std");
 const config = @import("tamamo_config");
 
-pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history };
+pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history, move };
 pub const Mod = enum { shift, ctrl, alt, super };
 pub const Trigger = struct { both: bool = false, button: ?u32 = null, key: ?u32 = null, mods: []const Mod = &.{} };
 
@@ -51,6 +51,10 @@ pub fn stillIn(text: []const u8) bool {
 
 pub fn moves(a: std.mem.Allocator, io: std.Io, s: Settings) bool {
     if (s.motion != .desktop) return s.motion == .on;
+    return desktopMoves(a, io);
+}
+
+pub fn desktopMoves(a: std.mem.Allocator, io: std.Io) bool {
     const path = std.fs.path.join(a, &.{ config.folder(a) catch return true, "kdeglobals" }) catch return true;
     const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return true;
     return !stillIn(text);

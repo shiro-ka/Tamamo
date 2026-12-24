@@ -51,6 +51,8 @@ pub const Axis = enum { row, column };
 
 const min_ratio = 0.1;
 
+pub const Shape = enum { two, main, three, four };
+
 pub fn Landing(comptime T: type) type {
     return union(enum) {
         beside: struct { target: T, side: Dir },
@@ -570,6 +572,44 @@ pub fn Tree(comptime T: type) type {
             return true;
         }
 
+        pub fn arrange(self: *Self, shape: Shape, first: ?T) !void {
+            var all: std.ArrayList(T) = .empty;
+            defer all.deinit(self.gpa);
+            try self.gather(self.root orelse return, &all);
+            const items = all.items;
+            var out: Self = .{ .gpa = self.gpa, .whole = self.whole };
+            errdefer out.deinit();
+            if (shape == .main) {
+                const at = if (first) |f| std.mem.indexOfScalar(T, items, f) orelse 0 else 0;
+                std.mem.rotate(T, items[0 .. at + 1], at);
+                try out.insert(items[0], null);
+                for (items[1..], 1..) |x, i| if (i == 1) try out.insertEdge(x, .right) else try out.insertBeside(x, items[i - 1], .down);
+                if (items.len > 2) out.edge(items[1], .down).?.even();
+                if (items.len > 1) {
+                    out.root.?.kind.split.kids.items[0].share = 3;
+                    out.root.?.kind.split.kids.items[1].share = 2;
+                }
+            } else {
+                const places: usize = switch (shape) {
+                    .two => 2,
+                    .three => 3,
+                    else => 4,
+                };
+                for (items, 0..) |x, i| {
+                    if (i == 0) try out.insert(x, null) else if (i >= places) try out.land(x, .{ .join = items[places - 1] }) else if (shape != .four or i == 1) try out.insertEdge(x, .right) else if (i == 2) try out.insertEdge(x, .down) else try out.insertBeside(x, items[2], .right);
+                }
+            }
+            self.deinit();
+            self.root = out.root;
+        }
+
+        fn gather(self: *const Self, n: *const Node, out: *std.ArrayList(T)) !void {
+            switch (n.kind) {
+                .leaf => |g| try out.appendSlice(self.gpa, g.items.items),
+                .split => |s| for (s.kids.items) |k| try self.gather(k, out),
+            }
+        }
+
         pub fn turn(self: *Self, item: T) void {
             const p = (self.find(item) orelse return).parent orelse return;
             const s = &p.kind.split;
@@ -743,6 +783,38 @@ test "画面の端に落とす" {
     try testing.expectEqual(Rect{ .x = 310, .w = 300, .h = 610 }, rectOf(&t, 1));
 }
 
+test "並べ方を選ぶ" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    for (1..6) |i| try t.insert(@intCast(i), if (i > 1) @intCast(i - 1) else null);
+    const whole: Rect = .{ .w = 920, .h = 610 };
+    try t.arrange(.four, 1);
+    t.layout(whole, 10);
+    try testing.expectEqual(Rect{ .w = 455, .h = 300 }, rectOf(&t, 1));
+    try testing.expectEqual(Rect{ .x = 465, .y = 310, .w = 455, .h = 300 }, rectOf(&t, 4));
+    try testing.expectEqual(t.find(4), t.find(5));
+    try testing.expect(t.find(4).?.kind.leaf.tabs);
+    try t.arrange(.three, null);
+    t.layout(whole, 10);
+    for ([_]u32{ 1, 2, 3 }, 0..) |x, i| try testing.expectEqual(Rect{ .x = @intCast(310 * i), .w = 300, .h = 610 }, rectOf(&t, x));
+    try testing.expectEqual(@as(usize, 3), t.find(3).?.kind.leaf.items.items.len);
+    try t.arrange(.main, 4);
+    t.layout(whole, 10);
+    try testing.expectEqual(Rect{ .w = 546, .h = 610 }, rectOf(&t, 4));
+    for ([_]u32{ 1, 2, 3, 5 }) |x| try testing.expect(rectOf(&t, x).w == 364 and rectOf(&t, x).h >= 144);
+    for ([_]u32{ 1, 2, 3 }) |x| t.remove(x);
+    try t.arrange(.two, null);
+    t.layout(whole, 10);
+    try testing.expectEqual(Rect{ .w = 455, .h = 610 }, rectOf(&t, 4));
+    try testing.expect(!t.find(5).?.kind.leaf.tabs);
+    t.remove(4);
+    for ([_]Shape{ .two, .main, .three, .four }) |s| {
+        try t.arrange(s, 9);
+        t.layout(whole, 10);
+        try testing.expectEqual(whole, rectOf(&t, 5));
+    }
+}
+
 test "でたらめに動かしても、木が壊れない" {
     var rng: std.Random.DefaultPrng = .init(7);
     const rand = rng.random();
@@ -756,13 +828,14 @@ test "でたらめに動かしても、木が壊れない" {
             if (!here[x]) {
                 try t.insert(x, if (here[y]) y else null);
                 here[x] = true;
-            } else switch (rand.uintLessThan(u8, 9)) {
+            } else switch (rand.uintLessThan(u8, 10)) {
                 0 => {
                     t.remove(x);
                     here[x] = false;
                 },
                 1 => _ = try t.move(x, rand.enumValue(Dir)),
                 2 => try t.toggle(x),
+                8 => try t.arrange(rand.enumValue(Shape), x),
                 3 => t.turn(x),
                 4 => t.nudge(x, rand.enumValue(Dir), 300),
                 5 => if (t.edgeAt(rand.uintLessThan(u16, 1010), rand.uintLessThan(u16, 600), 90, x)) |d| try t.land(x, .{ .edge = d }),

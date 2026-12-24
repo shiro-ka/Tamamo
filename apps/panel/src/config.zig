@@ -22,6 +22,7 @@ pub const Settings = struct {
     launcher: bool = true,
     tray: bool = true,
     clock: bool = true,
+    arrange: bool = true,
     screens: Screens = .all,
     hover_delay_ms: u32 = 400,
     preview: bool = true,

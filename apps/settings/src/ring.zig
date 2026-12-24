@@ -24,6 +24,7 @@ const item_names = names: {
         .mute => "音のミュート",
         .launcher => "起動メニュー",
         .history => "クリップボードの履歴",
+        .move => "ウィンドウを動かす",
     };
     break :names out;
 };

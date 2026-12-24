@@ -101,6 +101,12 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
     if (ui.check("ウィンドウの間をつかんで大きさを変える", 14, &w.grab)) moved = true;
     if (w.grab) ui.note("間を2回続けて押すと、同じ大きさに戻ります。", 3);
+    var motion: usize = @backingInt(w.motion);
+    if (ui.choose("場所が替わるとき", 15, &.{ "デスクトップの設定に合わせる", "動かす", "動かさない" }, &motion)) {
+        w.motion = @fromBackingInt(@intCast(motion));
+        moved = true;
+    }
+    if (w.motion != .off and size("動く時間(ミリ秒)", 16, &w.glide_ms, 50, 500)) moved = true;
     if (moved) {
         store(gpa);
         ring.tell("look 0\n");

@@ -222,6 +222,7 @@ fn frame() !dvui.App.Result {
         if (check("アプリの起動ボタン", 31, &s.launcher)) changed = true;
         if (check("トレイ", 32, &s.tray)) changed = true;
         if (check("時計", 33, &s.clock)) changed = true;
+        if (check("並べ方を選ぶボタン", 37, &s.arrange)) changed = true;
         if (slider("題名が出るまで", 34, "{d:.0} ミリ秒", &hover_delay, 0, 2000, 50)) changed = true;
         if (check("ホバーでウィンドウの中身を出す", 35, &s.preview)) changed = true;
         if (s.preview and slider("中身の大きさ", 36, "{d:.0} px", &preview_size, 120, 480, 10)) changed = true;
