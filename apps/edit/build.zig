@@ -20,6 +20,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "dvui", .module = dvui_mod },
             .{ .name = "tamamo_theme", .module = theme_mod },
+            .{ .name = "clusters", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_dvui", .{}).path("clusters.zig") }) },
         },
     });
     b.installArtifact(b.addExecutable(.{ .name = "tamamo-edit", .root_module = mod }));

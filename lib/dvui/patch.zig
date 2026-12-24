@@ -78,6 +78,31 @@ const changes = [_]Change{
         .old = ".opacity(cw.alpha)) else col;\n            v.uv = gi.uv;\n",
         .new = ".opacity(cw.alpha)) else if (gi.colored) .fromColor(.{ .r = 255, .g = 255, .b = 255, .a = color.a }) else col;\n            v.uv = gi.uv;\n",
     },
+    .{
+        .file = "FontCache.zig",
+        .old = "            const cplen = std.unicode.utf8ByteSequenceLength(text[i]) catch unreachable;\n            const codepoint = std.unicode.utf8Decode(text[i..][0..cplen]) catch unreachable;\n",
+        .new = "            const cplen, const codepoint = Outside.step(text[i..]);\n",
+    },
+    .{
+        .file = "render.zig",
+        .old = "const std = @import(\"std\");\n",
+        .new = "const std = @import(\"std\");\nconst Outside = @import(\"outside.zig\");\n",
+    },
+    .{
+        .file = "render.zig",
+        .old = "        var utf8it = std.unicode.Utf8View.initUnchecked(utf8_text).iterator();\n        while (utf8it.nextCodepoint()) |codepoint| {\n",
+        .new = "        var at: usize = 0;\n        while (at < utf8_text.len) {\n            const step, const codepoint = Outside.step(utf8_text[at..]);\n            at += step;\n",
+    },
+    .{
+        .file = "render.zig",
+        .old = "        const cplen = std.unicode.utf8ByteSequenceLength(opts.text[i]) catch unreachable;\n        const codepoint = std.unicode.utf8Decode(opts.text[i..][0..cplen]) catch unreachable;\n",
+        .new = "        const cplen, const codepoint = Outside.step(opts.text[i..]);\n",
+    },
+    .{
+        .file = "render.zig",
+        .old = "            bytes_seen += std.unicode.utf8CodepointSequenceLength(codepoint) catch unreachable;\n",
+        .new = "            bytes_seen += cplen;\n",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

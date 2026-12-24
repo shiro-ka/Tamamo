@@ -1,4 +1,5 @@
 const std = @import("std");
+pub const clusters = @import("clusters");
 
 extern "c" fn wcwidth(c: i32) c_int;
 extern "c" fn setlocale(category: c_int, locale: ?[*:0]const u8) ?[*:0]u8;
@@ -18,6 +19,8 @@ pub fn width(cp: u21) usize {
 
 pub const Cell = struct { at: usize, len: usize, cp: u21, col: usize, w: usize };
 
+const picture = 0x1F600;
+
 pub const Cells = struct {
     text: []const u8,
     at: usize = 0,
@@ -25,6 +28,14 @@ pub const Cells = struct {
 
     pub fn next(self: *Cells) ?Cell {
         if (self.at >= self.text.len) return null;
+        const joined = clusters.length(self.text[self.at..]);
+        if (joined > 0) {
+            defer {
+                self.at += joined;
+                self.col += 2;
+            }
+            return .{ .at = self.at, .len = joined, .cp = picture, .col = self.col, .w = 2 };
+        }
         const first = self.text[self.at];
         var len: usize = std.unicode.utf8ByteSequenceLength(first) catch 1;
         len = @min(len, self.text.len - self.at);

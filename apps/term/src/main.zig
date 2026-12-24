@@ -893,7 +893,7 @@ const Fonts = struct {
 
     fn face(self: *const Fonts, cp: u21, bold: bool) Face {
         const first: Face = if (bold) .bold else .mono;
-        if (cp < 0x80) return first;
+        if (cp < 0x80 or cp >= 0x1F000 and cp < 0x1FB00) return first;
         const gpa = dvui.currentWindow().gpa;
         const key = @as(u32, cp) << 1 | @intFromBool(bold);
         if (face_of.get(key)) |f| return f;
@@ -994,6 +994,7 @@ fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !v
             var buf: std.ArrayList(u8) = .empty;
             var end = x + width;
             var cp_buf: [4]u8 = undefined;
+            var shape = first;
             if (first >= 0x20 and first < 0x7f and width == 1 and !cell.raw.hasGrapheme()) {
                 try buf.append(arena, @intCast(first));
                 while (!on_cursor and end < n and !(block and cur_x == end)) : (end += 1) {
@@ -1007,13 +1008,14 @@ fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !v
             } else if (first > 0x20 and first != 0x10EEEE) {
                 try buf.appendSlice(arena, cp_buf[0 .. std.unicode.utf8Encode(first, &cp_buf) catch 0]);
                 if (cell.raw.hasGrapheme()) for (cell.grapheme) |g| {
-                    if (g == 0xFE0E or g == 0xFE0F or g == 0x200D) continue;
+                    if (g == 0xFE0E or width == 1 and (g == 0xFE0F or g == 0x200D or g == 0x20E3)) continue;
+                    if (g == 0xFE0F) shape = 0x1F600;
                     try buf.appendSlice(arena, cp_buf[0 .. std.unicode.utf8Encode(g, &cp_buf) catch 0]);
                 };
             }
             const r = grid.rect(x, y, end - x);
             const shown = std.mem.trimEnd(u8, buf.items, " ");
-            if (shown.len > 0 and !look.hidden) try drawCells(fonts, fonts.face(first, look.bold), shown, first, width, r, look.fg);
+            if (shown.len > 0 and !look.hidden) try drawCells(fonts, fonts.face(shape, look.bold), shown, shape, width, r, look.fg);
             if (look.underline) (dvui.Rect.Physical{ .x = r.x, .y = r.y + r.h - 2 * line_w, .w = r.w, .h = line_w }).fill(.{}, .{ .color = .{ .color = look.fg } });
             if (look.strike) (dvui.Rect.Physical{ .x = r.x, .y = r.y + @round(r.h * 0.55), .w = r.w, .h = line_w }).fill(.{}, .{ .color = .{ .color = look.fg } });
             x = end;

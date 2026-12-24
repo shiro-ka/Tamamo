@@ -15,6 +15,6 @@ pub fn patch(b: *std.Build, dvui: *std.Build.Dependency, module: *std.Build.Modu
         run.addFileArg(dvui.path(b.fmt("src/{s}", .{name})));
         _ = files.addCopyFile(run.addOutputFileArg(name), b.fmt("src/{s}", .{name}));
     }
-    _ = files.addCopyFile(here.path("outside.zig"), "src/outside.zig");
+    for ([_][]const u8{ "outside.zig", "clusters.zig" }) |name| _ = files.addCopyFile(here.path(name), b.fmt("src/{s}", .{name}));
     module.root_source_file = files.getDirectory().path(b, "src/dvui.zig");
 }

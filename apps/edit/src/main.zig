@@ -416,6 +416,8 @@ fn cpAt(at: usize) u21 {
 }
 
 fn stepBack(at: usize) usize {
+    const joined = cells.clusters.before(buf.text.items[0..at]);
+    if (joined > 0) return at - joined;
     var i = at;
     while (i > 0) {
         i -= 1;
@@ -429,6 +431,8 @@ fn stepOn(at: usize) usize {
     const t = buf.text.items;
     var i = at;
     if (i >= t.len) return t.len;
+    const joined = cells.clusters.length(t[i..]);
+    if (joined > 0) return i + joined;
     i += std.unicode.utf8ByteSequenceLength(t[i]) catch 1;
     while (i < t.len and t[i] != '\n' and cells.width(cpAt(i)) == 0) i += std.unicode.utf8ByteSequenceLength(t[i]) catch 1;
     return @min(i, t.len);
@@ -905,7 +909,7 @@ const Fonts = struct {
     }
 
     fn face(self: *const Fonts, cp: u21) Face {
-        if (cp < 0x80) return .mono;
+        if (cp < 0x80 or cp >= 0x1F000 and cp < 0x1FB00) return .mono;
         if (face_of.get(cp)) |f| return f;
         const found: Face = for ([_]Face{ .mono, .cjk, .symbols }) |f| {
             if (dvui.c.FT_Get_Char_Index(self.entries[@backingInt(f)].face, cp) != 0) break f;
