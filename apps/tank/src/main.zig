@@ -474,6 +474,11 @@ pub fn main(init: std.process.Init) !void {
     _ = c.SDL_GL_SetAttribute(c.SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     _ = c.SDL_GL_SetAttribute(c.SDL_GL_CONTEXT_MINOR_VERSION, 0);
     _ = c.SDL_GL_SetAttribute(c.SDL_GL_DEPTH_SIZE, 24);
+    const samples = @min(envInt("TANK_SAMPLES", 4), 8);
+    if (samples > 0) {
+        _ = c.SDL_GL_SetAttribute(c.SDL_GL_MULTISAMPLEBUFFERS, 1);
+        _ = c.SDL_GL_SetAttribute(c.SDL_GL_MULTISAMPLESAMPLES, @intCast(samples));
+    }
 
     if (!c.SDL_GL_LoadLibrary(null)) {
         std.debug.print("SDL_GL_LoadLibrary: {s}\n", .{c.SDL_GetError()});
