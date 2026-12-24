@@ -83,7 +83,7 @@ const Kind = enum(u8) {
 
 fn send(h: Held) void {
     const a = dvui.currentWindow().arena();
-    const kind: Kind = @enumFromInt(h.kind);
+    const kind: Kind = @fromBackingInt(@intCast(h.kind));
     const verb = std.fmt.allocPrint(a, "set-{s}-volume", .{kind.word()}) catch return;
     const id = std.fmt.allocPrint(a, "{d}", .{h.id}) catch return;
     const level = std.fmt.allocPrint(a, "{d:.0}%", .{h.value * 100}) catch return;
@@ -101,14 +101,14 @@ fn volume(kind: Kind, v: std.json.Value, idx: usize) void {
         run.act(&.{ "pactl", verb, std.fmt.allocPrint(a, "{d}", .{id}) catch return, "toggle" });
     }
     var level = levelOf(v);
-    if (held) |h| if (h.kind == @intFromEnum(kind) and h.id == id) {
+    if (held) |h| if (h.kind == @backingInt(kind) and h.id == id) {
         if (run.nowNs() < h.until) level = h.value else held = null;
     };
     var part = std.math.clamp(level, 0, 1);
     var buf: [16]u8 = undefined;
     dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d:.0} %", .{level * 100}) catch "", .{ .align_x = 1 }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 60 }, .padding = .{} });
     if (dvui.slider(@src(), .{ .fraction = &part }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .w = 10 } })) {
-        const h: Held = .{ .kind = @intFromEnum(kind), .id = id, .value = part, .until = run.nowNs() + 1500 * std.time.ns_per_ms };
+        const h: Held = .{ .kind = @backingInt(kind), .id = id, .value = part, .until = run.nowNs() + 1500 * std.time.ns_per_ms };
         held = h;
         queued = h;
     }

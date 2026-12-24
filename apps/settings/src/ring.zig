@@ -298,9 +298,9 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
 
     ui.heading("動き", 6);
-    var motion: usize = @intFromEnum(s.motion);
+    var motion: usize = @backingInt(s.motion);
     if (ui.choose("出るときと消えるとき", 210, &.{ "デスクトップの設定に合わせる", "動かす", "動かさない" }, &motion)) {
-        s.motion = @enumFromInt(motion);
+        s.motion = @fromBackingInt(@intCast(motion));
         store(gpa);
     }
 

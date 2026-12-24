@@ -2,6 +2,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
+const kde_screens = @import("kde_screens.zig");
 
 const linux = std.os.linux;
 
@@ -156,7 +157,7 @@ fn save(a: std.mem.Allocator, io: std.Io) !void {
     var out: std.ArrayList(Saved) = .empty;
     for (screens) |s| {
         const m: Mode = if (s.modes.len > 0) s.modes[s.mode] else .{ .w = 0, .h = 0, .hz = 0 };
-        try out.append(a, .{ .name = s.name, .about = s.about, .on = s.on, .width = m.w, .height = m.h, .hz = m.hz, .x = s.x, .y = s.y, .scale = s.scale, .turn = @enumFromInt(@min(s.turn, 3)), .vrr = s.vrr });
+        try out.append(a, .{ .name = s.name, .about = s.about, .on = s.on, .width = m.w, .height = m.h, .hz = m.hz, .x = s.x, .y = s.y, .scale = s.scale, .turn = @fromBackingInt(@intCast(@min(s.turn, 3))), .vrr = s.vrr });
     }
     const old: File = load(a, io) catch .{};
     for (old.screens) |v| {
@@ -175,20 +176,54 @@ fn save(a: std.mem.Allocator, io: std.Io) !void {
     try std.Io.Dir.rename(std.Io.Dir.cwd(), tmp, std.Io.Dir.cwd(), p, io);
 }
 
+fn nearestMode(s: *const Screen, w: i32, h: i32, hz: f64, reach: f64) ?usize {
+    var best: ?usize = null;
+    var best_far = reach;
+    for (s.modes, 0..) |m, i| {
+        const far = @abs(m.hz - hz);
+        if (m.w != w or m.h != h or far >= best_far) continue;
+        best = i;
+        best_far = far;
+    }
+    return best;
+}
+
+fn fromKde(a: std.mem.Allocator, io: std.Io, now: []const Screen) ![]const Saved {
+    const p = if (std.c.getenv("XDG_CONFIG_HOME")) |d|
+        try std.fs.path.join(a, &.{ std.mem.span(d), "kwinoutputconfig.json" })
+    else
+        try std.fs.path.join(a, &.{ std.mem.span(std.c.getenv("HOME") orelse "/"), ".config", "kwinoutputconfig.json" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(1 << 20));
+    const names = try a.alloc([]const u8, now.len);
+    for (now, names) |*s, *n| n.* = s.name;
+    const got = try kde_screens.find(a, text, names);
+    const out = try a.alloc(Saved, got.len);
+    for (got, out) |g, *v| v.* = .{ .name = g.name, .on = g.on, .width = g.width, .height = g.height, .hz = g.hz, .x = g.x, .y = g.y, .scale = g.scale, .turn = @fromBackingInt(@intCast(g.turn)), .vrr = g.vrr };
+    return out;
+}
+
 pub fn restore(gpa: std.mem.Allocator, io: std.Io) !void {
     var ar: std.heap.ArenaAllocator = .init(gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    const file = load(a, io) catch return;
+    const own: File = load(a, io) catch .{};
     for (0..5) |try_n| {
         if (try_n > 0) run.nap(300);
         const got = run.capture(&.{ "wlr-randr", "--json" });
         if (!got.ok) continue;
         const now = parse(a, got.text) catch continue;
+        const known = for (now) |*s| {
+            for (own.screens) |v| {
+                if (sameScreen(s, v)) break;
+            } else continue;
+            break true;
+        } else false;
+        const wanted = if (known) own.screens else fromKde(a, io, now) catch &.{};
+        if (wanted.len == 0) return;
         var any_on = false;
         var differs = false;
         for (now) |*s| {
-            const v = for (file.screens) |v| {
+            const v = for (wanted) |v| {
                 if (sameScreen(s, v)) break v;
             } else {
                 any_on = any_on or s.on;
@@ -199,11 +234,9 @@ pub fn restore(gpa: std.mem.Allocator, io: std.Io) !void {
             s.x = v.x;
             s.y = v.y;
             s.scale = v.scale;
-            s.turn = @intFromEnum(v.turn);
+            s.turn = @backingInt(v.turn);
             s.vrr = v.vrr;
-            for (s.modes, 0..) |m, i| if (m.w == v.width and m.h == v.height and @abs(m.hz - v.hz) < 0.01) {
-                s.mode = i;
-            };
+            if (nearestMode(s, v.width, v.height, v.hz, if (known) 0.01 else 0.6)) |i| s.mode = i;
             any_on = any_on or s.on;
             if (old.on != s.on or (s.on and (old.x != s.x or old.y != s.y or old.scale != s.scale or old.turn != s.turn or old.vrr != s.vrr or old.mode != s.mode))) differs = true;
         }
