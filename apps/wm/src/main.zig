@@ -148,6 +148,7 @@ const Window = struct {
     node: *river.NodeV1,
     space: *Space = undefined,
     fresh: bool = true,
+    born: i128 = 0,
     closed: bool = false,
     want_close: bool = false,
     floating: bool = false,
@@ -571,9 +572,14 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
 fn addWindow(obj: *river.WindowV1) !void {
     const w = try gpa.create(Window);
     next_id += 1;
-    w.* = .{ .obj = obj, .node = try obj.getNode(), .id = next_id };
+    w.* = .{ .obj = obj, .node = try obj.getNode(), .id = next_id, .born = nowNs() };
     try windows.append(gpa, w);
     obj.setListener(*Window, onWindow, w);
+}
+
+fn mayMaximize(w: *const Window) bool {
+    if (w.fresh) return if (current) |o| !o.space().tiling else true;
+    return nowNs() - w.born > std.time.ns_per_s or !w.isTiled();
 }
 
 fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
@@ -589,7 +595,7 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         .parent => |p| adopt(w, p.parent),
         .pointer_move_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .move),
         .pointer_resize_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .resize),
-        .maximize_requested => w.maximized = true,
+        .maximize_requested => w.maximized = w.maximized or mayMaximize(w),
         .unmaximize_requested => w.maximized = false,
         .fullscreen_requested => w.fullscreen = true,
         .exit_fullscreen_requested => w.fullscreen = false,
