@@ -3156,5 +3156,6 @@ fn frame() !dvui.App.Result {
         showError(err);
     };
     if (open_path) |path| openFile(gpa, path) catch |err| showError(err);
+    if (action != .none) dvui.refresh(null, @src(), null);
     return .ok;
 }
