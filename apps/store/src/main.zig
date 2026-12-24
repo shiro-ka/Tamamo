@@ -235,10 +235,12 @@ fn progress() void {
         return;
     }
     if (failure.len > 0) {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = .err, .corners = .all(8), .padding = .all(8), .margin = .all(3) });
+        const stopped = std.ascii.findIgnoreCase(failure, "cancel") != null or std.mem.indexOf(u8, failure, "キャンセル") != null;
+        const style: dvui.Theme.Style.Name = if (stopped) .content else .err;
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = style, .corners = .all(8), .padding = .all(8), .margin = .all(3) });
         defer row.deinit();
-        const text = if (std.ascii.findIgnoreCase(failure, "cancel") != null or std.mem.indexOf(u8, failure, "キャンセル") != null) "やめました" else std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}: {s}", .{ nameOf(failed_id), failure }) catch failure;
-        var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .style = .err });
+        const text = if (stopped) "やめました" else std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}: {s}", .{ nameOf(failed_id), failure }) catch failure;
+        var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .style = style });
         tl.addText(text, .{});
         tl.deinit();
     }
