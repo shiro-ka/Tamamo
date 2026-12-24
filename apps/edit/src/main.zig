@@ -76,6 +76,7 @@ var wheel_rest: f32 = 0;
 var clicks: u32 = 0;
 var last_click: struct { at: usize, ns: i128 } = .{ .at = 0, .ns = 0 };
 var dragging = false;
+var held: dvui.enums.Mod = .none;
 var message: []const u8 = "";
 var message_bad = false;
 var find_buf: [512]u8 = @splat(0);
@@ -792,7 +793,8 @@ fn bar() void {
     switch (mode) {
         .edit => {},
         .find => {
-            const f = field(@src(), &find_buf, "探す", 220, true, null);
+            const w = std.math.clamp((dvui.windowRect().w - 460) / 2, 60, 220);
+            const f = field(@src(), &find_buf, "探す", w, true, null);
             findAll();
             if (f.changed) {
                 anchor = selection()[0];
@@ -801,7 +803,7 @@ fn bar() void {
             } else if (f.entered) nextHit(sdl.SDL_GetModState() & sdl.SDL_KMOD_SHIFT != 0);
             if (icon(@src(), "前", entypo.chevron_up)) nextHit(true);
             if (icon(@src(), "次", entypo.chevron_down)) nextHit(false);
-            const r = field(@src(), &with_buf, "置き換える文字", 220, false, null);
+            const r = field(@src(), &with_buf, "置き換える文字", w, false, null);
             if (button(@src(), "置き換える", false) or r.entered) replaceOne();
             if (button(@src(), "全部", false)) replaceAll();
             var b: [48]u8 = undefined;
@@ -820,7 +822,7 @@ fn bar() void {
         .save_as => {
             label(@src(), "保存する場所");
             const text = fieldText(&path_buf);
-            const f = field(@src(), &path_buf, "", 420, true, .{ text.len - std.fs.path.basename(text).len, text.len - std.fs.path.extension(text).len });
+            const f = field(@src(), &path_buf, "", std.math.clamp(dvui.windowRect().w - 330, 120, 420), true, .{ text.len - std.fs.path.basename(text).len, text.len - std.fs.path.extension(text).len });
             if (f.changed) asked_over = 0;
             const go = button(@src(), if (asked_over != 0) "上書きする" else "保存", true) or f.entered;
             if (go and fieldText(&path_buf).len > 0) saveAs(fieldText(&path_buf));
@@ -952,6 +954,7 @@ fn textArea() !void {
     };
     if (keep_cols != grid.cols) top.row = @min(top.row, rowsOf(top.line).len - 1);
     for (dvui.events()) |*e| {
+        if (e.evt == .key) held = e.evt.key.mod;
         if (!dvui.eventMatchSimple(e, wd)) continue;
         switch (e.evt) {
             .key => |ke| if (ke.action != .up and preedit.items.len == 0) {
@@ -985,7 +988,7 @@ fn typed(te: dvui.Event.Text) void {
             if (v.selected) {
                 preedit.appendSlice(gpa, v.txt) catch {};
                 follow = true;
-            } else if (sdl.SDL_GetModState() & (sdl.SDL_KMOD_GUI | sdl.SDL_KMOD_CTRL) == 0) insert(v.txt, true);
+            } else if (!held.control() and !held.command()) insert(v.txt, true);
         },
         .selection => {},
     }

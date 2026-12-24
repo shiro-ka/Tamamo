@@ -151,6 +151,7 @@ var search_tab: *Tab = undefined;
 var find_now: [2]usize = .{ 0, 0 };
 
 var preedit: std.ArrayList(u8) = .empty;
+var super_held = false;
 var drop_text = false;
 var wheel_rest: f32 = 0;
 var last_mouse_cell: ?vt.Coordinate = null;
@@ -762,6 +763,7 @@ fn frame() !dvui.App.Result {
 
     drop_text = false;
     for (dvui.events()) |*e| {
+        if (e.evt == .key) super_held = e.evt.key.mod.command();
         if (!dvui.eventMatchSimple(e, wd)) continue;
         switch (e.evt) {
             .key => |ke| {
@@ -770,7 +772,7 @@ fn frame() !dvui.App.Result {
             },
             .text => |te| {
                 e.handle(@src(), wd);
-                if (sdl.SDL_GetModState() & sdl.SDL_KMOD_GUI == 0) onText(gpa, te);
+                if (!super_held) onText(gpa, te);
             },
             .mouse => |me| onMouse(gpa, wd, e, me, grid),
             else => {},
