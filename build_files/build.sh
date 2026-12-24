@@ -16,6 +16,7 @@ if (( ${#firefox[@]} )); then
 fi
 dnf5 install -y tailscale ibus-mozc ibus-panel ffmpegthumbnailer glycin-thumbnailer papers-thumbnailer river grim slurp swaylock brightnessctl playerctl swayidle wlopm
 rm -f /usr/share/locale/*/LC_MESSAGES/xdg-user-dirs.mo
+rm -f /usr/share/wayland-sessions/river.desktop
 jq '.transports.docker["ghcr.io/shiro-ka"] = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/tamamo.pub", "signedIdentity": {"type": "matchRepository"}}]' /etc/containers/policy.json > /tmp/policy.json
 mv /tmp/policy.json /etc/containers/policy.json
 systemctl enable tamamo-flatpak-preinstall.service
