@@ -66,6 +66,7 @@ var applied: ?struct { tokens: Tokens, font: []const u8 } = null;
 
 pub fn apply(win: *dvui.Window, io: std.Io) !Tokens {
     if (applied == null) {
+        keepEnviron(io);
         const t = try load(win.gpa, io);
         applied = .{ .tokens = t, .font = try mapFile(t.font_path) };
     }
@@ -73,6 +74,23 @@ pub fn apply(win: *dvui.Window, io: std.Io) !Tokens {
     try dvui.addFont(a.tokens.font_family, a.font, null);
     win.themeSet(build(a.tokens));
     return a.tokens;
+}
+
+fn keepEnviron(io: std.Io) void {
+    const now = std.c.environ;
+    var n: usize = 0;
+    while (now[n] != null) n += 1;
+    const own = std.heap.c_allocator.allocSentinel(?[*:0]u8, n, null) catch return;
+    var kept: usize = 0;
+    outer: for (now[0..n]) |entry| {
+        const name = std.mem.sliceTo(std.mem.span(entry.?), '=');
+        for ([_][]const u8{ "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID" }) |used| if (std.mem.eql(u8, name, used)) continue :outer;
+        own[kept] = entry;
+        kept += 1;
+    }
+    own[kept] = null;
+    const threaded: *std.Io.Threaded = @ptrCast(@alignCast(io.userdata));
+    threaded.environ.process_environ = .{ .block = .{ .slice = own[0..kept :null] } };
 }
 
 fn mapFile(path: []const u8) ![]const u8 {
