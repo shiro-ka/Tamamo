@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Tamamo Monitor
+Exec=tamamo-monitor
+Icon=utilities-system-monitor
+Categories=System;Monitor;
