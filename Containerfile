@@ -23,6 +23,15 @@ RUN cd /src && /opt/zig/zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux -
 FROM quay.io/fedora/fedora:45 AS apps-build
 RUN dnf -y install SDL3-devel wayland-devel && dnf clean all
 COPY --from=tamamo-build /opt/zig /opt/zig
+RUN set -eu; \
+    for u in \
+        ziglang/translate-c/archive/02ff0c523fb92a38939b04d0145c4a9602a74d56 \
+        Vexu/arocc/archive/d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b; \
+    do \
+        curl -fsSL --retry 8 --retry-all-errors -o /tmp/part.tar.gz "https://github.com/$u.tar.gz"; \
+        /opt/zig/zig fetch /tmp/part.tar.gz; \
+    done; \
+    rm /tmp/part.tar.gz
 COPY lib /src/lib
 COPY apps /src/apps
 RUN set -eu; \
