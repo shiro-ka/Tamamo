@@ -28,6 +28,7 @@ const tab_space = 4;
 const tab_most = 240;
 const grab_least = 12;
 const edge_reach = 16;
+const least = [2]i32{ 400, 240 };
 const space_count = 9;
 const nudge_px = 40;
 const no_display = 3;
@@ -195,6 +196,8 @@ const Window = struct {
     parent: ?*river.WindowV1 = null,
     home: ?Home = null,
     fixed: bool = false,
+    min: [2]i32 = .{ 0, 0 },
+    mine: bool = false,
     w: i32 = 0,
     h: i32 = 0,
     float: Rect = .{},
@@ -434,6 +437,7 @@ var board: ?frames.Board = null;
 var grips: std.ArrayList(*Grip) = .empty;
 var in_middle: widgets.Windows.Middle = .tabs;
 var grab = true;
+var crowd: widgets.Windows.Crowd = .care;
 var glide_ms: u16 = 0;
 var glide_at: i128 = 0;
 var shapes: ?*wp.CursorShapeManagerV1 = null;
@@ -580,6 +584,7 @@ fn rearrange(o: *Output, shape: tree.Shape) !void {
     }
     s.touched = true;
     try s.tiles.arrange(shape, s.lastTile());
+    if (s.tiles.root) |root| mineAll(root);
 }
 
 fn setMinimized(w: *Window, on: bool) void {
@@ -729,7 +734,10 @@ fn mayMaximize(w: *const Window) bool {
 fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
     switch (event) {
         .closed => w.closed = true,
-        .dimensions_hint => |d| w.fixed = d.max_width > 0 and d.max_width == d.min_width and d.max_height > 0 and d.max_height == d.min_height,
+        .dimensions_hint => |d| {
+            w.fixed = d.max_width > 0 and d.max_width == d.min_width and d.max_height > 0 and d.max_height == d.min_height;
+            w.min = .{ d.min_width, d.min_height };
+        },
         .dimensions => |d| {
             w.w = d.width;
             w.h = d.height;
@@ -1687,6 +1695,7 @@ fn loadLook() void {
     radius = look.corner();
     in_middle = look.middle;
     grab = look.grab;
+    crowd = look.crowd;
     const moves = switch (look.motion) {
         .desktop => ring.desktopMoves(arena.allocator(), io),
         .on => true,
@@ -1752,7 +1761,10 @@ fn act(action: Action) !void {
     const s = o.space();
     const w = s.top();
     switch (action) {
-        .move, .nudge, .turn, .toggle_tabs, .toggle_tiling, .toggle_float => s.touched = true,
+        .move, .nudge, .turn, .toggle_tabs, .toggle_tiling, .toggle_float => {
+            s.touched = true;
+            if (w) |x| x.mine = true;
+        },
         else => {},
     }
     switch (action) {
@@ -1922,6 +1934,7 @@ fn runOp(s: *Seat) !void {
                 const start = ratio orelse continue;
                 const n = grip(w, side) orelse continue;
                 w.space.touched = true;
+                if (op.released) for (n.pair()) |k| mineAll(k);
                 n.set(start + @as(f32, @floatFromInt(d)) / @as(f32, @floatFromInt(n.length())));
             }
         } else {
@@ -1948,6 +1961,7 @@ fn runOp(s: *Seat) !void {
                 const s_to = over.?.space();
                 s_to.touched = true;
                 w.space.touched = true;
+                w.mine = true;
                 w.home = null;
                 if (s_to == w.space) try s_to.tiles.land(w, h) else if (!s_to.tiling) try sendTo(w, s_to) else {
                     try s_to.stack.ensureUnusedCapacity(gpa, 1);
@@ -2340,7 +2354,7 @@ fn manage() !void {
         w.obj.setCapabilities(.{ .maximize = true, .fullscreen = true, .minimize = true });
         w.floating = w.parent != null or w.fixed;
         const home = if (windowOf(w.parent)) |p| p.space else if (current) |c| c.space() else &limbo;
-        try home.add(w);
+        try openIn(home, w);
         for (seats.items) |s| s.refocus = true;
     };
     for (seats.items) |s| {
@@ -2386,6 +2400,57 @@ fn manage() !void {
     }
 }
 
+fn openIn(s: *Space, w: *Window) !void {
+    if (crowd == .same or !s.wants(w)) return s.add(w);
+    if (s.top()) |t| if (t.maximized or t.fullscreen) {
+        w.maximized = true;
+    };
+    const near = s.lastTile() orelse return s.add(w);
+    try s.stack.ensureUnusedCapacity(gpa, 1);
+    const n = s.tiles.find(near).?;
+    if (n.kind.leaf.tabs) try s.tiles.land(w, .{ .near = near }) else {
+        const at = if (halves(n, w)) |side| .{ n, side } else at: {
+            if (crowd == .tabs) break :at null;
+            const big = s.tiles.biggest().?;
+            if (crowd == .care) for (big.kind.leaf.items.items) |x| if (x.mine) break :at null;
+            break :at .{ big, halves(big, w) orelse break :at null };
+        };
+        try s.tiles.land(w, if (at) |a| .{ .beside = .{ .target = a[0].kind.leaf.active(), .side = a[1] } } else .{ .join = near });
+    }
+    w.space = s;
+    s.stack.appendAssumeCapacity(w);
+}
+
+fn halves(n: *const tree.Tree(*Window).Node, w: *const Window) ?Dir {
+    var need = needs(w);
+    for (n.kind.leaf.items.items) |x| for (&need, needs(x)) |*a, b| {
+        a.* = @max(a.*, b);
+    };
+    const r = n.rect;
+    const inner = [2]i32{ r.w, r.h - if (n.kind.leaf.tabs) @as(i32, tab_bar) else 0 };
+    const beside_fits = @divTrunc(r.w - gap, 2) >= need[0] and inner[1] >= need[1];
+    const below_fits = @divTrunc(r.h - gap, 2) >= need[1] and inner[0] >= need[0];
+    if (r.h > r.w) return if (below_fits) .down else if (beside_fits) .right else null;
+    return if (beside_fits) .right else if (below_fits) .down else null;
+}
+
+fn needs(w: *const Window) [2]i32 {
+    var out = least;
+    for (&out, w.min) |*a, min| if (min >= 100) {
+        a.* = min + 2 * border;
+    };
+    return out;
+}
+
+fn mineAll(n: *const tree.Tree(*Window).Node) void {
+    switch (n.kind) {
+        .leaf => |g| for (g.items.items) |w| {
+            w.mine = true;
+        },
+        .split => |s| for (s.kids.items) |k| mineAll(k),
+    }
+}
+
 fn follow(o: *Output) void {
     const old = o.placed orelse o.rect;
     o.placed = o.rect;
@@ -2421,6 +2486,10 @@ fn arrange(o: *Output) void {
     for (s.stack.items) |w| {
         if (w.minimized) continue;
         const tiled = s.tiles.find(w);
+        if (w.fullscreen and w != s.top()) if (s.top()) |t| if (t.maximized or t.fullscreen) {
+            w.visible = false;
+            continue;
+        };
         w.visible = tiled == null or w.maximized or w.fullscreen or tiled.?.kind.leaf.active() == w or faceOf(&tiled.?.kind.leaf) == w;
         if (w.fullscreen) {
             if (!w.told_full or w.full_on != o) {

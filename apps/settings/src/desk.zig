@@ -101,6 +101,16 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
     if (ui.check("ウィンドウの間をつかんで大きさを変える", 14, &w.grab)) moved = true;
     if (w.grab) ui.note("間を2回続けて押すと、同じ大きさに戻ります。", 3);
+    var crowd: usize = @backingInt(w.crowd);
+    if (ui.choose("開くと小さくなりすぎるとき", 17, &.{ "場面に合わせて選ぶ", "いちばん大きいものを半分にする", "タブで重ねる", "そのまま小さくする" }, &crowd)) {
+        w.crowd = @fromBackingInt(@intCast(crowd));
+        moved = true;
+    }
+    switch (w.crowd) {
+        .care => ui.note("いちばん大きいウィンドウの場所を半分にします。それを自分で並べていたときは、タブで重ねます。全画面や最大化のときは、いっぱいの大きさで前に出ます。", 4),
+        .biggest, .tabs => ui.note("全画面や最大化のときは、いっぱいの大きさで前に出ます。", 4),
+        .same => {},
+    }
     var motion: usize = @backingInt(w.motion);
     if (ui.choose("場所が替わるとき", 15, &.{ "デスクトップの設定に合わせる", "動かす", "動かさない" }, &motion)) {
         w.motion = @fromBackingInt(@intCast(motion));

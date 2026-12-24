@@ -19,9 +19,11 @@ pub const Windows = struct {
     grab: bool = true,
     motion: Motion = .desktop,
     glide_ms: u16 = 150,
+    crowd: Crowd = .care,
 
     pub const Middle = enum { tabs, swap };
     pub const Motion = enum { desktop, on, off };
+    pub const Crowd = enum { care, biggest, tabs, same };
 
     pub fn most(border: u16) u16 {
         return @intFromFloat(@floor(@as(f32, @floatFromInt(border)) * 3.41 + 0.5));

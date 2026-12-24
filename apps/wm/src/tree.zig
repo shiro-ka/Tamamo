@@ -113,7 +113,7 @@ pub fn Tree(comptime T: type) type {
             split: *Node,
             at: usize,
 
-            fn pair(e: Edge) [2]*Node {
+            pub fn pair(e: Edge) [2]*Node {
                 return e.split.kind.split.kids.items[e.at..][0..2].*;
             }
 
@@ -601,6 +601,25 @@ pub fn Tree(comptime T: type) type {
             }
             self.deinit();
             self.root = out.root;
+        }
+
+        pub fn biggest(self: *const Self) ?*Node {
+            var best: ?*Node = null;
+            if (self.root) |r| bigger(r, &best);
+            return best;
+        }
+
+        fn bigger(n: *Node, best: *?*Node) void {
+            switch (n.kind) {
+                .leaf => if (best.* == null or areaOf(n) > areaOf(best.*.?)) {
+                    best.* = n;
+                },
+                .split => |s| for (s.kids.items) |k| bigger(k, best),
+            }
+        }
+
+        fn areaOf(n: *const Node) i64 {
+            return @as(i64, n.rect.w) * n.rect.h;
         }
 
         pub fn gather(self: *const Self, n: *const Node, out: *std.ArrayList(T)) !void {
