@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Tamamo View
+Exec=tamamo-view %f
+Icon=image-viewer
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/avif;image/heic;image/heif;image/jxl;image/svg+xml;image/bmp;image/tiff;image/x-icon;image/qoi;application/pdf;

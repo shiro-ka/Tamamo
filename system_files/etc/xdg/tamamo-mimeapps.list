@@ -1,0 +1,16 @@
+[Default Applications]
+inode/directory=tamamo-files.desktop
+image/png=tamamo-view.desktop
+image/jpeg=tamamo-view.desktop
+image/webp=tamamo-view.desktop
+image/gif=tamamo-view.desktop
+image/avif=tamamo-view.desktop
+image/heic=tamamo-view.desktop
+image/heif=tamamo-view.desktop
+image/jxl=tamamo-view.desktop
+image/svg+xml=tamamo-view.desktop
+image/bmp=tamamo-view.desktop
+image/tiff=tamamo-view.desktop
+image/x-icon=tamamo-view.desktop
+image/qoi=tamamo-view.desktop
+application/pdf=tamamo-view.desktop
