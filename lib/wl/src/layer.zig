@@ -90,6 +90,136 @@ const layer_shell_interface: Interface = .{
     .events = null,
 };
 
+const lock_surface_interface: Interface = .{
+    .name = "ext_session_lock_surface_v1",
+    .version = 1,
+    .method_count = 2,
+    .methods = &[_]Message{
+        .{ .name = "destroy", .signature = "", .types = &none },
+        .{ .name = "ack_configure", .signature = "u", .types = &none },
+    },
+    .event_count = 1,
+    .events = &[_]Message{.{ .name = "configure", .signature = "uuu", .types = &none }},
+};
+
+const lock_interface: Interface = .{
+    .name = "ext_session_lock_v1",
+    .version = 1,
+    .method_count = 3,
+    .methods = &[_]Message{
+        .{ .name = "destroy", .signature = "", .types = &none },
+        .{ .name = "get_lock_surface", .signature = "noo", .types = &[_]?*const Interface{ &lock_surface_interface, null, null } },
+        .{ .name = "unlock_and_destroy", .signature = "", .types = &none },
+    },
+    .event_count = 2,
+    .events = &[_]Message{
+        .{ .name = "locked", .signature = "", .types = &none },
+        .{ .name = "finished", .signature = "", .types = &none },
+    },
+};
+
+const lock_manager_interface: Interface = .{
+    .name = "ext_session_lock_manager_v1",
+    .version = 1,
+    .method_count = 2,
+    .methods = &[_]Message{
+        .{ .name = "destroy", .signature = "", .types = &none },
+        .{ .name = "lock", .signature = "n", .types = &[_]?*const Interface{&lock_interface} },
+    },
+    .event_count = 0,
+    .events = null,
+};
+
+pub const Lock = struct {
+    display: *Proxy,
+    manager: ?*Proxy = null,
+    lock: ?*Proxy = null,
+    locked: bool = false,
+    finished: bool = false,
+
+    fn global(data: ?*anyopaque, registry: *Proxy, name: u32, iface: [*:0]const u8, _: u32) callconv(.c) void {
+        const self: *Lock = @ptrCast(@alignCast(data));
+        if (std.mem.orderZ(u8, iface, lock_manager_interface.name) != .eq) return;
+        var args = [_]Arg{ .{ .u = name }, .{ .s = lock_manager_interface.name }, .{ .u = 1 }, .{ .n = 0 } };
+        self.manager = wl.marshal(registry, 0, &lock_manager_interface, 1, 0, &args);
+    }
+
+    fn gone(_: ?*anyopaque, _: *Proxy, _: u32) callconv(.c) void {}
+
+    fn onLocked(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
+        const self: *Lock = @ptrCast(@alignCast(data));
+        self.locked = true;
+    }
+
+    fn onFinished(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
+        const self: *Lock = @ptrCast(@alignCast(data));
+        self.finished = true;
+    }
+
+    const registry_listener = [_]*const anyopaque{ @ptrCast(&global), @ptrCast(&gone) };
+    const listener = [_]*const anyopaque{ @ptrCast(&onLocked), @ptrCast(&onFinished) };
+
+    pub fn start(self: *Lock, display: *anyopaque) bool {
+        if (!load()) return false;
+        self.* = .{ .display = @ptrCast(display) };
+        var args = [_]Arg{.{ .n = 0 }};
+        const registry = wl.marshal(self.display, 1, wl.registry_interface, wl.get_version(self.display), 0, &args) orelse return false;
+        _ = wl.add_listener(registry, &registry_listener, self);
+        _ = wl.roundtrip(self.display);
+        var fresh = [_]Arg{.{ .n = 0 }};
+        self.lock = wl.marshal(self.manager orelse return false, 1, &lock_interface, 1, 0, &fresh);
+        _ = wl.add_listener(self.lock orelse return false, &listener, self);
+        return true;
+    }
+
+    pub fn wrap(self: *Lock, surface: *anyopaque, output: *anyopaque, out: *LockSurface) bool {
+        var args = [_]Arg{ .{ .n = 0 }, .{ .o = surface }, .{ .o = output } };
+        const p = wl.marshal(self.lock orelse return false, 1, &lock_surface_interface, 1, 0, &args) orelse return false;
+        out.* = .{ .proxy = p };
+        _ = wl.add_listener(p, &LockSurface.listener, out);
+        _ = wl.roundtrip(self.display);
+        return out.width > 0 and out.height > 0;
+    }
+
+    pub fn unlock(self: *Lock) void {
+        var args = [_]Arg{.{ .u = 0 }};
+        _ = wl.marshal(self.lock orelse return, 2, null, 1, 1, &args);
+        self.lock = null;
+        _ = wl.roundtrip(self.display);
+    }
+};
+
+pub const LockSurface = struct {
+    proxy: *Proxy,
+    width: u32 = 0,
+    height: u32 = 0,
+    serial: u32 = 0,
+    pending: bool = false,
+
+    fn configure(data: ?*anyopaque, _: *Proxy, serial: u32, w: u32, h: u32) callconv(.c) void {
+        const self: *LockSurface = @ptrCast(@alignCast(data));
+        self.serial = serial;
+        self.width = w;
+        self.height = h;
+        self.pending = true;
+    }
+
+    const listener = [_]*const anyopaque{@ptrCast(&configure)};
+
+    pub fn ack(self: *LockSurface) ?[2]u32 {
+        if (!self.pending) return null;
+        self.pending = false;
+        var args = [_]Arg{.{ .u = self.serial }};
+        _ = wl.marshal(self.proxy, 1, null, 1, 0, &args);
+        return .{ self.width, self.height };
+    }
+
+    pub fn destroy(self: *LockSurface) void {
+        var args = [_]Arg{.{ .u = 0 }};
+        _ = wl.marshal(self.proxy, 0, null, 1, 1, &args);
+    }
+};
+
 pub const Layer = enum(u32) { background = 0, bottom = 1, top = 2, overlay = 3 };
 
 pub const Anchor = struct {

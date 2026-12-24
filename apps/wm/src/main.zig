@@ -369,6 +369,7 @@ var current: ?*Output = null;
 var mode: Mode = .normal;
 var drop: ?*Window = null;
 var running = true;
+var locked = false;
 var next_id: u32 = 0;
 var ask_seq: u32 = 0;
 var asked_for: Ask = .launcher;
@@ -417,6 +418,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.err("river_xkb_bindings_v1 がありません", .{});
         return 1;
     }
+    locked = lockerRuns();
     m.setListener(?*anyopaque, onManager, null);
     server = try .init(gpa, std.c.getenv("XDG_RUNTIME_DIR"), std.c.getenv("WAYLAND_DISPLAY"));
     defer server.deinit();
@@ -565,9 +567,14 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
             afterRender();
             publish() catch |err| std.log.err("publish: {}", .{err});
         },
-        .session_locked => {},
-        .session_unlocked => for (seats.items) |s| {
-            s.refocus = true;
+        .session_locked => {
+            locked = true;
+            mode = .normal;
+            switching.n = 0;
+        },
+        .session_unlocked => {
+            locked = false;
+            for (seats.items) |s| s.refocus = true;
         },
         .window => |e| addWindow(e.id) catch |err| std.log.err("window: {}", .{err}),
         .output => |e| addOutput(e.id) catch |err| std.log.err("output: {}", .{err}),
@@ -837,6 +844,7 @@ fn settled(s: *Seat, h: *Hold) bool {
 }
 
 fn wantsTrigger(s: *Seat, t: *Trigger) bool {
+    if (locked) return false;
     if (t.kind != .plain and fake == null) return false;
     if (t.kind == .drag and s.quiet != 0) return false;
     if (s.hold) |h| return switch (t.kind) {
@@ -947,7 +955,7 @@ fn runHold(s: *Seat) void {
     for (s.buttons) |b| {
         const on = for (s.triggers.items) |t| {
             if (t.obj == .button and t.code == @as(u32, if (b.resize) btn_right else btn_left) and std.meta.eql(t.mods, super)) break false;
-        } else true;
+        } else !locked;
         if (on == b.on) continue;
         b.on = on;
         if (on) b.obj.enable() else b.obj.disable();
@@ -1348,7 +1356,32 @@ fn sendTo(w: *Window, s: *Space) !void {
     try s.add(w);
 }
 
+fn lockerRuns() bool {
+    var dir = std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true }) catch return false;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (e.name.len == 0 or !std.ascii.isDigit(e.name[0])) continue;
+        var path: [64]u8 = undefined;
+        var buf: [32]u8 = undefined;
+        const file = std.fmt.bufPrint(&path, "{s}/comm", .{e.name}) catch continue;
+        const name = std.mem.trimEnd(u8, dir.readFile(io, file, &buf) catch continue, "\n");
+        if (std.mem.eql(u8, name, "tamamo-lock") or std.mem.eql(u8, name, "swaylock")) return true;
+    }
+    return false;
+}
+
+fn worksLocked(action: Action) bool {
+    const name = switch (action) {
+        .key => |k| k,
+        else => return false,
+    };
+    for ([_][]const u8{ "volume", "mic", "brightness", "light", "play", "next", "previous" }) |start| if (std.mem.startsWith(u8, name, start)) return true;
+    return false;
+}
+
 fn act(action: Action) !void {
+    if (locked and !worksLocked(action)) return;
     const o = current orelse return;
     const s = o.space();
     const w = s.top();
@@ -1713,7 +1746,7 @@ fn manage() !void {
             x.modifiersWatch(if (s.watching) .{ .mod1 = true, .mod4 = true } else .{});
         };
         for (s.keys.items) |k| {
-            const on = k.mode == mode;
+            const on = k.mode == mode and (!locked or worksLocked(k.action));
             if (on == k.on) continue;
             k.on = on;
             if (on) k.obj.enable() else k.obj.disable();

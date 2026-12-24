@@ -9,6 +9,8 @@ const tray_mod = @import("tray.zig");
 const widgets = @import("tamamo_widgets");
 const timer_mod = @import("timer.zig");
 const clip = @import("clip.zig");
+const polkit = @import("polkit.zig");
+const secrets = @import("tamamo_secret");
 const config = @import("config.zig");
 const preview = @import("preview.zig");
 const notify = @import("notify.zig");
@@ -165,6 +167,7 @@ const Want = union(enum) {
     switcher: usize,
     ring: RingAt,
     clips: usize,
+    asking: struct { bar: usize, serial: u32 },
 };
 
 const RingAt = struct { seq: i32, bar: usize, x: i32, y: i32, grab: bool };
@@ -207,6 +210,10 @@ var cards_gen: u64 = 0;
 var cards_dirty = false;
 var notes_win: ?*popup.Popup = null;
 
+var agent: ?*polkit.Agent = null;
+var ask_view: polkit.View = .{};
+var ask_bar: usize = 0;
+var password: secrets.Field(c) = .{};
 var clips: ?*clip.Clips = null;
 var clip_set: widgets.Clipboard = .{};
 var clip_bar: ?usize = null;
@@ -792,6 +799,7 @@ fn sameWant(a: Want, b: Want) bool {
         .switcher => |l| b == .switcher and b.switcher == l,
         .ring => |r| b == .ring and std.meta.eql(r, b.ring),
         .clips => |l| b == .clips and b.clips == l,
+        .asking => |x| b == .asking and std.meta.eql(x, b.asking),
         .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item == b.tray_menu.item and m.after == b.tray_menu.after,
     };
 }
@@ -858,6 +866,15 @@ fn syncPopup(shell: *layer.Shell) void {
                 .keyboard = if (r.grab) 1 else 0,
                 .click_through = true,
             }, &wakeLoop, true, 107);
+        },
+        .asking => |x| {
+            password.clear();
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-password",
+                .output = bars[x.bar].output,
+                .keyboard = 1,
+            }, &wakeLoop, true, 111);
         },
         .clips => |bi| {
             clip_query = @splat(0);
@@ -1611,6 +1628,60 @@ fn clipsFrame() bool {
     return keep;
 }
 
+fn askKey(k: *const c.SDL_KeyboardEvent) void {
+    if (ask_view.checking) {
+        if (k.key == c.SDLK_ESCAPE) agent.?.cancel();
+        return;
+    }
+    switch (password.press(k)) {
+        .enter => sendPassword(),
+        .cancel => agent.?.cancel(),
+        else => {},
+    }
+}
+
+fn sendPassword() void {
+    if (password.n == 0 or ask_view.checking) return;
+    agent.?.submit(password.text());
+    password.clear();
+}
+
+fn askFrame() void {
+    const t = dvui.themeGet();
+    const fonts = noteFonts();
+    var over = dvui.overlay(@src(), .{ .expand = .both, .background = true, .color_fill = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 110 } } });
+    defer over.deinit();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(10), .padding = .all(20), .min_size_content = .{ .w = 400 }, .max_size_content = .{ .w = 400, .h = 1000 } });
+    defer box.deinit();
+    dvui.labelNoFmt(@src(), "パスワードが必要です", .{}, .{ .font = fonts[0].withSize(17), .padding = .{}, .margin = .{ .h = 8 } });
+    {
+        var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .margin = .{ .h = 12 }, .font = fonts[1] });
+        defer tl.deinit();
+        tl.addText(ask_view.message.get(), .{});
+    }
+    if (!ask_view.own) {
+        var buf: [96]u8 = undefined;
+        dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{s} のパスワード", .{ask_view.user.get()}) catch "", .{}, .{ .font = fonts[1], .padding = .{}, .margin = .{ .h = 6 } });
+    }
+    {
+        var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = .content, .border = .all(1), .corners = .all(6), .padding = .{ .x = 12, .w = 12 }, .min_size_content = .{ .h = 38 }, .max_size_content = .{ .w = 1000, .h = 38 }, .color_border = .{ .color = t.focus } });
+        defer field.deinit();
+        const count = password.count();
+        if (count == 0 or ask_view.checking) {
+            dvui.labelNoFmt(@src(), if (ask_view.checking) "確かめています" else "パスワード", .{}, .{ .gravity_y = 0.5, .padding = .{}, .font = fonts[1] });
+        } else for (0..@min(count, 24)) |i| {
+            _ = dvui.spacer(@src(), .{ .id_extra = i, .gravity_y = 0.5, .min_size_content = .{ .w = 8, .h = 8 }, .margin = .{ .w = 6 }, .background = true, .corners = .all(4), .color_fill = .{ .color = t.color(.window, .text) } });
+        }
+    }
+    const note = if (ask_view.wrong) "パスワードが違います" else if (c.SDL_GetModState() & c.SDL_KMOD_CAPS != 0) "Caps Lock が入っています" else " ";
+    dvui.labelNoFmt(@src(), note, .{}, .{ .font = fonts[1], .padding = .{}, .margin = .{ .y = 6, .h = 8 } });
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
+    defer line.deinit();
+    const look: dvui.Options = .{ .padding = .{ .x = 16, .y = 7, .w = 16, .h = 7 }, .margin = .{ .x = 8 }, .corners = .all(6) };
+    if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) agent.?.cancel();
+    if (dvui.button(@src(), "OK", .{ .draw_focus = false }, look.override(.{ .style = .highlight }))) sendPassword();
+}
+
 fn clipFits(it: *const clip.Item, q: []const u8) bool {
     if (q.len == 0) return true;
     return std.ascii.findIgnoreCase(it.text() orelse return false, q) != null;
@@ -1725,6 +1796,7 @@ fn progress(since: i128, ms: i32) f32 {
 
 fn answer(wins: *layer.Windows) void {
     if (wins.ring) |r| followRing(r) else ring_now = null;
+    ask_bar = barAt(wins.ask.x, wins.ask.y);
     if (wins.switcher.n == 0) {
         switch_since = 0;
         switch_bar = null;
@@ -1947,6 +2019,14 @@ fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
 }
 
 fn currentWant() Want {
+    if (agent) |a| {
+        ask_view = a.look();
+        if (ask_view.on) {
+            held = null;
+            return .{ .asking = .{ .bar = @min(ask_bar, bar_n - 1), .serial = ask_view.serial } };
+        }
+        if (password.n > 0) password.clear();
+    }
     if (ring_now) |r| {
         held = null;
         return .{ .ring = r };
@@ -2077,6 +2157,10 @@ pub fn main(init: std.process.Init) !void {
     set = loaded.?.settings;
     pinned = pins.load(gpa, init.io, home, set.pins);
     loadWidgets();
+    if (wins.remote != null) {
+        password.hold();
+        agent = polkit.Agent.start(gpa, &wakeLoop);
+    }
     if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.keep), &wakeLoop);
     if (clips) |k| k.on.store(clip_set.on, .release);
     {
@@ -2268,6 +2352,9 @@ pub fn main(init: std.process.Init) !void {
             for (events[0..n]) |*e| {
                 if (c.SDL_GetWindowFromEvent(e) == p.window) _ = try p.back.addEvent(&p.win, e.*);
             }
+            if (shown == .asking) for (events[0..n]) |*e| {
+                if (e.type == c.SDL_EVENT_KEY_DOWN and c.SDL_GetWindowFromEvent(e) == p.window) askKey(&e.key);
+            };
             switch (shown) {
                 .tooltip => |*t| tooltipFrame(t, &wins),
                 .menu => |m| if (!menuFrame(&wins, m.bar, &m.key, m.y)) {
@@ -2287,6 +2374,7 @@ pub fn main(init: std.process.Init) !void {
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
                 .switcher => switcherFrame(&wins),
+                .asking => askFrame(),
                 .clips => if (!clipsFrame()) {
                     clip_bar = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
