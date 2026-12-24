@@ -29,7 +29,7 @@ pub const Dir = enum {
     up,
     down,
 
-    fn axis(d: Dir) Axis {
+    pub fn axis(d: Dir) Axis {
         return if (d == .left or d == .right) .row else .column;
     }
 
@@ -51,6 +51,15 @@ pub const Axis = enum { row, column };
 
 const min_ratio = 0.1;
 
+pub fn Landing(comptime T: type) type {
+    return union(enum) {
+        beside: struct { target: T, side: Dir },
+        join: T,
+        swap: T,
+        near: ?T,
+    };
+}
+
 pub fn Tree(comptime T: type) type {
     return struct {
         const Self = @This();
@@ -59,6 +68,7 @@ pub fn Tree(comptime T: type) type {
             items: std.ArrayList(T) = .empty,
             at: usize = 0,
             tabs: bool = false,
+            loose: bool = false,
 
             pub fn active(g: *const Group) T {
                 return g.items.items[g.at];
@@ -107,6 +117,43 @@ pub fn Tree(comptime T: type) type {
                 .leaf => |*g| if (g.indexOf(item) != null) n else null,
                 .split => |s| findIn(s.a, item) orelse findIn(s.b, item),
             };
+        }
+
+        pub fn copy(self: *const Self) !Self {
+            var out: Self = .{ .gpa = self.gpa, .whole = self.whole };
+            if (self.root) |r| out.root = try out.copyNode(r, null);
+            return out;
+        }
+
+        fn copyNode(self: *Self, from: *const Node, parent: ?*Node) !*Node {
+            const n = try self.gpa.create(Node);
+            errdefer self.gpa.destroy(n);
+            n.* = .{ .parent = parent, .rect = from.rect, .kind = undefined };
+            switch (from.kind) {
+                .leaf => |g| n.kind = .{ .leaf = .{ .items = try g.items.clone(self.gpa), .at = g.at, .tabs = g.tabs, .loose = g.loose } },
+                .split => |s| {
+                    const a = try self.copyNode(s.a, n);
+                    errdefer self.free(a);
+                    n.kind = .{ .split = .{ .axis = s.axis, .ratio = s.ratio, .a = a, .b = try self.copyNode(s.b, n) } };
+                },
+            }
+            return n;
+        }
+
+        pub fn land(self: *Self, item: T, how: Landing(T)) !void {
+            if (how != .swap) self.remove(item);
+            switch (how) {
+                .beside => |b| try self.insertBeside(item, b.target, b.side),
+                .join => |target| {
+                    if (self.find(target)) |n| if (!n.kind.leaf.tabs) {
+                        n.kind.leaf.tabs = true;
+                        n.kind.leaf.loose = true;
+                    };
+                    try self.join(item, target);
+                },
+                .swap => |target| self.swap(item, target),
+                .near => |target| try self.insert(item, target),
+            }
         }
 
         fn newLeaf(self: *Self, parent: ?*Node, item: T) !*Node {
@@ -161,6 +208,7 @@ pub fn Tree(comptime T: type) type {
                 return;
             }
             g.tabs = false;
+            g.loose = false;
             var last = g.items.items[0];
             while (n.kind.leaf.items.items.len > 1) {
                 const next = n.kind.leaf.items.items[1];
@@ -199,6 +247,10 @@ pub fn Tree(comptime T: type) type {
                 const i = g.indexOf(item).?;
                 _ = g.items.orderedRemove(i);
                 if (g.at > i or g.at == g.items.items.len) g.at -= 1;
+                if (g.loose and g.items.items.len == 1) {
+                    g.tabs = false;
+                    g.loose = false;
+                }
                 return;
             }
             defer self.gpa.destroy(n);
@@ -358,6 +410,26 @@ pub fn Tree(comptime T: type) type {
             return null;
         }
 
+        pub fn besideGap(split: *const Node) struct { T, Dir } {
+            const axis = split.kind.split.axis;
+            var n = split.kind.split.a;
+            while (n.kind == .split) n = if (n.kind.split.axis == axis) n.kind.split.b else n.kind.split.a;
+            return .{ n.kind.leaf.active(), if (axis == .row) .right else .down };
+        }
+
+        pub fn even(split: *Node) void {
+            const s = split.kind.split;
+            const a = span(s.a, s.axis);
+            setRatio(split, a / (a + span(s.b, s.axis)));
+        }
+
+        fn span(n: *const Node, axis: Axis) f32 {
+            return switch (n.kind) {
+                .leaf => 1,
+                .split => |s| if (s.axis == axis) span(s.a, axis) + span(s.b, axis) else @max(span(s.a, axis), span(s.b, axis)),
+            };
+        }
+
         pub fn setRatio(n: *Node, ratio: f32) void {
             n.kind.split.ratio = std.math.clamp(ratio, min_ratio, 1 - min_ratio);
         }
@@ -409,6 +481,79 @@ test "続けて足しても長い辺を割る" {
     try t.insert(3, 2);
     t.layout(area, 10);
     try testing.expectEqual(Rect{ .x = 510, .y = 305, .w = 500, .h = 295 }, rectOf(&t, 3));
+}
+
+test "複製した木に落としても、元の木は変わらない" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    for (1..5) |i| {
+        try t.insert(@intCast(i), if (i > 1) @intCast(i - 1) else null);
+        t.layout(area, 10);
+    }
+    try t.toggle(2);
+    const before = [_]Rect{ rectOf(&t, 1), rectOf(&t, 2), rectOf(&t, 3), rectOf(&t, 4) };
+    const ways = [_]Landing(u32){
+        .{ .beside = .{ .target = 1, .side = .left } },
+        .{ .beside = .{ .target = 2, .side = .down } },
+        .{ .beside = .{ .target = 3, .side = .up } },
+        .{ .join = 2 },
+        .{ .swap = 1 },
+        .{ .near = null },
+        .{ .near = 3 },
+    };
+    for (ways) |how| {
+        var c = try t.copy();
+        defer c.deinit();
+        try c.land(4, how);
+        c.layout(area, 10);
+        for (before, 1..) |r, i| try testing.expectEqual(r, rectOf(&t, @intCast(i)));
+        var real = try t.copy();
+        defer real.deinit();
+        try real.land(4, how);
+        real.layout(area, 10);
+        for (1..5) |i| try testing.expectEqual(rectOf(&real, @intCast(i)), rectOf(&c, @intCast(i)));
+        if (how == .join) try testing.expectEqual(rectOf(&c, 2), rectOf(&c, 4));
+        if (how == .swap) try testing.expectEqual(before[0], rectOf(&c, 4));
+    }
+}
+
+test "落として作ったタブは、1枚になると解ける" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try t.insert(1, null);
+    try t.insert(2, 1);
+    try t.insert(3, 2);
+    try t.land(3, .{ .join = 1 });
+    try testing.expect(t.find(1).?.kind.leaf.tabs);
+    try testing.expectEqual(t.find(1), t.find(3));
+    try t.land(3, .{ .beside = .{ .target = 1, .side = .down } });
+    try testing.expect(!t.find(1).?.kind.leaf.tabs);
+    try testing.expect(!t.find(3).?.kind.leaf.tabs);
+    try t.toggle(1);
+    try t.land(3, .{ .join = 1 });
+    t.remove(3);
+    try testing.expect(t.find(1).?.kind.leaf.tabs);
+}
+
+test "すき間の隣と、等分" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try t.insert(1, null);
+    try t.insertBeside(2, 1, .right);
+    try t.insertBeside(3, 1, .down);
+    try t.insertBeside(4, 1, .right);
+    const root = t.root.?;
+    const item, const side = Tree(u32).besideGap(root);
+    try testing.expectEqual(root, t.edge(item, side).?);
+    const low = root.kind.split.a;
+    const top, const down = Tree(u32).besideGap(low);
+    try testing.expectEqual(low, t.edge(top, down).?);
+    Tree(u32).setRatio(root, 0.2);
+    Tree(u32).even(root);
+    try testing.expectApproxEqAbs(@as(f32, 2.0 / 3.0), root.kind.split.ratio, 0.001);
+    Tree(u32).setRatio(low, 0.8);
+    Tree(u32).even(low);
+    try testing.expectEqual(@as(f32, 0.5), low.kind.split.ratio);
 }
 
 test "閉じると隣が広がる" {

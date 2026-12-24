@@ -232,6 +232,8 @@ var ghost_frames: u32 = 0;
 var ghost_until: i128 = 0;
 
 const tab_h = 30;
+const tab_pull = 8;
+var tab_press: ?struct { id: u32, at: dvui.Point.Physical } = null;
 const TabBar = struct { p: *popup.Popup, bar: usize, x: i32, y: i32, w: u32 };
 var tab_bars: [layer.max_tabs]TabBar = undefined;
 var tab_n: usize = 0;
@@ -1783,7 +1785,17 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
         for (dvui.events()) |*e| {
             if (e.handled or e.evt != .mouse) continue;
             const m = e.evt.mouse;
-            if (m.action != .press or m.button != .middle or !tab.data().borderRectScale().r.contains(m.p)) continue;
+            if (m.action == .release) tab_press = null;
+            if (m.action == .motion) if (tab_press) |was| if (was.id == id and @max(@abs(m.p.x - was.at.x), @abs(m.p.y - was.at.y)) > tab_pull) {
+                tab_press = null;
+                dvui.captureMouse(null, e.num);
+                e.handled = true;
+                w.pull();
+                continue;
+            };
+            if (m.action != .press or !tab.data().borderRectScale().r.contains(m.p)) continue;
+            if (m.button == .left) tab_press = .{ .id = id, .at = m.p };
+            if (m.button != .middle) continue;
             e.handled = true;
             w.close();
         }

@@ -19,11 +19,15 @@ pub fn build(b: *std.Build) void {
     scanner.addCustomProtocol(b.path("protocol/river-libinput-config-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/viewporter.xml"));
     scanner.addCustomProtocol(b.path("protocol/single-pixel-buffer-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/tablet-v2.xml"));
+    scanner.addCustomProtocol(b.path("protocol/cursor-shape-v1.xml"));
     scanner.generate("wl_compositor", 4);
     scanner.generate("wl_subcompositor", 1);
     scanner.generate("wl_shm", 1);
     scanner.generate("wp_viewporter", 1);
     scanner.generate("wp_single_pixel_buffer_manager_v1", 1);
+    scanner.generate("zwp_tablet_manager_v2", 1);
+    scanner.generate("wp_cursor_shape_manager_v1", 1);
     scanner.generate("wl_output", 4);
     scanner.generate("wl_seat", 5);
     scanner.generate("river_input_manager_v1", 1);

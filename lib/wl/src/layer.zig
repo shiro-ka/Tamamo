@@ -532,6 +532,10 @@ pub const Window = struct {
         self.setState(0x1 | 0x2, 0x1);
     }
 
+    pub fn pull(self: *Window) void {
+        if (self.proxy == null) self.owner.command("pull", self.id);
+    }
+
     pub fn minimize(self: *Window) void {
         if (self.proxy == null) return self.owner.command("minimize", self.id);
         self.setState(0x2, 0x2);

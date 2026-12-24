@@ -15,6 +15,10 @@ pub const Windows = struct {
     radius: u16 = 7,
     border: u16 = 2,
     gap: u16 = 8,
+    middle: Middle = .tabs,
+    grab: bool = true,
+
+    pub const Middle = enum { tabs, swap };
 
     pub fn most(border: u16) u16 {
         return @intFromFloat(@floor(@as(f32, @floatFromInt(border)) * 3.41 + 0.5));

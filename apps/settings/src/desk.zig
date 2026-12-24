@@ -94,6 +94,13 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (most > 0 and size("角の丸み", 11, &w.radius, 0, most)) moved = true;
     if (size("ウィンドウの間", 12, &w.gap, 0, 32)) moved = true;
     ui.note("丸みは、中のアプリの角を枠で隠せる範囲で選べます。枠の太さを変えると、いちばん大きい丸みになります。", 2);
+    var middle: usize = @backingInt(w.middle);
+    if (ui.choose("真ん中に落とすと", 13, &.{ "タブにする", "入れ替える" }, &middle)) {
+        w.middle = @fromBackingInt(@intCast(middle));
+        moved = true;
+    }
+    if (ui.check("ウィンドウの間をつかんで大きさを変える", 14, &w.grab)) moved = true;
+    if (w.grab) ui.note("間を2回続けて押すと、同じ大きさに戻ります。", 3);
     if (moved) {
         store(gpa);
         ring.tell("look 0\n");
