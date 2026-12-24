@@ -11,7 +11,7 @@ const changes = [_]Change{
     .{
         .file = "FontCache.zig",
         .old = "    glyph_info: std.AutoHashMapUnmanaged(u32, GlyphInfo) = .empty,\n",
-        .new = "    glyph_info: std.AutoHashMapUnmanaged(u32, GlyphInfo) = .empty,\n    outside: Outside = .{},\n",
+        .new = "    glyph_info: std.AutoHashMapUnmanaged(u32, GlyphInfo) = .empty,\n    outside: Outside = .{},\n    even: ?bool = null,\n",
     },
     .{
         .file = "FontCache.zig",
@@ -27,6 +27,14 @@ const changes = [_]Change{
         .file = "FontCache.zig",
         .old = "            try self.loadGlyph(codepoint);\n",
         .new =
+        \\            if (self.even == null) {
+        \\                var wide: [2]c_long = .{ 0, 1 };
+        \\                for ([_]u32{ 'i', 'M' }, &wide) |ch, *w| {
+        \\                    if (c.FT_Load_Char(self.face, ch, @as(i32, @bitCast(FreeType.glyph_load_flags))) == 0) w.* = self.face.*.glyph.*.linearHoriAdvance;
+        \\                }
+        \\                self.even = wide[0] == wide[1];
+        \\            }
+        \\            const even = self.even.?;
         \\            if ((codepoint >= 0x1F000 and codepoint < 0x1FB00) or c.FT_Get_Char_Index(self.face, codepoint) == 0) if (self.outside.get(codepoint, @floatFromInt(self.face.*.size.*.metrics.y_ppem))) |g| break :blk .{
         \\                .advance = g.advance,
         \\                .leftBearing = g.left,
@@ -54,6 +62,14 @@ const changes = [_]Change{
         \\                    break :blk;
         \\                }
         \\                self.loadGlyph(codepoint) catch {
+        \\
+        ,
+    },
+    .{
+        .file = "FontCache.zig",
+        .old = "            const adv = @as(f32, @floatFromInt(self.face.*.glyph.*.advance.x)) / 64.0;\n",
+        .new =
+        \\            const adv = if (even and self.face.*.glyph.*.linearHoriAdvance > 0) @as(f32, @floatFromInt(self.face.*.glyph.*.linearHoriAdvance)) / 65536.0 else @as(f32, @floatFromInt(self.face.*.glyph.*.advance.x)) / 64.0;
         \\
         ,
     },

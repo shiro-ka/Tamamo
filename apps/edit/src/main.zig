@@ -4,6 +4,7 @@ const tamamo_theme = @import("tamamo_theme");
 const buffers = @import("buffer.zig");
 const files = @import("file.zig");
 const cells = @import("cells.zig");
+const syntax = @import("syntax.zig");
 const Buffer = buffers.Buffer;
 const Mark = buffers.Mark;
 
@@ -176,6 +177,8 @@ fn open(p: []const u8) !void {
     const next = try Buffer.init(gpa, got.text);
     buf.deinit();
     buf = next;
+    states.clearRetainingCapacity();
+    states_for = std.math.maxInt(u64);
     dropWraps();
     form = got.form;
     stamp = got.stamp;
@@ -1176,6 +1179,53 @@ fn shade(row: usize, text: []const u8, from: usize, a: usize, b: usize, c: dvui.
     if (x0) |x| spot(row, x, x1 - x).fill(.{}, .{ .color = .{ .color = c } });
 }
 
+const max_colored = 64 << 20;
+const max_colored_line = 20000;
+var lang: ?*const syntax.Lang = null;
+var states: std.ArrayList(syntax.State) = .empty;
+var states_for: u64 = 0;
+
+fn pickLang() void {
+    const next = if (buf.text.items.len > max_colored) null else syntax.of(path, buf.line(0));
+    if (next != lang) states.clearRetainingCapacity();
+    lang = next;
+    if (states_for == buf.version) return;
+    const keep = if (states_for +% 1 == buf.version) buf.lineOf(@min(buf.last.at, buf.text.items.len)) + 1 else 0;
+    states.shrinkRetainingCapacity(@min(states.items.len, keep));
+    states_for = buf.version;
+}
+
+fn stateAt(line: usize) syntax.State {
+    const l = lang orelse return 0;
+    if (states.items.len == 0) states.append(gpa, 0) catch return 0;
+    while (states.items.len <= line) {
+        const i = states.items.len - 1;
+        states.append(gpa, syntax.scan(l, buf.line(i), states.items[i], null)) catch return 0;
+    }
+    return states.items[line];
+}
+
+fn colorsOf(arena: std.mem.Allocator, line: usize) ?[]const syntax.Kind {
+    const l = lang orelse return null;
+    const text = buf.line(line);
+    if (text.len > max_colored_line) return null;
+    const out = arena.alloc(syntax.Kind, text.len) catch return null;
+    _ = syntax.scan(l, text, stateAt(line), out);
+    return out;
+}
+
+fn inkOf(kind: syntax.Kind) dvui.Color {
+    return switch (kind) {
+        .plain => theme.text,
+        .comment => theme.text.opacity(0.5),
+        .string => .{ .r = 0x9f, .g = 0xd3, .b = 0x9a },
+        .number => .{ .r = 0xf0, .g = 0xb0, .b = 0x7c },
+        .keyword, .heading => theme.accent,
+        .type => .{ .r = 0xc4, .g = 0xaf, .b = 0xf0 },
+        .call => .{ .r = 0x8e, .g = 0xbb, .b = 0xff },
+    };
+}
+
 fn draw(fonts: *const Fonts, focused: bool) !void {
     const arena = dvui.currentWindow().arena();
     const line_w = @max(1, @round(fonts.scale));
@@ -1202,6 +1252,9 @@ fn draw(fonts: *const Fonts, focused: bool) !void {
     const here = rowOf(cursor);
     const s = selection();
     if (mode == .find) findAll();
+    pickLang();
+    var inked: ?usize = null;
+    var inks: ?[]const syntax.Kind = null;
     for (shown.items, 0..) |v, y| {
         const now_line = v.r.line == here.line;
         if (now_line and s[0] == s[1]) (Physical{ .x = grid.x, .y = spot(y, 0, 1).y, .w = grid.gutter + grid.w * @as(f32, @floatFromInt(grid.cols + 2)), .h = grid.h }).fill(.{}, .{ .color = .{ .color = theme.item.opacity(0.45) } });
@@ -1217,7 +1270,12 @@ fn draw(fonts: *const Fonts, focused: bool) !void {
             }
         }
         if (s[1] > s[0]) shade(y, v.text, v.from, s[0], s[1], theme.accent.opacity(0.4));
-        try drawRow(fonts, arena, v.text, y);
+        if (inked != v.r.line) {
+            inked = v.r.line;
+            inks = colorsOf(arena, v.r.line);
+        }
+        const skip = v.from - buf.lineStart(v.r.line);
+        try drawRow(fonts, arena, v.text, y, if (inks) |k| k[skip..][0..v.text.len] else null);
     }
     if (earlier(here, top)) return;
     const y = for (shown.items, 0..) |v, i| {
@@ -1229,18 +1287,25 @@ fn draw(fonts: *const Fonts, focused: bool) !void {
     (Physical{ .x = at.x, .y = at.y + line_w, .w = 2 * line_w, .h = at.h - 2 * line_w }).fill(.{}, .{ .color = .{ .color = if (focused) theme.accent else theme.accent.opacity(0.4) } });
 }
 
-fn drawRow(fonts: *const Fonts, arena: std.mem.Allocator, text: []const u8, y: usize) !void {
+fn drawRow(fonts: *const Fonts, arena: std.mem.Allocator, text: []const u8, y: usize, inks: ?[]const syntax.Kind) !void {
     var it: cells.Cells = .{ .text = text };
     var run: std.ArrayList(u8) = .empty;
     var run_col: usize = 0;
+    var ink = theme.text;
     while (it.next()) |c| {
+        const next_ink = if (inks) |k| inkOf(k[c.at]) else theme.text;
+        if (run.items.len > 0 and c.cp != ' ' and !std.meta.eql(next_ink, ink)) {
+            try fonts.draw(.mono, run.items, spot(y, run_col, run.items.len), ink);
+            run = .empty;
+        }
+        if (c.cp != ' ') ink = next_ink;
         if (c.cp > 0x20 and c.cp < 0x7f or c.cp == ' ' and run.items.len > 0) {
             if (run.items.len == 0) run_col = c.col;
             try run.append(arena, @intCast(c.cp));
             continue;
         }
         if (run.items.len > 0) {
-            try fonts.draw(.mono, run.items, spot(y, run_col, run.items.len), theme.text);
+            try fonts.draw(.mono, run.items, spot(y, run_col, run.items.len), ink);
             run = .empty;
         }
         if (c.cp == ' ' or c.cp == '\t') continue;
@@ -1252,9 +1317,9 @@ fn drawRow(fonts: *const Fonts, arena: std.mem.Allocator, text: []const u8, y: u
             spot(y, c.col, 2).insetAll(grid.w * 0.35).stroke(.{}, .{ .thickness = 1, .color = .{ .color = theme.text.opacity(0.2) }, .closed = true });
             continue;
         }
-        try glyph(fonts, text[c.at..][0..c.len], c.cp, spot(y, if (c.w == 0) c.col -| 1 else c.col, @max(1, c.w)), theme.text);
+        try glyph(fonts, text[c.at..][0..c.len], c.cp, spot(y, if (c.w == 0) c.col -| 1 else c.col, @max(1, c.w)), ink);
     }
-    if (run.items.len > 0) try fonts.draw(.mono, run.items, spot(y, run_col, run.items.len), theme.text);
+    if (run.items.len > 0) try fonts.draw(.mono, run.items, spot(y, run_col, run.items.len), ink);
 }
 
 fn glyph(fonts: *const Fonts, str: []const u8, cp: u21, r: Physical, fg: dvui.Color) !void {

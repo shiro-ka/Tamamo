@@ -26,4 +26,9 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/syntax.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) })).step);
 }
