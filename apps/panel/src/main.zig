@@ -1478,7 +1478,7 @@ fn deskArea() [4]i32 {
 fn loadWidgets() void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const all = widgets.load(arena.allocator(), io, home);
+    const all = widgets.load(arena.allocator(), io);
     timer.set = all.timer;
     clip_set = all.clipboard;
     if (notes_set.corner != all.notes.corner) cards_dirty = true;
@@ -1500,9 +1500,9 @@ fn saveWidgets() void {
     const d = deskArea();
     timer.set.x = widgets.partOf(timer_at[0] - d[0], d[2], timer_mod.size);
     timer.set.y = widgets.partOf(timer_at[1] - d[1], d[3], timer_mod.size);
-    var all = widgets.load(arena.allocator(), io, home);
+    var all = widgets.load(arena.allocator(), io);
     all.timer = timer.set;
-    widgets.save(arena.allocator(), io, home, all) catch {};
+    widgets.save(arena.allocator(), io, all) catch {};
 }
 
 fn syncTimer(shell: *layer.Shell, wins: *const layer.Windows) void {
@@ -2036,10 +2036,13 @@ fn setPinned(g: *const Group, pin_it: bool) void {
     pinned = slice;
     var ids: std.ArrayList([]const u8) = .empty;
     defer ids.deinit(gpa);
-    for (pinned) |p| ids.append(gpa, p.id) catch return;
+    if (set.pins) |all| {
+        for (all) |id| if (!std.mem.eql(u8, id, d.id)) ids.append(gpa, id) catch return;
+        if (pin_it) ids.append(gpa, d.id) catch return;
+    } else for (pinned) |p| ids.append(gpa, p.id) catch return;
     var next_set = set;
     next_set.pins = ids.items;
-    if (config.save(gpa, io, home, next_set)) |text| gpa.free(text);
+    config.save(gpa, io, next_set) catch {};
 }
 
 fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
@@ -2239,7 +2242,7 @@ pub fn main(init: std.process.Init) !void {
 
     finder = icons.Finder.init(gpa, init.io);
     home = finder.home;
-    loaded = config.load(gpa, init.io, home);
+    loaded = config.load(gpa, init.io);
     set = loaded.?.settings;
     pinned = pins.load(gpa, init.io, home, set.pins);
     loadWidgets();
@@ -2249,11 +2252,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.keep), &wakeLoop);
     if (clips) |k| k.on.store(clip_set.on, .release);
-    {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        watcher = config.Watcher.start(gpa, init.io, home, config.watched(arena.allocator(), init.io, home), &wakeLoop);
-    }
+    watcher = config.watch(gpa, init.io, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
     if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop) else center = notify.Center.start(gpa, init.io, &wakeLoop);
     loadWidgets();
@@ -2303,7 +2302,7 @@ pub fn main(init: std.process.Init) !void {
 
         if (watcher) |w| if (w.take()) {
             loadWidgets();
-            const next = config.load(gpa, io, home);
+            const next = config.load(gpa, io);
             const same = config.sameLook(gpa, set, next.settings);
             gpa.free(pinned);
             pinned = pins.load(gpa, io, home, next.settings.pins);

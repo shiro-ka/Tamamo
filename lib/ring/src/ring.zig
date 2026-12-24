@@ -1,4 +1,5 @@
 const std = @import("std");
+const config = @import("tamamo_config");
 
 pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history };
 pub const Mod = enum { shift, ctrl, alt, super };
@@ -22,32 +23,14 @@ pub const Settings = struct {
 pub const reach = 150;
 const dead = 30;
 
-pub fn pathOf(a: std.mem.Allocator) ![]const u8 {
-    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else return error.NoHome;
-    return std.fs.path.join(a, &.{ home, ".config/tamamo/ring.zon" });
-}
+const file = "ring.zon";
 
 pub fn save(a: std.mem.Allocator, io: std.Io, s: Settings) !void {
-    var out: std.Io.Writer.Allocating = .init(a);
-    try std.zon.stringify.serialize(s, .{ .emit_default_optional_fields = false }, &out.writer);
-    try out.writer.writeByte('\n');
-    const path = try pathOf(a);
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, std.fs.path.dirname(path).?);
-    var file = try cwd.createFileAtomic(io, path, .{ .replace = true });
-    defer file.deinit(io);
-    try file.file.writeStreamingAll(io, out.written());
-    try file.replace(io);
+    return config.save(Settings, a, io, file, s);
 }
 
 pub fn load(a: std.mem.Allocator, io: std.Io) Settings {
-    const path = pathOf(a) catch return .{};
-    const text = std.Io.Dir.cwd().readFileAllocOptions(io, path, a, .limited(1 << 16), .of(u8), 0) catch return .{};
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    return std.zon.parse.fromSlice(Settings, .{ .gpa = a, .arena = a, .source = text, .diagnostics = &diagnostics, .ignore_unknown_fields = true }) catch |err| {
-        if (err == error.ParseZon) diagnostics.log(path);
-        return .{};
-    };
+    return config.load(Settings, a, io, file);
 }
 
 pub fn stillIn(text: []const u8) bool {
@@ -68,8 +51,7 @@ pub fn stillIn(text: []const u8) bool {
 
 pub fn moves(a: std.mem.Allocator, io: std.Io, s: Settings) bool {
     if (s.motion != .desktop) return s.motion == .on;
-    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else return true;
-    const path = std.fs.path.join(a, &.{ home, ".config/kdeglobals" }) catch return true;
+    const path = std.fs.path.join(a, &.{ config.folder(a) catch return true, "kdeglobals" }) catch return true;
     const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return true;
     return !stillIn(text);
 }

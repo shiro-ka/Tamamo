@@ -1,4 +1,5 @@
 const std = @import("std");
+const shared = @import("tamamo_config");
 
 pub const Side = enum { left, right, top, bottom };
 pub const Screens = enum { all, primary };
@@ -32,42 +33,32 @@ pub const Settings = struct {
     }
 };
 
+const file = "panel.zon";
+pub const Watcher = shared.Watcher;
+
 pub const Loaded = struct {
     arena: std.heap.ArenaAllocator,
     settings: Settings,
-    source: []const u8,
 
     pub fn deinit(self: *Loaded) void {
         self.arena.deinit();
     }
 };
 
-pub fn path(buf: []u8, home: []const u8) []const u8 {
-    return std.fmt.bufPrint(buf, "{s}/.config/tamamo/panel.zon", .{home}) catch "";
-}
-
-pub fn readSource(arena: std.mem.Allocator, io: std.Io, home: []const u8) ?[:0]const u8 {
-    var buf: [512]u8 = undefined;
-    return std.Io.Dir.cwd().readFileAllocOptions(io, path(&buf, home), arena, .limited(1 << 16), .of(u8), 0) catch null;
-}
-
-pub fn load(gpa: std.mem.Allocator, io: std.Io, home: []const u8) Loaded {
-    var out: Loaded = .{ .arena = .init(gpa), .settings = .{}, .source = "" };
-    const arena = out.arena.allocator();
-    const source = readSource(arena, io, home) orelse return out;
-    out.source = source;
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    out.settings = std.zon.parse.fromSlice(Settings, .{
-        .gpa = gpa,
-        .arena = arena,
-        .source = source,
-        .diagnostics = &diagnostics,
-    }) catch |err| {
-        var buf: [512]u8 = undefined;
-        if (err == error.ParseZon) diagnostics.log(path(&buf, home));
-        return out;
-    };
+pub fn load(gpa: std.mem.Allocator, io: std.Io) Loaded {
+    var out: Loaded = .{ .arena = .init(gpa), .settings = .{} };
+    out.settings = shared.load(Settings, out.arena.allocator(), io, file);
     return out;
+}
+
+pub fn save(gpa: std.mem.Allocator, io: std.Io, s: Settings) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    return shared.save(Settings, arena.allocator(), io, file, s);
+}
+
+pub fn watch(gpa: std.mem.Allocator, io: std.Io, wake: *const fn () void) ?*Watcher {
+    return Watcher.start(gpa, io, &.{ file, "widgets.zon" }, wake);
 }
 
 pub fn render(gpa: std.mem.Allocator, s: Settings) ?[]u8 {
@@ -78,15 +69,6 @@ pub fn render(gpa: std.mem.Allocator, s: Settings) ?[]u8 {
     };
     w.writer.writeByte('\n') catch {};
     return w.toOwnedSlice() catch null;
-}
-
-pub fn save(gpa: std.mem.Allocator, io: std.Io, home: []const u8, s: Settings) ?[]u8 {
-    const text = render(gpa, s) orelse return null;
-    var buf: [512]u8 = undefined;
-    const p = path(&buf, home);
-    std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(p) orelse return text) catch {};
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = text }) catch {};
-    return text;
 }
 
 pub fn sameLook(gpa: std.mem.Allocator, a: Settings, b: Settings) bool {
@@ -112,49 +94,6 @@ pub fn color(text: ?[]const u8) ?[4]u8 {
     }
     return out;
 }
-
-pub fn watched(arena: std.mem.Allocator, io: std.Io, home: []const u8) []const u8 {
-    const panel = readSource(arena, io, home) orelse "";
-    const other = std.fs.path.join(arena, &.{ home, ".config/tamamo/widgets.zon" }) catch return panel;
-    const text = std.Io.Dir.cwd().readFileAlloc(io, other, arena, .limited(1 << 16)) catch return panel;
-    return std.mem.concat(arena, u8, &.{ panel, "\x00", text }) catch panel;
-}
-
-pub const Watcher = struct {
-    gpa: std.mem.Allocator,
-    io: std.Io,
-    home: []const u8,
-    last: []u8,
-    changed: std.atomic.Value(bool) = .init(false),
-    wake: *const fn () void,
-
-    pub fn start(gpa: std.mem.Allocator, io: std.Io, home: []const u8, current: []const u8, wake: *const fn () void) ?*Watcher {
-        const self = gpa.create(Watcher) catch return null;
-        self.* = .{ .gpa = gpa, .io = io, .home = home, .last = gpa.dupe(u8, current) catch return null, .wake = wake };
-        const t = std.Thread.spawn(.{}, run, .{self}) catch return null;
-        t.detach();
-        return self;
-    }
-
-    pub fn take(self: *Watcher) bool {
-        return self.changed.swap(false, .acq_rel);
-    }
-
-    fn run(self: *Watcher) void {
-        while (true) {
-            self.io.sleep(.fromMilliseconds(700), .awake) catch {};
-            var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
-            defer arena_state.deinit();
-            const now = watched(arena_state.allocator(), self.io, self.home);
-            if (std.mem.eql(u8, now, self.last)) continue;
-            const copy = self.gpa.dupe(u8, now) catch continue;
-            self.gpa.free(self.last);
-            self.last = copy;
-            self.changed.store(true, .release);
-            self.wake();
-        }
-    }
-};
 
 test "color" {
     try std.testing.expectEqual([4]u8{ 0x11, 0x22, 0x33, 255 }, color("#112233").?);

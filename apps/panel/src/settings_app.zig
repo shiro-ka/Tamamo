@@ -68,9 +68,9 @@ fn fromSettings() void {
     opacity = s.opacity * 100;
     hover_delay = @floatFromInt(s.hover_delay_ms);
     preview_size = @floatFromInt(s.preview_size);
-    side = @intFromEnum(s.side);
-    indicator = @intFromEnum(s.indicator);
-    screens = @intFromEnum(s.screens);
+    side = @backingInt(s.side);
+    indicator = @backingInt(s.indicator);
+    screens = @backingInt(s.screens);
     const theme = dvui.themeGet();
     bg_theme = s.background == null;
     bg_hsv = .fromColor(colorOf(s.background) orelse theme.color(.window, .fill));
@@ -105,20 +105,20 @@ fn toSettings() config.Settings {
     out.opacity = @round(opacity) / 100;
     out.hover_delay_ms = @intFromFloat(@round(@max(0, hover_delay)));
     out.preview_size = u16Of(preview_size);
-    out.side = @enumFromInt(side);
-    out.indicator = @enumFromInt(indicator);
-    out.screens = @enumFromInt(screens);
+    out.side = @fromBackingInt(@intCast(side));
+    out.indicator = @fromBackingInt(@intCast(indicator));
+    out.screens = @fromBackingInt(@intCast(screens));
     out.background = if (bg_theme) null else hex(&bg_text, bg_hsv);
     out.accent = if (accent_theme) null else hex(&accent_text, accent_hsv);
     return out;
 }
 
 fn save() void {
-    var current = config.load(gpa, dvui.io, home);
+    var current = config.load(gpa, dvui.io);
     defer current.deinit();
     var next = toSettings();
     next.pins = current.settings.pins;
-    if (config.save(gpa, dvui.io, home, next)) |text| gpa.free(text);
+    config.save(gpa, dvui.io, next) catch {};
 }
 
 fn init(win: *dvui.Window) !void {
@@ -126,7 +126,7 @@ fn init(win: *dvui.Window) !void {
     _ = try tamamo_theme.apply(win, dvui.io);
     tamamo_theme.exitWithDisplay();
     home = try gpa.dupe(u8, std.mem.span(std.c.getenv("HOME") orelse "/"));
-    var loaded = config.load(gpa, dvui.io, home);
+    var loaded = config.load(gpa, dvui.io);
     defer loaded.deinit();
     s = loaded.settings;
     s.pins = null;

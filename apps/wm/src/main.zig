@@ -1391,8 +1391,7 @@ fn sendTo(w: *Window, s: *Space) !void {
 fn loadLook() void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else return;
-    const look = widgets.load(arena.allocator(), io, home).windows;
+    const look = widgets.load(arena.allocator(), io).windows;
     gap = @min(look.gap, 64);
     border = @min(look.border, 16);
     radius = look.corner();

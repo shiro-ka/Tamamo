@@ -6,6 +6,7 @@
     .dependencies = .{
         .tamamo_widgets = .{ .path = "../../lib/widgets" },
         .tamamo_ring = .{ .path = "../../lib/ring" },
+        .tamamo_config = .{ .path = "../../lib/config" },
         .tamamo_theme = .{ .path = "../../lib/theme" },
         .wayland = .{
             .url = "https://codeberg.org/ifreund/zig-wayland/archive/ac0875ba82c01a04607a1fc9704927ca79dff3b1.tar.gz",

@@ -1,4 +1,5 @@
 const std = @import("std");
+const config = @import("tamamo_config");
 
 pub const Timer = struct {
     on: bool = false,
@@ -48,32 +49,14 @@ pub const Settings = struct {
     notes: Notes = .{},
 };
 
-pub fn pathOf(a: std.mem.Allocator, home: []const u8) ![]const u8 {
-    return std.fs.path.join(a, &.{ home, ".config/tamamo/widgets.zon" });
+const file = "widgets.zon";
+
+pub fn load(a: std.mem.Allocator, io: std.Io) Settings {
+    return config.load(Settings, a, io, file);
 }
 
-pub fn read(a: std.mem.Allocator, io: std.Io, home: []const u8) ?[:0]const u8 {
-    const path = pathOf(a, home) catch return null;
-    return std.Io.Dir.cwd().readFileAllocOptions(io, path, a, .limited(1 << 16), .of(u8), 0) catch null;
-}
-
-pub fn load(a: std.mem.Allocator, io: std.Io, home: []const u8) Settings {
-    const text = read(a, io, home) orelse return .{};
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    return std.zon.parse.fromSlice(Settings, .{ .gpa = a, .arena = a, .source = text, .diagnostics = &diagnostics, .ignore_unknown_fields = true }) catch .{};
-}
-
-pub fn save(a: std.mem.Allocator, io: std.Io, home: []const u8, s: Settings) !void {
-    var out: std.Io.Writer.Allocating = .init(a);
-    try std.zon.stringify.serialize(s, .{ .emit_default_optional_fields = false }, &out.writer);
-    try out.writer.writeByte('\n');
-    const path = try pathOf(a, home);
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, std.fs.path.dirname(path).?);
-    var file = try cwd.createFileAtomic(io, path, .{ .replace = true });
-    defer file.deinit(io);
-    try file.file.writeStreamingAll(io, out.written());
-    try file.replace(io);
+pub fn save(a: std.mem.Allocator, io: std.Io, s: Settings) !void {
+    return config.save(Settings, a, io, file, s);
 }
 
 pub fn placed(part: f32, whole: i32, size: i32) i32 {

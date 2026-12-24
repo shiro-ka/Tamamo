@@ -3,6 +3,7 @@ const dvui = @import("dvui");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 const kde_screens = @import("kde_screens.zig");
+const config = @import("tamamo_config");
 
 const linux = std.os.linux;
 
@@ -137,15 +138,8 @@ fn argvFor(a: std.mem.Allocator, all: []const Screen) ![]const []const u8 {
     return out.items;
 }
 
-fn path(a: std.mem.Allocator) ![]const u8 {
-    if (std.c.getenv("XDG_CONFIG_HOME")) |d| return std.fs.path.join(a, &.{ std.mem.span(d), "tamamo", "screens.zon" });
-    return std.fs.path.join(a, &.{ std.mem.span(std.c.getenv("HOME") orelse "/"), ".config", "tamamo", "screens.zon" });
-}
-
-fn load(a: std.mem.Allocator, io: std.Io) !File {
-    const text = try std.Io.Dir.cwd().readFileAllocOptions(io, try path(a), a, .limited(1 << 20), .of(u8), 0);
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    return std.zon.parse.fromSlice(File, .{ .gpa = a, .arena = a, .source = text, .diagnostics = &diagnostics, .ignore_unknown_fields = true });
+fn load(a: std.mem.Allocator, io: std.Io) File {
+    return config.load(File, a, io, "screens.zon");
 }
 
 fn sameScreen(s: *const Screen, v: Saved) bool {
@@ -159,21 +153,14 @@ fn save(a: std.mem.Allocator, io: std.Io) !void {
         const m: Mode = if (s.modes.len > 0) s.modes[s.mode] else .{ .w = 0, .h = 0, .hz = 0 };
         try out.append(a, .{ .name = s.name, .about = s.about, .on = s.on, .width = m.w, .height = m.h, .hz = m.hz, .x = s.x, .y = s.y, .scale = s.scale, .turn = @fromBackingInt(@intCast(@min(s.turn, 3))), .vrr = s.vrr });
     }
-    const old: File = load(a, io) catch .{};
+    const old: File = load(a, io);
     for (old.screens) |v| {
         const here = for (screens) |*s| {
             if (sameScreen(s, v)) break true;
         } else false;
         if (!here) try out.append(a, v);
     }
-    var text: std.Io.Writer.Allocating = .init(a);
-    try std.zon.stringify.serialize(File{ .screens = out.items }, .{}, &text.writer);
-    try text.writer.writeByte('\n');
-    const p = try path(a);
-    try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(p).?);
-    const tmp = try std.fmt.allocPrint(a, "{s}.new", .{p});
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = text.written() });
-    try std.Io.Dir.rename(std.Io.Dir.cwd(), tmp, std.Io.Dir.cwd(), p, io);
+    try config.save(File, a, io, "screens.zon", .{ .screens = out.items });
 }
 
 fn nearestMode(s: *const Screen, w: i32, h: i32, hz: f64, reach: f64) ?usize {
@@ -189,10 +176,7 @@ fn nearestMode(s: *const Screen, w: i32, h: i32, hz: f64, reach: f64) ?usize {
 }
 
 fn fromKde(a: std.mem.Allocator, io: std.Io, now: []const Screen) ![]const Saved {
-    const p = if (std.c.getenv("XDG_CONFIG_HOME")) |d|
-        try std.fs.path.join(a, &.{ std.mem.span(d), "kwinoutputconfig.json" })
-    else
-        try std.fs.path.join(a, &.{ std.mem.span(std.c.getenv("HOME") orelse "/"), ".config", "kwinoutputconfig.json" });
+    const p = try std.fs.path.join(a, &.{ try config.folder(a), "kwinoutputconfig.json" });
     const text = try std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(1 << 20));
     const names = try a.alloc([]const u8, now.len);
     for (now, names) |*s, *n| n.* = s.name;
@@ -206,7 +190,7 @@ pub fn restore(gpa: std.mem.Allocator, io: std.Io) !void {
     var ar: std.heap.ArenaAllocator = .init(gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    const own: File = load(a, io) catch .{};
+    const own: File = load(a, io);
     for (0..5) |try_n| {
         if (try_n > 0) run.nap(300);
         const got = run.capture(&.{ "wlr-randr", "--json" });

@@ -11,6 +11,7 @@
         .tamamo_ring = .{ .path = "../../lib/ring" },
         .tamamo_widgets = .{ .path = "../../lib/widgets" },
         .tamamo_dvui = .{ .path = "../../lib/dvui" },
+        .tamamo_config = .{ .path = "../../lib/config" },
         .tamamo_theme = .{ .path = "../../lib/theme" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src" },

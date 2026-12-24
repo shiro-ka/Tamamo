@@ -7,21 +7,17 @@ const ring = @import("ring.zig");
 
 var set: ?widgets.Settings = null;
 
-fn home() []const u8 {
-    return std.mem.span(std.c.getenv("HOME") orelse "/");
-}
-
 fn store(gpa: std.mem.Allocator) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var now = widgets.load(arena.allocator(), dvui.io, home());
+    var now = widgets.load(arena.allocator(), dvui.io);
     now.timer.on = set.?.timer.on;
     now.timer.sound = set.?.timer.sound;
     now.clipboard = set.?.clipboard;
     now.windows = set.?.windows;
     now.idle = set.?.idle;
     now.notes = set.?.notes;
-    widgets.save(arena.allocator(), dvui.io, home(), now) catch run.say("設定を保存できませんでした");
+    widgets.save(arena.allocator(), dvui.io, now) catch run.say("設定を保存できませんでした");
 }
 
 fn size(label: []const u8, idx: usize, value: *u16, min: u16, max: u16) bool {
@@ -34,7 +30,7 @@ fn size(label: []const u8, idx: usize, value: *u16, min: u16, max: u16) bool {
 }
 
 pub fn printIdle(arena: std.mem.Allocator, io: std.Io) void {
-    const s = widgets.load(arena, io, home()).idle.seconds();
+    const s = widgets.load(arena, io).idle.seconds();
     var buf: [64]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "{d} {d} {d}\n", .{ s[0], s[1], s[2] }) catch return;
     _ = std.c.write(1, text.ptr, text.len);
@@ -44,7 +40,7 @@ fn load(gpa: std.mem.Allocator) void {
     if (set != null) return;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    set = widgets.load(arena.allocator(), dvui.io, home());
+    set = widgets.load(arena.allocator(), dvui.io);
 }
 
 const minutes = [_]u16{ 0, 1, 3, 5, 10, 15, 30, 60, 120 };

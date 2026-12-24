@@ -3,6 +3,7 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const config_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_config", .{}).path("src/config.zig"), .target = target, .optimize = optimize, .link_libc = true });
 
     const dvui_dep = b.dependency("dvui", .{ .target = target, .optimize = optimize, .backend = .sdl3 });
     const dvui_mod = dvui_dep.module("dvui_sdl3");
@@ -27,9 +28,10 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "dvui", .module = dvui_mod },
                 .{ .name = "tamamo_theme", .module = theme_mod },
+                .{ .name = "tamamo_config", .module = config_mod },
                 .{ .name = "tamamo_wl", .module = wl_mod },
                 .{ .name = "tamamo_secret", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_secret", .{}).path("src/secret.zig"), .target = target, .optimize = optimize }) },
-                .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize }) },
+                .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
             },
         }),
     });
@@ -45,6 +47,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "dvui", .module = dvui_mod },
                 .{ .name = "tamamo_theme", .module = theme_mod },
+                .{ .name = "tamamo_config", .module = config_mod },
             },
         }),
     });
@@ -57,7 +60,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "dvui", .module = dvui_mod },
-            .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
         },
     }) })).step);
     for ([_][]const u8{ "src/notify.zig", "src/tray.zig", "src/watcher.zig", "src/preview.zig", "src/clip.zig", "src/pins.zig" }) |file| {

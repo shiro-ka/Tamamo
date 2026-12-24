@@ -58,7 +58,13 @@ fn readUserFile(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocat
     n += 1;
     for (paths[0..n]) |path| {
         const bytes = std.Io.Dir.cwd().readFileAllocOptions(io, path, arena, .limited(1 << 16), .of(u8), 0) catch continue;
-        return parse(T, gpa, arena, bytes, path) catch continue;
+        var out = parse(T, gpa, arena, default_source, "default.zon") catch return null;
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        std.zon.parse.updateFromSlice(T, &out, .{ .gpa = gpa, .arena = arena, .source = bytes, .diagnostics = &diagnostics, .ignore_unknown_fields = true }) catch |err| {
+            if (err == error.ParseZon) diagnostics.log(path);
+            continue;
+        };
+        return out;
     }
     return null;
 }
