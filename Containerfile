@@ -26,9 +26,19 @@ COPY --from=tamamo-build /opt/zig /opt/zig
 COPY lib /src/lib
 COPY apps /src/apps
 RUN set -eu; \
+    for a in edit files panel settings tank term view wm; do \
+        cd /src/apps/$a; \
+        if [ $a = wm ]; then f=; else f=-fsys=sdl3; fi; \
+        n=1; \
+        until /opt/zig/zig build --fetch $f; do \
+            [ $n -lt 6 ]; \
+            sleep $((n * 20)); \
+            n=$((n + 1)); \
+        done; \
+    done; \
     cd /src/apps/wm; \
     /opt/zig/zig build -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
-    for a in files panel settings tank term view; do \
+    for a in edit files panel settings tank term view; do \
         cd /src/apps/$a; \
         /opt/zig/zig build -fsys=sdl3 -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
     done
