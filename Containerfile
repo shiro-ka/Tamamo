@@ -28,7 +28,7 @@ COPY apps /src/apps
 RUN set -eu; \
     cd /src/apps/wm; \
     /opt/zig/zig build -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
-    for a in files panel tank term; do \
+    for a in files panel settings tank term; do \
         cd /src/apps/$a; \
         /opt/zig/zig build -fsys=sdl3 -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
     done

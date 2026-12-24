@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[ja]=設定
+Exec=tamamo-settings
+Icon=preferences-system
+Categories=Settings;

@@ -90,12 +90,18 @@ fn mapFile(path: []const u8) ![]const u8 {
     return std.posix.mmap(null, @intCast(len), .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
 }
 
-pub fn displayLost() bool {
-    var quit = false;
-    for (dvui.events()) |e| switch (e.evt) {
-        .app => |a| quit = quit or a.action == .quit,
-        .window => |w| if (w.action == .close) return false,
-        else => {},
-    };
-    return quit;
+pub fn exitWithDisplay() void {
+    const sdl = dvui.backend.c;
+    const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;
+    const lib = std.c.dlopen("libwayland-client.so.0", .{ .NOW = true }) orelse return;
+    const getFd: *const fn (*anyopaque) callconv(.c) c_int = @ptrCast(@alignCast(std.c.dlsym(lib, "wl_display_get_fd") orelse return));
+    const t = std.Thread.spawn(.{}, watchDisplay, .{getFd(display)}) catch return;
+    t.detach();
+}
+
+fn watchDisplay(fd: i32) void {
+    const linux = std.os.linux;
+    var p = [_]linux.pollfd{.{ .fd = fd, .events = 0, .revents = 0 }};
+    while (p[0].revents == 0) _ = linux.poll(&p, 1, -1);
+    std.c._exit(0);
 }

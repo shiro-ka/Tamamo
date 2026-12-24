@@ -1607,6 +1607,7 @@ pub fn main(init: std.process.Init) !void {
     const display = c.SDL_GetPointerProperty(c.SDL_GetGlobalProperties(), c.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return error.NoWayland;
     var shell: layer.Shell = undefined;
     if (!shell.connect(display)) return error.NoLayerShell;
+    tamamo_theme.exitWithDisplay();
     wake_type = c.SDL_RegisterEvents(1);
     var wins: layer.Windows = .{ .gpa = gpa };
     wins.wake = &wakeLoop;

@@ -537,6 +537,7 @@ fn onWlOutput(_: *wl.Output, event: wl.Output.Event, o: *Output) void {
         .name => |e| {
             o.name.set(std.mem.span(e.name));
             o.named = true;
+            spawn("tamamo-settings --restore-screens");
             manager.?.manageDirty();
         },
         else => {},

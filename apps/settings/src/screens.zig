@@ -1,0 +1,529 @@
+const std = @import("std");
+const dvui = @import("dvui");
+const run = @import("run.zig");
+const ui = @import("ui.zig");
+
+const linux = std.os.linux;
+
+var sources = [_]run.Source{.{ .argv = &.{ "wlr-randr", "--json" } }};
+pub var feed: run.Feed = .{ .sources = &sources, .every_ms = 1500 };
+
+const Mode = struct { w: i32, h: i32, hz: f64, preferred: bool = false };
+
+const Screen = struct {
+    name: []const u8,
+    about: []const u8,
+    modes: []Mode,
+    on: bool,
+    mode: usize = 0,
+    w: i32 = 0,
+    h: i32 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    scale: f64 = 1,
+    turn: usize = 0,
+    vrr: bool = false,
+
+    fn size(self: *const Screen) [2]i32 {
+        const w: f64 = @floatFromInt(self.w);
+        const h: f64 = @floatFromInt(self.h);
+        const a: i32 = @intFromFloat(@round(w / self.scale));
+        const b: i32 = @intFromFloat(@round(h / self.scale));
+        return if (self.turn % 2 == 1) .{ b, a } else .{ a, b };
+    }
+};
+
+pub const Saved = struct {
+    name: []const u8,
+    about: []const u8 = "",
+    on: bool = true,
+    width: i32 = 0,
+    height: i32 = 0,
+    hz: f64 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    scale: f64 = 1,
+    turn: Turn = .normal,
+    vrr: bool = false,
+};
+pub const Turn = enum { normal, @"90", @"180", @"270" };
+pub const File = struct { screens: []const Saved = &.{} };
+
+const turn_names = [_][]const u8{ "normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270" };
+const turn_labels = [_][]const u8{ "通常", "左へ 90°", "180°", "右へ 90°" };
+const scales = [_]f64{ 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3 };
+
+const max_screens = 8;
+var arena: std.heap.ArenaAllocator = undefined;
+var arena_ready = false;
+var screens: []Screen = &.{};
+var before: []Screen = &.{};
+var seen: u64 = 0;
+var edited = false;
+var picked: usize = 0;
+var trying_until: i128 = 0;
+var drag: ?struct { i: usize, dx: f32, dy: f32 } = null;
+var frozen: ?struct { x: f32, y: f32, k: f32 } = null;
+
+fn parse(a: std.mem.Allocator, text: []const u8) ![]Screen {
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    var out: std.ArrayList(Screen) = .empty;
+    for (run.list(v)) |o| {
+        if (out.items.len == max_screens) break;
+        var modes: std.ArrayList(Mode) = .empty;
+        var s: Screen = .{
+            .name = run.str(run.get(o, "name")),
+            .about = try about(a, o),
+            .modes = &.{},
+            .on = run.yes(run.get(o, "enabled")),
+            .scale = @max(0.5, run.num(run.get(o, "scale"))),
+            .vrr = run.yes(run.get(o, "adaptive_sync")),
+        };
+        if (!s.on) s.scale = 1;
+        var found = false;
+        for (run.list(run.get(o, "modes"))) |m| {
+            const mode: Mode = .{ .w = @intCast(run.int(run.get(m, "width"))), .h = @intCast(run.int(run.get(m, "height"))), .hz = run.num(run.get(m, "refresh")), .preferred = run.yes(run.get(m, "preferred")) };
+            const current = run.yes(run.get(m, "current"));
+            if (current or (!found and mode.preferred)) s.mode = modes.items.len;
+            if (current) found = true;
+            try modes.append(a, mode);
+        }
+        s.modes = modes.items;
+        if (s.modes.len > 0) {
+            s.w = s.modes[s.mode].w;
+            s.h = s.modes[s.mode].h;
+        }
+        const pos = run.get(o, "position");
+        s.x = @intCast(run.int(run.get(pos, "x")));
+        s.y = @intCast(run.int(run.get(pos, "y")));
+        for (turn_names, 0..) |t, i| if (std.mem.eql(u8, t, run.str(run.get(o, "transform")))) {
+            s.turn = i;
+        };
+        try out.append(a, s);
+    }
+    return out.items;
+}
+
+fn about(a: std.mem.Allocator, o: std.json.Value) ![]const u8 {
+    const make = run.str(run.get(o, "make"));
+    const model = run.str(run.get(o, "model"));
+    const serial = run.str(run.get(o, "serial"));
+    const text = try std.fmt.allocPrint(a, "{s} {s} {s}", .{ make, model, serial });
+    return std.mem.trim(u8, text, " ");
+}
+
+fn argvFor(a: std.mem.Allocator, all: []const Screen) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(a, "wlr-randr");
+    for (all) |s| {
+        try out.appendSlice(a, &.{ "--output", s.name });
+        if (!s.on) {
+            try out.append(a, "--off");
+            continue;
+        }
+        try out.append(a, "--on");
+        if (s.modes.len > 0) {
+            const m = s.modes[s.mode];
+            try out.appendSlice(a, &.{ "--mode", if (m.hz > 0) try std.fmt.allocPrint(a, "{d}x{d}@{d:.6}Hz", .{ m.w, m.h, m.hz }) else try std.fmt.allocPrint(a, "{d}x{d}", .{ m.w, m.h }) });
+        }
+        try out.appendSlice(a, &.{
+            "--pos",           try std.fmt.allocPrint(a, "{d},{d}", .{ s.x, s.y }),
+            "--scale",         try std.fmt.allocPrint(a, "{d}", .{s.scale}),
+            "--transform",     turn_names[s.turn],
+            "--adaptive-sync", if (s.vrr) "enabled" else "disabled",
+        });
+    }
+    return out.items;
+}
+
+fn path(a: std.mem.Allocator) ![]const u8 {
+    if (std.c.getenv("XDG_CONFIG_HOME")) |d| return std.fs.path.join(a, &.{ std.mem.span(d), "tamamo", "screens.zon" });
+    return std.fs.path.join(a, &.{ std.mem.span(std.c.getenv("HOME") orelse "/"), ".config", "tamamo", "screens.zon" });
+}
+
+fn load(a: std.mem.Allocator, io: std.Io) !File {
+    const text = try std.Io.Dir.cwd().readFileAllocOptions(io, try path(a), a, .limited(1 << 20), .of(u8), 0);
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    return std.zon.parse.fromSlice(File, .{ .gpa = a, .arena = a, .source = text, .diagnostics = &diagnostics, .ignore_unknown_fields = true });
+}
+
+fn sameScreen(s: *const Screen, v: Saved) bool {
+    if (s.about.len > 0 and v.about.len > 0) return std.mem.eql(u8, s.about, v.about);
+    return std.mem.eql(u8, s.name, v.name);
+}
+
+fn save(a: std.mem.Allocator, io: std.Io) !void {
+    var out: std.ArrayList(Saved) = .empty;
+    for (screens) |s| {
+        const m: Mode = if (s.modes.len > 0) s.modes[s.mode] else .{ .w = 0, .h = 0, .hz = 0 };
+        try out.append(a, .{ .name = s.name, .about = s.about, .on = s.on, .width = m.w, .height = m.h, .hz = m.hz, .x = s.x, .y = s.y, .scale = s.scale, .turn = @enumFromInt(@min(s.turn, 3)), .vrr = s.vrr });
+    }
+    const old: File = load(a, io) catch .{};
+    for (old.screens) |v| {
+        const here = for (screens) |*s| {
+            if (sameScreen(s, v)) break true;
+        } else false;
+        if (!here) try out.append(a, v);
+    }
+    var text: std.Io.Writer.Allocating = .init(a);
+    try std.zon.stringify.serialize(File{ .screens = out.items }, .{}, &text.writer);
+    try text.writer.writeByte('\n');
+    const p = try path(a);
+    try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(p).?);
+    const tmp = try std.fmt.allocPrint(a, "{s}.new", .{p});
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = text.written() });
+    try std.Io.Dir.rename(std.Io.Dir.cwd(), tmp, std.Io.Dir.cwd(), p, io);
+}
+
+pub fn restore(gpa: std.mem.Allocator, io: std.Io) !void {
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const file = load(a, io) catch return;
+    for (0..5) |try_n| {
+        if (try_n > 0) run.nap(300);
+        const got = run.capture(&.{ "wlr-randr", "--json" });
+        if (!got.ok) continue;
+        const now = parse(a, got.text) catch continue;
+        var any_on = false;
+        var differs = false;
+        for (now) |*s| {
+            const v = for (file.screens) |v| {
+                if (sameScreen(s, v)) break v;
+            } else {
+                any_on = any_on or s.on;
+                continue;
+            };
+            const old = s.*;
+            s.on = v.on;
+            s.x = v.x;
+            s.y = v.y;
+            s.scale = v.scale;
+            s.turn = @intFromEnum(v.turn);
+            s.vrr = v.vrr;
+            for (s.modes, 0..) |m, i| if (m.w == v.width and m.h == v.height and @abs(m.hz - v.hz) < 0.01) {
+                s.mode = i;
+            };
+            any_on = any_on or s.on;
+            if (old.on != s.on or (s.on and (old.x != s.x or old.y != s.y or old.scale != s.scale or old.turn != s.turn or old.vrr != s.vrr or old.mode != s.mode))) differs = true;
+        }
+        if (!any_on or !differs) return;
+        if (run.capture(try argvFor(a, now)).ok) return;
+    }
+}
+
+fn overlaps(i: usize, x: i32, y: i32) bool {
+    const a = screens[i].size();
+    for (screens, 0..) |*o, j| {
+        if (j == i or !o.on) continue;
+        const b = o.size();
+        if (x < o.x + b[0] and x + a[0] > o.x and y < o.y + b[1] and y + a[1] > o.y) return true;
+    }
+    return false;
+}
+
+fn stick(v: i32, a: i32, b: i32, reach: i32) i32 {
+    if (@abs(v - a) <= reach) return a;
+    if (@abs(v - b) <= reach) return b;
+    return v;
+}
+
+fn settle(i: usize) void {
+    const s = &screens[i];
+    if (!s.on) return;
+    const a = s.size();
+    var best: ?[2]i32 = null;
+    var best_d: i64 = std.math.maxInt(i64);
+    for (screens, 0..) |*o, j| {
+        if (j == i or !o.on) continue;
+        const b = o.size();
+        const ty = stick(std.math.clamp(s.y, o.y - a[1] + 1, o.y + b[1] - 1), o.y, o.y + b[1] - a[1], 160);
+        const tx = stick(std.math.clamp(s.x, o.x - a[0] + 1, o.x + b[0] - 1), o.x, o.x + b[0] - a[0], 160);
+        for ([_][2]i32{ .{ o.x - a[0], ty }, .{ o.x + b[0], ty }, .{ tx, o.y - a[1] }, .{ tx, o.y + b[1] } }) |p| {
+            if (overlaps(i, p[0], p[1])) continue;
+            const dx: i64 = p[0] - s.x;
+            const dy: i64 = p[1] - s.y;
+            const d = dx * dx + dy * dy;
+            if (d < best_d) {
+                best_d = d;
+                best = p;
+            }
+        }
+    }
+    if (best) |p| {
+        s.x = p[0];
+        s.y = p[1];
+    }
+}
+
+fn normalize() void {
+    var x: i32 = std.math.maxInt(i32);
+    var y: i32 = std.math.maxInt(i32);
+    for (screens) |*s| if (s.on) {
+        x = @min(x, s.x);
+        y = @min(y, s.y);
+    };
+    for (screens) |*s| if (s.on) {
+        s.x -= x;
+        s.y -= y;
+    };
+}
+
+fn resettle() void {
+    for (1..screens.len) |i| settle(i);
+    normalize();
+}
+
+fn map() void {
+    var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = 220 }, .background = true, .style = .content, .corners = .all(8), .margin = .{ .h = 10 } });
+    defer box.deinit();
+    const rs = box.data().contentRectScale();
+    if (frozen == null) {
+        var x0: f32 = std.math.floatMax(f32);
+        var y0 = x0;
+        var x1: f32 = -x0;
+        var y1 = x1;
+        for (screens) |*s| if (s.on) {
+            const z = s.size();
+            x0 = @min(x0, @as(f32, @floatFromInt(s.x)));
+            y0 = @min(y0, @as(f32, @floatFromInt(s.y)));
+            x1 = @max(x1, @as(f32, @floatFromInt(s.x + z[0])));
+            y1 = @max(y1, @as(f32, @floatFromInt(s.y + z[1])));
+        };
+        if (x1 <= x0 or y1 <= y0) return;
+        const k = @min(rs.r.w * 0.7 / (x1 - x0), rs.r.h * 0.7 / (y1 - y0));
+        frozen = .{ .k = k, .x = rs.r.x + rs.r.w / 2 - (x0 + x1) / 2 * k, .y = rs.r.y + rs.r.h / 2 - (y0 + y1) / 2 * k };
+    }
+    const f = frozen.?;
+    for (dvui.events()) |*e| {
+        if (!dvui.eventMatchSimple(e, box.data()) or e.evt != .mouse) continue;
+        const m = e.evt.mouse;
+        if (m.action == .press and m.button == .left) {
+            e.handle(@src(), box.data());
+            for (screens, 0..) |*s, i| if (s.on and rectOf(s, f).contains(m.p)) {
+                picked = i;
+                drag = .{ .i = i, .dx = m.p.x - rectOf(s, f).x, .dy = m.p.y - rectOf(s, f).y };
+                dvui.captureMouse(box.data(), e.num);
+            };
+        } else if (m.action == .motion) {
+            const d = drag orelse continue;
+            if (!dvui.captured(box.data().id)) continue;
+            e.handle(@src(), box.data());
+            const s = &screens[d.i];
+            s.x = @intFromFloat(@round((m.p.x - d.dx - f.x) / f.k));
+            s.y = @intFromFloat(@round((m.p.y - d.dy - f.y) / f.k));
+            edited = true;
+            dvui.refresh(null, @src(), box.data().id);
+        } else if (m.action == .release and m.button == .left and drag != null) {
+            e.handle(@src(), box.data());
+            dvui.captureMouse(null, e.num);
+            settle(drag.?.i);
+            normalize();
+            drag = null;
+            dvui.refresh(null, @src(), box.data().id);
+        }
+    }
+    const theme = dvui.themeGet();
+    for (screens, 0..) |*s, i| {
+        if (!s.on) continue;
+        const r = rectOf(s, f).insetAll(1.5 * rs.s);
+        const on = i == picked;
+        r.fill(.all(4 * rs.s), .{ .color = .{ .color = if (on) theme.color(.highlight, .fill) else theme.color(.control, .fill) } });
+        r.stroke(.all(4 * rs.s), .{ .thickness = rs.s, .color = .{ .color = if (on) theme.focus else theme.border } });
+        const font = theme.font_body;
+        const size = font.textSize(s.name).scale(rs.s, dvui.Size.Physical);
+        if (size.w < r.w) dvui.renderText(.{
+            .font = font,
+            .text = s.name,
+            .rs = .{ .r = .{ .x = r.x + (r.w - size.w) / 2, .y = r.y + (r.h - size.h) / 2, .w = size.w, .h = size.h }, .s = rs.s },
+            .color = theme.color(if (on) .highlight else .control, .text),
+        }) catch {};
+    }
+    if (drag == null) frozen = null;
+}
+
+fn rectOf(s: *const Screen, f: @TypeOf(frozen.?)) dvui.Rect.Physical {
+    const z = s.size();
+    return .{ .x = f.x + @as(f32, @floatFromInt(s.x)) * f.k, .y = f.y + @as(f32, @floatFromInt(s.y)) * f.k, .w = @as(f32, @floatFromInt(z[0])) * f.k, .h = @as(f32, @floatFromInt(z[1])) * f.k };
+}
+
+fn tried(ok: bool) void {
+    if (!ok) return;
+    trying_until = run.nowNs() + 15 * std.time.ns_per_s;
+    edited = false;
+    seen = 0;
+}
+
+fn undone(_: bool) void {
+    edited = false;
+    seen = 0;
+}
+
+fn undo() void {
+    trying_until = 0;
+    const argv = argvFor(dvui.currentWindow().arena(), before) catch return;
+    run.steps(&.{.{ .argv = argv }}, &undone);
+}
+
+fn refreshState(gpa: std.mem.Allocator) void {
+    if (edited or trying_until != 0 or run.working()) return;
+    const frame_arena = dvui.currentWindow().arena();
+    const text = feed.take(frame_arena, 0, &seen) orelse return;
+    if (arena_ready) arena.deinit();
+    arena = .init(gpa);
+    arena_ready = true;
+    const a = arena.allocator();
+    const kept = a.dupe(u8, text) catch return;
+    screens = parse(a, kept) catch &.{};
+    before = a.dupe(Screen, screens) catch &.{};
+    if (picked >= screens.len) picked = 0;
+}
+
+pub fn frame(gpa: std.mem.Allocator) void {
+    refreshState(gpa);
+    ui.heading("画面", 0);
+    if (screens.len == 0) {
+        ui.note(switch (feed.state(0)) {
+            .waiting => "読んでいます",
+            else => "ここで変えられるのは、Tamamo のデスクトップに入っているときだけです。KDE では、KDE の設定から変えてください。",
+        }, 1);
+        return;
+    }
+    if (trying_until != 0) {
+        const left = trying_until - run.nowNs();
+        if (left <= 0) {
+            undo();
+        } else {
+            var bar = ui.card(2);
+            defer bar.deinit();
+            var buf: [96]u8 = undefined;
+            const secs: u32 = @intCast(@divTrunc(left, std.time.ns_per_s) + 1);
+            dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "この設定のままにしますか。{d} 秒で元に戻ります", .{secs}) catch "", .{}, .{ .padding = .{ .h = 8 } });
+            var line = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+            defer line.deinit();
+            if (dvui.button(@src(), "このままにする", .{}, .{ .style = .highlight })) {
+                trying_until = 0;
+                var ar: std.heap.ArenaAllocator = .init(gpa);
+                defer ar.deinit();
+                save(ar.allocator(), dvui.io) catch |err| run.say(@errorName(err));
+                seen = 0;
+            }
+            if (dvui.button(@src(), "元に戻す", .{}, .{})) undo();
+            dvui.timer(bar.data().id, 250_000);
+        }
+        return;
+    }
+    if (screens.len > 1) {
+        map();
+        var names: [max_screens][]const u8 = undefined;
+        for (screens, names[0..screens.len]) |s, *n| n.* = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}  {s}", .{ s.name, s.about }) catch s.name;
+        _ = ui.choose("設定する画面", 3, names[0..screens.len], &picked);
+    }
+    const s = &screens[picked];
+    if (screens.len == 1) {
+        var buf: [160]u8 = undefined;
+        ui.note(std.fmt.bufPrint(&buf, "{s}  {s}", .{ s.name, s.about }) catch s.name, 4);
+    } else {
+        var on = s.on;
+        if (ui.check("この画面を使う", 5, &on)) {
+            var others: usize = 0;
+            for (screens, 0..) |o, i| if (i != picked and o.on) {
+                others += 1;
+            };
+            if (on or others > 0) {
+                s.on = on;
+                if (on) {
+                    s.x = 100_000;
+                    s.y = 0;
+                    settle(picked);
+                }
+                normalize();
+                edited = true;
+            }
+        }
+    }
+    if (s.on) controls(s, picked);
+    if (edited) {
+        var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .y = 16 } });
+        defer line.deinit();
+        if (dvui.button(@src(), "適用", .{}, .{ .style = .highlight })) {
+            if (argvFor(dvui.currentWindow().arena(), screens)) |argv| run.steps(&.{.{ .argv = argv }}, &tried) else |_| {}
+        }
+        if (dvui.button(@src(), "やめる", .{}, .{})) {
+            edited = false;
+            seen = 0;
+        }
+    }
+}
+
+fn controls(s: *Screen, idx: usize) void {
+    const a = dvui.currentWindow().arena();
+    if (s.modes.len > 0) {
+        var sizes: std.ArrayList([2]i32) = .empty;
+        var labels: std.ArrayList([]const u8) = .empty;
+        var at: usize = 0;
+        for (s.modes) |m| {
+            const known = for (sizes.items) |z| {
+                if (z[0] == m.w and z[1] == m.h) break true;
+            } else false;
+            if (known) continue;
+            if (m.w == s.w and m.h == s.h) at = sizes.items.len;
+            sizes.append(a, .{ m.w, m.h }) catch return;
+            labels.append(a, std.fmt.allocPrint(a, "{d} × {d}", .{ m.w, m.h }) catch return) catch return;
+        }
+        if (ui.choose("解像度", idx * 10 + 100, labels.items, &at)) {
+            s.w = sizes.items[at][0];
+            s.h = sizes.items[at][1];
+            var best: f64 = -1;
+            for (s.modes, 0..) |m, i| if (m.w == s.w and m.h == s.h and m.hz > best) {
+                best = m.hz;
+                s.mode = i;
+            };
+            resettle();
+            edited = true;
+        }
+        var rates: std.ArrayList(usize) = .empty;
+        var rate_labels: std.ArrayList([]const u8) = .empty;
+        var rate: usize = 0;
+        for (s.modes, 0..) |m, i| if (m.w == s.w and m.h == s.h and m.hz > 0) {
+            if (i == s.mode) rate = rates.items.len;
+            rates.append(a, i) catch return;
+            rate_labels.append(a, std.fmt.allocPrint(a, "{d:.2} Hz", .{m.hz}) catch return) catch return;
+        };
+        if (ui.choose("リフレッシュレート", idx * 10 + 101, rate_labels.items, &rate)) {
+            s.mode = rates.items[rate];
+            edited = true;
+        }
+    }
+    {
+        var labels: [scales.len + 1][]const u8 = undefined;
+        var values: [scales.len + 1]f64 = undefined;
+        var n: usize = 0;
+        var at: ?usize = null;
+        for (scales) |v| {
+            if (@abs(v - s.scale) < 0.01) at = n;
+            values[n] = v;
+            n += 1;
+        }
+        if (at == null) {
+            at = n;
+            values[n] = s.scale;
+            n += 1;
+        }
+        for (values[0..n], labels[0..n]) |v, *l| l.* = std.fmt.allocPrint(a, "{d:.0} %", .{v * 100}) catch return;
+        if (ui.choose("拡大率", idx * 10 + 102, labels[0..n], &at.?)) {
+            s.scale = values[at.?];
+            resettle();
+            edited = true;
+        }
+    }
+    {
+        var at: usize = @min(s.turn, 3);
+        if (ui.choose("向き", idx * 10 + 103, &turn_labels, &at)) {
+            s.turn = at;
+            resettle();
+            edited = true;
+        }
+    }
+    if (ui.check("可変リフレッシュレートを使う", idx * 10 + 104, &s.vrr)) edited = true;
+}

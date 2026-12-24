@@ -169,6 +169,7 @@ fn init(win: *dvui.Window) !void {
     const gpa = win.gpa;
     app_win = win;
     theme = try tamamo_theme.apply(win, dvui.io);
+    tamamo_theme.exitWithDisplay();
     try dvui.addFont(mono_family, try readFont(gpa, mono_path), gpa);
     try dvui.addFont(bold_family, try readFont(gpa, bold_path), gpa);
     if (readFont(gpa, symbol_path)) |bytes| {
@@ -727,10 +728,6 @@ fn openUrl(gpa: std.mem.Allocator, at: vt.Coordinate) bool {
 }
 
 fn frame() !dvui.App.Result {
-    if (tamamo_theme.displayLost()) {
-        hangupAll();
-        std.process.exit(0);
-    }
     woken.store(false, .release);
     const gpa = dvui.currentWindow().gpa;
     sweepTabs(gpa);

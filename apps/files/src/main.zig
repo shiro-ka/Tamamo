@@ -230,6 +230,7 @@ fn init(win: *dvui.Window) !void {
     app_win = win;
     _ = sdl.SDL_AddEventWatch(sdlWatch, null);
     _ = try tamamo_theme.apply(win, dvui.io);
+    tamamo_theme.exitWithDisplay();
 
     const home = std.mem.span(std.c.getenv("HOME") orelse "/");
     home_path = try gpa.dupe(u8, home);
@@ -2689,7 +2690,6 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
 }
 
 fn frame() !dvui.App.Result {
-    if (tamamo_theme.displayLost()) std.process.exit(0);
     const gpa = dvui.currentWindow().gpa;
     const font = dvui.themeGet().font_body;
     const small = font.withSize(tamamo_theme.current.font_size - 2);

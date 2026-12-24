@@ -1,0 +1,134 @@
+const std = @import("std");
+const dvui = @import("dvui");
+const tamamo_theme = @import("tamamo_theme");
+const run = @import("run.zig");
+const screens = @import("screens.zig");
+const sound = @import("sound.zig");
+const network = @import("network.zig");
+const bluetooth = @import("bluetooth.zig");
+
+const sdl = dvui.backend.c;
+
+pub const dvui_app: dvui.App = .{
+    .config = .{ .options = .{
+        .size = .{ .w = 860, .h = 680 },
+        .title = "設定",
+        .org = "shiro-ka",
+        .app = "tamamo-settings",
+    } },
+    .initFn = init,
+    .frameFn = frame,
+};
+
+const Page = enum {
+    screens,
+    sound,
+    network,
+    bluetooth,
+    panel,
+
+    fn label(self: Page) []const u8 {
+        return switch (self) {
+            .screens => "画面",
+            .sound => "音",
+            .network => "ネットワーク",
+            .bluetooth => "Bluetooth",
+            .panel => "パネル",
+        };
+    }
+};
+
+var page: Page = .screens;
+var gpa: std.mem.Allocator = undefined;
+
+pub fn main(main_init: std.process.Init) !u8 {
+    var args = try main_init.minimal.args.iterateAllocator(main_init.gpa);
+    defer args.deinit();
+    _ = args.next();
+    if (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--restore-screens")) {
+            run.gpa = main_init.gpa;
+            run.io = main_init.io;
+            try screens.restore(main_init.gpa, main_init.io);
+            return 0;
+        }
+        if (std.meta.stringToEnum(Page, arg)) |p| page = p;
+    }
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-settings");
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
+    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
+    return dvui.App.main(main_init);
+}
+pub const panic = dvui.App.panic;
+pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
+
+fn init(win: *dvui.Window) !void {
+    gpa = win.gpa;
+    _ = try tamamo_theme.apply(win, dvui.io);
+    tamamo_theme.exitWithDisplay();
+    run.gpa = std.heap.c_allocator;
+    run.io = dvui.io;
+    run.window = win;
+    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null });
+    run.show(@intFromEnum(page));
+}
+
+fn openPanelSettings() void {
+    run.act(&.{ "setsid", "-f", "tamamo-panel-settings" });
+}
+
+fn side() void {
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .vertical, .background = true, .style = .content, .min_size_content = .{ .w = 170 }, .padding = .all(10) });
+    defer box.deinit();
+    for (std.enums.values(Page), 0..) |p, i| {
+        const on = p == page;
+        var bw: dvui.ButtonWidget = undefined;
+        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .expand = .horizontal, .style = if (on) .highlight else .content, .background = on, .margin = .{ .h = 2 }, .padding = .{ .x = 12, .y = 9, .w = 12, .h = 9 }, .corners = .all(6) });
+        bw.processEvents();
+        bw.drawBackground();
+        dvui.labelNoFmt(@src(), p.label(), .{}, bw.style().strip().override(.{ .gravity_y = 0.5, .padding = .{} }));
+        const click = bw.clicked();
+        bw.deinit();
+        if (!click) continue;
+        if (p == .panel) {
+            openPanelSettings();
+            continue;
+        }
+        page = p;
+        run.say("");
+        run.show(i);
+    }
+}
+
+fn frame() !dvui.App.Result {
+    var all = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .background = true, .style = .window });
+    defer all.deinit();
+    side();
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .id_extra = @intFromEnum(page), .expand = .both, .background = false });
+    defer scroll.deinit();
+    var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .all(20) });
+    defer body.deinit();
+    var buf: [400]u8 = undefined;
+    const message = run.message(&buf);
+    if (message.len > 0) {
+        var c = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = .err, .corners = .all(8), .padding = .all(10), .margin = .{ .h = 12 } });
+        defer c.deinit();
+        if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(4), .margin = .{}, .style = .err })) run.say("");
+        var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .style = .err });
+        tl.addText(message, .{});
+        tl.deinit();
+    }
+    switch (page) {
+        .screens => screens.frame(gpa),
+        .sound => sound.frame(gpa),
+        .network => network.frame(gpa),
+        .bluetooth => bluetooth.frame(gpa),
+        .panel => {},
+    }
+    return .ok;
+}
+
+test {
+    _ = network;
+}
