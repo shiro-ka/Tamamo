@@ -103,6 +103,63 @@ const changes = [_]Change{
         .old = "            bytes_seen += std.unicode.utf8CodepointSequenceLength(codepoint) catch unreachable;\n",
         .new = "            bytes_seen += cplen;\n",
     },
+    .{
+        .file = "widgets/TextEntryWidget.zig",
+        .old =
+        \\                            while (sel.cursor - i > 0 and self.text[sel.cursor - i] & 0xc0 == 0x80) : (i += 1) {}
+        ,
+        .new =
+        \\                            while (sel.cursor - i > 0 and self.text[sel.cursor - i] & 0xc0 == 0x80) : (i += 1) {}
+        \\                            i = @max(i, @import("../clusters.zig").before(self.text[0..sel.cursor]));
+        ,
+    },
+    .{
+        .file = "widgets/TextEntryWidget.zig",
+        .old =
+        \\                            const ii = std.unicode.utf8ByteSequenceLength(self.text[sel.cursor]) catch 1;
+        ,
+        .new =
+        \\                            const ii = @max(std.unicode.utf8ByteSequenceLength(self.text[sel.cursor]) catch 1, @import("../clusters.zig").length(self.text[sel.cursor..self.len]));
+        ,
+    },
+    .{
+        .file = "widgets/TextLayoutWidget.zig",
+        .old =
+        \\                    cur += std.unicode.utf8ByteSequenceLength(txt[cur - start_idx]) catch 1;
+        ,
+        .new =
+        \\                    cur += @max(std.unicode.utf8ByteSequenceLength(txt[cur - start_idx]) catch 1, @import("../clusters.zig").length(txt[cur - start_idx ..]));
+        ,
+    },
+    .{
+        .file = "widgets/TextLayoutWidget.zig",
+        .old =
+        \\                        // move cursor one utf8 char left
+        \\                        cur -|= 1;
+        ,
+        .new =
+        \\                        const near_end = clr.buf.len - (oldcur - cur);
+        \\                        const joined = @import("../clusters.zig").before(clr.buf[near_end -| cur..near_end]);
+        \\                        if (joined > 0) {
+        \\                            cur -= joined;
+        \\                            self.selection.moveCursor(cur, clr.select);
+        \\                            clr.count += 1;
+        \\                            continue;
+        \\                        }
+        \\                        // move cursor one utf8 char left
+        \\                        cur -|= 1;
+        ,
+    },
+    .{
+        .file = "widgets/TextLayoutWidget.zig",
+        .old = "        buf: [20]u8 = @splat(0), // only used when count < 0\n",
+        .new = "        buf: [64]u8 = @splat(0), // only used when count < 0\n",
+    },
+    .{
+        .file = "widgets/TextLayoutWidget.zig",
+        .old = "                    .end => {\n                        self.scroll_to_cursor_next_frame = true;\n",
+        .new = "                    .end => {\n                        self.selection.moveCursor(self.selection.cursor, ep.select);\n                        self.scroll_to_cursor_next_frame = true;\n",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
