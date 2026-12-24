@@ -168,6 +168,7 @@ var popup_win: ?*popup.Popup = null;
 var menu: ?Menu = null;
 var launcher: ?usize = null;
 var power_view = false;
+var apps_stamp: u64 = 0;
 var switch_bar: ?usize = null;
 var switch_since: i128 = 0;
 const switch_delay_ns = 120 * std.time.ns_per_ms;
@@ -837,7 +838,9 @@ fn syncPopup(shell: *layer.Shell) void {
         },
         .launcher => |bi| {
             query_buf = @splat(0);
-            if (apps == null) apps = pins.listApps(gpa, io, home);
+            const stamp = pins.appsStamp(home);
+            if (apps == null or stamp != apps_stamp) apps = pins.listApps(gpa, io, home);
+            apps_stamp = stamp;
             popup_win = popup.Popup.create(gpa, io, shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-launcher",

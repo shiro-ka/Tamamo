@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Tamamo Store
+Exec=tamamo-store
+Icon=system-software-install
+Categories=System;PackageManager;

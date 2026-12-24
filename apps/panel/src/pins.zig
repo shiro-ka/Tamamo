@@ -164,6 +164,20 @@ fn parseEntry(bytes: []const u8, pin: *Pin) void {
     }
 }
 
+pub fn appsStamp(home: []const u8) u64 {
+    const linux = std.os.linux;
+    var h: std.hash.Wyhash = .init(0);
+    for (desktop_dirs) |rel| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = (if (rel[0] == '/') std.fmt.bufPrintSentinel(&buf, "{s}", .{rel}, 0) else std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ home, rel }, 0)) catch continue;
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, path, 0, .{ .MTIME = true }, &st)) != .SUCCESS) continue;
+        h.update(std.mem.asBytes(&st.mtime.sec));
+        h.update(std.mem.asBytes(&st.mtime.nsec));
+    }
+    return h.final();
+}
+
 pub fn listApps(gpa: std.mem.Allocator, io: std.Io, home: []const u8) []Pin {
     var out: std.ArrayList(Pin) = .empty;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
