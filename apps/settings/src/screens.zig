@@ -382,7 +382,7 @@ fn undo() void {
     trying_until = 0;
     const argv = argvFor(dvui.currentWindow().arena(), before) catch return;
     tell("screens 1\n");
-    run.steps(&.{.{ .argv = argv }}, &undone);
+    run.steps(&.{.{ .argv = argv, .tries = 5 }}, &undone);
 }
 
 fn refreshState(gpa: std.mem.Allocator) void {
@@ -469,7 +469,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
         defer line.deinit();
         if (dvui.button(@src(), "適用", .{}, .{ .style = .highlight })) {
             tell("screens 1\n");
-            if (argvFor(dvui.currentWindow().arena(), screens)) |argv| run.steps(&.{.{ .argv = argv }}, &tried) else |_| {}
+            if (argvFor(dvui.currentWindow().arena(), screens)) |argv| run.steps(&.{.{ .argv = argv, .tries = 5 }}, &tried) else |_| {}
         }
         if (dvui.button(@src(), "やめる", .{}, .{})) {
             edited = false;

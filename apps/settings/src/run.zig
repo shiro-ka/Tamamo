@@ -133,7 +133,7 @@ pub fn capture(argv: []const []const u8) Got {
 }
 
 pub const Once = struct { text: []const u8, otherwise: []const u8 };
-const Step = struct { argv: []const []const u8, input: ?[]const u8 = null, may_fail: bool = false, once: ?Once = null, otherwise: ?[]const u8 = null, undo: ?[]const []const u8 = null };
+const Step = struct { argv: []const []const u8, input: ?[]const u8 = null, may_fail: bool = false, once: ?Once = null, otherwise: ?[]const u8 = null, undo: ?[]const []const u8 = null, tries: u8 = 1 };
 
 const Job = struct {
     arena: std.heap.ArenaAllocator,
@@ -167,7 +167,7 @@ fn fill(job: *Job, todo: []const Step) !void {
     const a = job.arena.allocator();
     job.steps = try a.alloc(Step, todo.len);
     for (todo, job.steps) |from, *to| {
-        to.* = .{ .argv = try copy(a, from.argv), .input = if (from.input) |t| try a.dupe(u8, t) else null, .may_fail = from.may_fail, .once = from.once, .otherwise = from.otherwise, .undo = if (from.undo) |u| try copy(a, u) else null };
+        to.* = .{ .argv = try copy(a, from.argv), .input = if (from.input) |t| try a.dupe(u8, t) else null, .may_fail = from.may_fail, .once = from.once, .otherwise = from.otherwise, .undo = if (from.undo) |u| try copy(a, u) else null, .tries = from.tries };
     }
 }
 
@@ -180,7 +180,12 @@ fn copy(a: std.mem.Allocator, argv: []const []const u8) ![]const []const u8 {
 fn work(job: *Job) void {
     var ok = true;
     for (job.steps) |s| {
-        const done = runStep(job.arena.allocator(), s);
+        const done = for (1..@as(usize, s.tries) + 1) |n| {
+            var step = s;
+            step.may_fail = s.may_fail or n < s.tries;
+            if (runStep(job.arena.allocator(), step)) break true;
+            if (n < s.tries) nap(300);
+        } else false;
         if (s.input) |t| std.crypto.secureZero(u8, @constCast(t));
         if (!done) if (s.undo) |argv| {
             const got = capture(argv);
