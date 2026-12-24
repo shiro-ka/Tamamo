@@ -55,11 +55,25 @@ pub fn Tree(comptime T: type) type {
     return struct {
         const Self = @This();
 
+        pub const Group = struct {
+            items: std.ArrayList(T) = .empty,
+            at: usize = 0,
+            tabs: bool = false,
+
+            pub fn active(g: *const Group) T {
+                return g.items.items[g.at];
+            }
+
+            fn indexOf(g: *const Group, item: T) ?usize {
+                return std.mem.indexOfScalar(T, g.items.items, item);
+            }
+        };
+
         pub const Node = struct {
             parent: ?*Node = null,
             rect: Rect = .{},
             kind: union(enum) {
-                leaf: T,
+                leaf: Group,
                 split: struct { axis: Axis, ratio: f32 = 0.5, a: *Node, b: *Node },
             },
         };
@@ -75,7 +89,7 @@ pub fn Tree(comptime T: type) type {
 
         fn free(self: *Self, n: *Node) void {
             switch (n.kind) {
-                .leaf => {},
+                .leaf => |*g| g.items.deinit(self.gpa),
                 .split => |s| {
                     self.free(s.a);
                     self.free(s.b);
@@ -90,7 +104,7 @@ pub fn Tree(comptime T: type) type {
 
         fn findIn(n: *Node, item: T) ?*Node {
             return switch (n.kind) {
-                .leaf => |v| if (v == item) n else null,
+                .leaf => |*g| if (g.indexOf(item) != null) n else null,
                 .split => |s| findIn(s.a, item) orelse findIn(s.b, item),
             };
         }
@@ -98,17 +112,24 @@ pub fn Tree(comptime T: type) type {
         pub fn first(self: *const Self) ?T {
             var n = self.root orelse return null;
             while (n.kind == .split) n = n.kind.split.a;
-            return n.kind.leaf;
+            return n.kind.leaf.active();
+        }
+
+        fn newLeaf(self: *Self, parent: ?*Node, item: T) !*Node {
+            const leaf = try self.gpa.create(Node);
+            errdefer self.gpa.destroy(leaf);
+            leaf.* = .{ .parent = parent, .rect = self.whole, .kind = .{ .leaf = .{} } };
+            try leaf.kind.leaf.items.append(self.gpa, item);
+            return leaf;
         }
 
         pub fn insert(self: *Self, item: T, near: ?T) !void {
             const at = if (near) |t| self.find(t) else null;
             const n = at orelse self.root orelse {
-                const leaf = try self.gpa.create(Node);
-                leaf.* = .{ .rect = self.whole, .kind = .{ .leaf = item } };
-                self.root = leaf;
+                self.root = try self.newLeaf(null, item);
                 return;
             };
+            if (n.kind == .leaf and n.kind.leaf.tabs) return self.joinNode(n, item);
             try self.splitNode(n, item, if (n.rect.h > n.rect.w) .down else .right);
         }
 
@@ -116,11 +137,49 @@ pub fn Tree(comptime T: type) type {
             try self.splitNode(self.find(target) orelse return self.insert(item, null), item, side);
         }
 
+        pub fn join(self: *Self, item: T, target: T) !void {
+            try self.joinNode(self.find(target) orelse return self.insert(item, null), item);
+        }
+
+        fn joinNode(self: *Self, n: *Node, item: T) !void {
+            const g = &n.kind.leaf;
+            try g.items.append(self.gpa, item);
+            g.at = g.items.items.len - 1;
+        }
+
+        pub fn activate(self: *Self, item: T) void {
+            const g = &(self.find(item) orelse return).kind.leaf;
+            g.at = g.indexOf(item).?;
+        }
+
+        pub fn beside(self: *const Self, item: T, step: i32) ?T {
+            const g = &(self.find(item) orelse return null).kind.leaf;
+            const i = @as(i64, @intCast(g.indexOf(item).?)) + step;
+            if (i < 0 or i >= g.items.items.len) return null;
+            return g.items.items[@intCast(i)];
+        }
+
+        pub fn toggle(self: *Self, item: T) !void {
+            const n = self.find(item) orelse return;
+            const g = &n.kind.leaf;
+            if (!g.tabs) {
+                g.tabs = true;
+                return;
+            }
+            g.tabs = false;
+            var last = g.items.items[0];
+            while (n.kind.leaf.items.items.len > 1) {
+                const next = n.kind.leaf.items.items[1];
+                self.remove(next);
+                try self.insert(next, last);
+                last = next;
+            }
+        }
+
         fn splitNode(self: *Self, n: *Node, item: T, side: Dir) !void {
-            const leaf = try self.gpa.create(Node);
-            errdefer self.gpa.destroy(leaf);
             const split = try self.gpa.create(Node);
-            leaf.* = .{ .parent = split, .kind = .{ .leaf = item } };
+            errdefer self.gpa.destroy(split);
+            const leaf = try self.newLeaf(split, item);
             split.* = .{ .parent = n.parent, .rect = n.rect, .kind = .{ .split = .{
                 .axis = side.axis(),
                 .a = if (side.after()) n else leaf,
@@ -141,7 +200,15 @@ pub fn Tree(comptime T: type) type {
 
         pub fn remove(self: *Self, item: T) void {
             const n = self.find(item) orelse return;
+            const g = &n.kind.leaf;
+            if (g.items.items.len > 1) {
+                const i = g.indexOf(item).?;
+                _ = g.items.orderedRemove(i);
+                if (g.at > i or g.at == g.items.items.len) g.at -= 1;
+                return;
+            }
             defer self.gpa.destroy(n);
+            defer g.items.deinit(self.gpa);
             const p = n.parent orelse {
                 self.root = null;
                 return;
@@ -153,10 +220,12 @@ pub fn Tree(comptime T: type) type {
         }
 
         pub fn swap(self: *Self, x: T, y: T) void {
-            const a = self.find(x) orelse return;
-            const b = self.find(y) orelse return;
-            a.kind.leaf = y;
-            b.kind.leaf = x;
+            const a = &(self.find(x) orelse return).kind.leaf;
+            const b = &(self.find(y) orelse return).kind.leaf;
+            const i = a.indexOf(x).?;
+            const j = b.indexOf(y).?;
+            a.items.items[i] = y;
+            b.items.items[j] = x;
         }
 
         pub fn layout(self: *Self, whole: Rect, gap: i32) void {
@@ -193,21 +262,25 @@ pub fn Tree(comptime T: type) type {
         }
 
         pub fn neighbor(self: *const Self, item: T, dir: Dir) ?T {
-            const from = (self.find(item) orelse return null).rect;
-            var best: ?*Node = null;
-            var best_score: i64 = 0;
-            search(self.root.?, from, item, dir, &best, &best_score);
-            return if (best) |b| b.kind.leaf else null;
+            return if (self.nextNode(item, dir)) |b| b.kind.leaf.active() else null;
         }
 
-        fn search(n: *Node, from: Rect, item: T, dir: Dir, best: *?*Node, best_score: *i64) void {
+        fn nextNode(self: *const Self, item: T, dir: Dir) ?*Node {
+            const own = self.find(item) orelse return null;
+            var best: ?*Node = null;
+            var best_score: i64 = 0;
+            search(self.root.?, own.rect, own, dir, &best, &best_score);
+            return best;
+        }
+
+        fn search(n: *Node, from: Rect, own: *Node, dir: Dir, best: *?*Node, best_score: *i64) void {
             switch (n.kind) {
                 .split => |s| {
-                    search(s.a, from, item, dir, best, best_score);
-                    search(s.b, from, item, dir, best, best_score);
+                    search(s.a, from, own, dir, best, best_score);
+                    search(s.b, from, own, dir, best, best_score);
                 },
-                .leaf => |v| {
-                    if (v == item) return;
+                .leaf => {
+                    if (n == own) return;
                     const r = n.rect;
                     const dist: i64 = switch (dir) {
                         .left => from.x - (r.x + r.w),
@@ -235,15 +308,33 @@ pub fn Tree(comptime T: type) type {
         }
 
         pub fn move(self: *Self, item: T, dir: Dir) !bool {
-            const next = self.neighbor(item, dir) orelse return self.moveOut(item, dir);
-            const a = self.find(item).?;
-            const b = self.find(next).?;
-            if (a.parent == b.parent) {
-                self.swap(item, next);
+            const a = self.find(item) orelse return false;
+            const g = &a.kind.leaf;
+            if (g.items.items.len > 1) {
+                if (dir.axis() == .row) if (self.beside(item, if (dir == .right) 1 else -1)) |other| {
+                    self.swap(item, other);
+                    self.activate(item);
+                    return true;
+                };
+                self.remove(item);
+                try self.splitNode(a, item, dir);
                 return true;
             }
+            const b = self.nextNode(item, dir) orelse return self.moveOut(item, dir);
+            const next = b.kind.leaf.active();
+            if (b.kind.leaf.tabs) {
+                self.remove(item);
+                try self.join(item, next);
+                return true;
+            }
+            if (a.parent == b.parent) {
+                std.mem.swap(Group, &a.kind.leaf, &b.kind.leaf);
+                return true;
+            }
+            const tabs = g.tabs;
             self.remove(item);
             try self.insertBeside(item, next, dir.opposite());
+            self.find(item).?.kind.leaf.tabs = tabs;
             return true;
         }
 
@@ -251,8 +342,10 @@ pub fn Tree(comptime T: type) type {
             const n = self.find(item) orelse return false;
             const p = n.parent orelse return false;
             if (p.kind.split.axis == dir.axis() and p.parent == null) return false;
+            const tabs = n.kind.leaf.tabs;
             self.remove(item);
             try self.splitNode(self.root.?, item, dir);
+            self.find(item).?.kind.leaf.tabs = tabs;
             return true;
         }
 
@@ -390,4 +483,61 @@ test "矢印の向きに境目を動かす" {
     t.nudge(2, .right, 101);
     t.layout(area, 10);
     try testing.expectEqual(@as(i32, 600), rectOf(&t, 1).w);
+}
+
+test "束に入れて、並べ替えて、出す" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try t.insert(1, null);
+    t.layout(area, 10);
+    try t.toggle(1);
+    try t.insert(2, 1);
+    try t.insert(3, 1);
+    t.layout(area, 10);
+    try testing.expectEqual(area, rectOf(&t, 1));
+    try testing.expectEqual(@as(u32, 3), t.find(1).?.kind.leaf.active());
+    try testing.expectEqual(@as(?u32, 2), t.beside(3, -1));
+    try testing.expectEqual(@as(?u32, null), t.beside(3, 1));
+    try testing.expect(try t.move(3, .left));
+    try testing.expectEqualSlices(u32, &.{ 1, 3, 2 }, t.find(1).?.kind.leaf.items.items);
+    try testing.expectEqual(@as(u32, 3), t.find(1).?.kind.leaf.active());
+    try testing.expect(try t.move(3, .down));
+    t.layout(area, 10);
+    try testing.expectEqual(@as(i32, 305), rectOf(&t, 3).y);
+    try testing.expectEqual(rectOf(&t, 1), rectOf(&t, 2));
+    try testing.expect(try t.move(3, .up));
+    t.layout(area, 10);
+    try testing.expectEqual(area, rectOf(&t, 3));
+    try testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, t.find(1).?.kind.leaf.items.items);
+}
+
+test "束を解くと並びに戻る" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try t.insert(1, null);
+    t.layout(area, 10);
+    try t.toggle(1);
+    try t.insert(2, 1);
+    try t.insert(3, 1);
+    try t.toggle(2);
+    t.layout(area, 10);
+    try testing.expectEqual(Rect{ .w = 500, .h = 600 }, rectOf(&t, 1));
+    try testing.expectEqual(Rect{ .x = 510, .w = 500, .h = 295 }, rectOf(&t, 2));
+    try testing.expectEqual(Rect{ .x = 510, .y = 305, .w = 500, .h = 295 }, rectOf(&t, 3));
+}
+
+test "束の中のものを閉じる" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    try t.insert(1, null);
+    try t.toggle(1);
+    try t.insert(2, 1);
+    try t.insert(3, 1);
+    t.activate(2);
+    t.remove(1);
+    try testing.expectEqual(@as(u32, 2), t.find(3).?.kind.leaf.active());
+    t.remove(2);
+    try testing.expectEqual(@as(u32, 3), t.find(3).?.kind.leaf.active());
+    t.remove(3);
+    try testing.expect(t.root == null);
 }

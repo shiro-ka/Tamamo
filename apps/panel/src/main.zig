@@ -202,6 +202,11 @@ var card_n: usize = 0;
 var cards_gen: u64 = 0;
 var cards_dirty = false;
 var notes_win: ?*popup.Popup = null;
+
+const tab_h = 30;
+const TabBar = struct { p: *popup.Popup, bar: usize, x: i32, y: i32, w: u32 };
+var tab_bars: [layer.max_tabs]TabBar = undefined;
+var tab_n: usize = 0;
 var notes_inside = false;
 var notes_ns: i64 = 0;
 
@@ -1380,6 +1385,88 @@ fn ringFrame(wins: *layer.Windows, r: RingAt) void {
     dvui.alphaSet(1);
 }
 
+fn dropTabs(from: usize) void {
+    for (tab_bars[from..tab_n]) |b| b.p.destroy(gpa);
+    tab_n = from;
+}
+
+fn syncTabs(shell: *layer.Shell, wins: *layer.Windows) void {
+    for (wins.tabs[0..wins.tabs_n], 0..) |t, i| {
+        const bar = barAt(t.x, t.y);
+        const o = bars[bar].bounds;
+        if (i < tab_n) {
+            const b = &tab_bars[i];
+            if (b.bar == bar) {
+                if (b.x != t.x or b.y != t.y or b.w != t.w) b.p.surf.place(t.x - o.x, t.y - o.y, t.w, tab_h);
+                b.x = t.x;
+                b.y = t.y;
+                b.w = t.w;
+                continue;
+            }
+            dropTabs(i);
+        }
+        const A = layer.Anchor;
+        const p = popup.Popup.create(gpa, io, shell, .{
+            .layer = .bottom,
+            .namespace = "tamamo-panel-tabs",
+            .output = bars[bar].output,
+            .anchor = A.top | A.left,
+            .width = t.w,
+            .height = tab_h,
+            .margin = .{ t.y - o.y, 0, 0, t.x - o.x },
+        }, &wakeLoop, true, 200 + i) orelse return;
+        tab_bars[tab_n] = .{ .p = p, .bar = bar, .x = t.x, .y = t.y, .w = t.w };
+        tab_n += 1;
+    }
+    if (tab_n > wins.tabs_n) dropTabs(wins.tabs_n);
+}
+
+fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
+    if (t.n == 0) return;
+    const active = std.mem.indexOfScalar(u32, t.ids[0..t.n], t.at) orelse 0;
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .mouse or e.evt.mouse.action != .wheel_y) continue;
+        const next = if (e.evt.mouse.action.wheel_y > 0) active -| 1 else @min(active + 1, t.n - 1);
+        if (next != active) if (wins.withId(t.ids[next])) |w| w.activate();
+        e.handled = true;
+    }
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    defer line.deinit();
+    const space = 4;
+    const each = @min(240, (@as(f32, @floatFromInt(t.w)) - space * @as(f32, @floatFromInt(t.n - 1))) / @as(f32, @floatFromInt(t.n)));
+    for (t.ids[0..t.n], 0..) |id, i| {
+        const w = wins.withId(id) orelse continue;
+        const on = i == active;
+        var tab = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .rect = .{ .x = @as(f32, @floatFromInt(i)) * (each + space), .w = each, .h = tab_h }, .background = true, .style = if (on) .highlight else .control, .corners = .all(6) });
+        defer tab.deinit();
+        for (dvui.events()) |*e| {
+            if (e.handled or e.evt != .mouse) continue;
+            const m = e.evt.mouse;
+            if (m.action != .press or m.button != .middle or !tab.data().borderRectScale().r.contains(m.p)) continue;
+            e.handled = true;
+            w.close();
+        }
+        if (each >= 90 and dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(5), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) w.close();
+        var bw: dvui.ButtonWidget = undefined;
+        bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .both, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 8, .w = 4 }, .corners = .all(6) });
+        bw.processEvents();
+        bw.drawBackground();
+        {
+            var inner = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+            defer inner.deinit();
+            const size: dvui.Size = .all(18);
+            if (finder.find(w.iconNameText(), w.appIdText())) |ic| {
+                _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 7 } });
+            } else dvui.labelNoFmt(@src(), firstChar(w.titleText()), .{ .align_x = 0.5 }, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = size, .margin = .{ .w = 7 } });
+            const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
+            if (each >= 70) dvui.labelNoFmt(@src(), title, .{}, .{ .gravity_y = 0.5, .padding = .{}, .font = dvui.themeGet().font_body.withSize(13), .style = if (on) .highlight else .control });
+        }
+        const click = bw.clicked();
+        bw.deinit();
+        if (click and !on) w.activate();
+    }
+}
+
 fn followRing(r: layer.Ring) void {
     if (r.open) {
         if (ring_now) |now| if (now.seq == r.seq) return;
@@ -1696,6 +1783,7 @@ fn createBars(shell: *layer.Shell) void {
 }
 
 fn destroyAll() void {
+    dropTabs(0);
     if (notes_win) |p| p.destroy(gpa);
     notes_win = null;
     cards_dirty = true;
@@ -1753,6 +1841,7 @@ pub fn main(init: std.process.Init) !void {
         if (rebuild) {
             destroyAll();
             createBars(&shell);
+            if (bar_n > 0) syncTabs(&shell, &wins);
             rebuild = false;
             interrupted = false;
         }
@@ -1831,6 +1920,17 @@ pub fn main(init: std.process.Init) !void {
             const nend = try p.win.end(.{});
             wait = @min(wait, p.win.waitTime(nend));
         }
+        for (tab_bars[0..tab_n], 0..) |b, i| {
+            if (i >= wins.tabs_n) break;
+            if (b.p.surf.ack()) |size| _ = c.SDL_SetWindowSize(b.p.window, @intCast(size[0]), @intCast(size[1]));
+            try b.p.win.begin(nstime);
+            for (events[0..n]) |*e| {
+                if (c.SDL_GetWindowFromEvent(e) == b.p.window) _ = try b.p.back.addEvent(&b.p.win, e.*);
+            }
+            tabsFrame(&wins, &wins.tabs[i]);
+            const tend = try b.p.win.end(.{});
+            wait = @min(wait, b.p.win.waitTime(tend));
+        }
         if (cards_dirty) {
             syncNotes(&shell);
             wait = 0;
@@ -1899,6 +1999,9 @@ pub fn main(init: std.process.Init) !void {
         interrupted = try bars[0].p.back.waitEventTimeout(wait);
         wins.pull();
         answer(&wins);
+        const had = tab_n;
+        syncTabs(&shell, &wins);
+        if (tab_n != had) wins.changed = true;
         const changed = wins.changed;
         wins.changed = false;
         for (bars[0..bar_n]) |*b| {

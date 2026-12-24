@@ -202,6 +202,13 @@ pub const Surface = struct {
     closed: bool = false,
     wake: ?*const fn () void = null,
 
+    pub fn place(self: *Surface, left: i32, top: i32, w: u32, h: u32) void {
+        self.request(3, &.{ .{ .i = top }, .{ .i = 0 }, .{ .i = 0 }, .{ .i = left } });
+        self.request(0, &.{ .{ .u = w }, .{ .u = h } });
+        var none_args = [_]Arg{.{ .u = 0 }};
+        _ = wl.marshal(self.surface, 6, null, wl.get_version(self.surface), 0, &none_args);
+    }
+
     pub fn releaseKeyboard(self: *Surface) void {
         self.request(4, &.{.{ .u = 0 }});
         var none_args = [_]Arg{.{ .u = 0 }};
@@ -468,6 +475,8 @@ pub const Windows = struct {
     ask: Ask = .{},
     switcher: Switcher = .{},
     ring: ?Ring = null,
+    tabs: [max_tabs]Tabs = undefined,
+    tabs_n: usize = 0,
     ask_seen: bool = false,
 
     fn notify(self: *Windows) void {
@@ -581,6 +590,7 @@ pub const Windows = struct {
         for (self.list.items) |w| w.seen = false;
         self.switcher.n = 0;
         self.ring = null;
+        self.tabs_n = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
         while (lines.next()) |line| self.applyLine(line) catch continue;
         var i: usize = 0;
@@ -598,6 +608,22 @@ pub const Windows = struct {
 
     pub fn leave(self: *Windows) void {
         self.command("exit", 0);
+    }
+
+    fn applyTabs(self: *Windows, line: []const u8) !void {
+        if (self.tabs_n == max_tabs) return;
+        var it = std.mem.splitScalar(u8, line, '\t');
+        _ = it.first();
+        var n: [3]i32 = undefined;
+        for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
+        var t: Tabs = .{ .x = n[0], .y = n[1], .w = @intCast(@max(1, n[2])), .at = try std.fmt.parseInt(u32, it.next() orelse return error.Short, 10) };
+        while (it.next()) |text| {
+            if (t.n == t.ids.len) break;
+            t.ids[t.n] = try std.fmt.parseInt(u32, text, 10);
+            t.n += 1;
+        }
+        self.tabs[self.tabs_n] = t;
+        self.tabs_n += 1;
     }
 
     fn applyRing(self: *Windows, line: []const u8) !void {
@@ -640,6 +666,7 @@ pub const Windows = struct {
 
     fn applyLine(self: *Windows, line: []const u8) !void {
         if (std.mem.startsWith(u8, line, "ask\t")) return self.applyAsk(line);
+        if (std.mem.startsWith(u8, line, "tabs\t")) return self.applyTabs(line);
         if (std.mem.startsWith(u8, line, "ring\t")) return self.applyRing(line);
         if (std.mem.startsWith(u8, line, "switch\t")) return self.applySwitch(line);
         var it = std.mem.splitScalar(u8, line, '\t');
@@ -778,6 +805,9 @@ fn copySlice(dst: []u8, src: []const u8) void {
     @memset(dst, 0);
     @memcpy(dst[0..n], src[0..n]);
 }
+
+pub const max_tabs = 16;
+pub const Tabs = struct { x: i32, y: i32, w: u32, at: u32, ids: [32]u32 = undefined, n: usize = 0 };
 
 pub const Ring = struct {
     pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher };

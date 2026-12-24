@@ -17,6 +17,7 @@ const Mods = river.SeatV1.Modifiers;
 
 const gap = 8;
 const border = 2;
+const tab_bar = 34;
 const space_count = 9;
 const nudge_px = 40;
 const no_display = 3;
@@ -272,6 +273,7 @@ const Action = union(enum) {
     nudge: Dir,
     mode: Mode,
     close,
+    toggle_tabs,
     turn,
     toggle_tiling,
     toggle_float,
@@ -305,6 +307,7 @@ const binds = [_]Bind{
     .{ 'q', super, .close },
     .{ 0xffc1, alt, .close },
     .{ 'o', super, .turn },
+    .{ 's', super, .toggle_tabs },
     .{ 'y', super, .toggle_tiling },
     .{ 'g', super, .toggle_float },
     .{ 'm', super, .maximize },
@@ -471,6 +474,20 @@ fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
     };
 }
 
+fn publishTabs(n: *const tree.Tree(*Window).Node) !void {
+    switch (n.kind) {
+        .split => |s| {
+            try publishTabs(s.a);
+            try publishTabs(s.b);
+        },
+        .leaf => |g| if (g.tabs) {
+            try snapshot.print(gpa, "tabs\t{d}\t{d}\t{d}\t{d}", .{ n.rect.x, n.rect.y, n.rect.w, g.active().id });
+            for (g.items.items) |w| try snapshot.print(gpa, "\t{d}", .{w.id});
+            try snapshot.append(gpa, '\n');
+        },
+    }
+}
+
 fn publish() !void {
     snapshot.clearRetainingCapacity();
     if (current) |o| try snapshot.print(gpa, "ask\t{d}\t{s}\t{d}\t{d}\n", .{ ask_seq, @tagName(asked_for), o.rect.x + @divTrunc(o.rect.w, 2), o.rect.y + @divTrunc(o.rect.h, 2) });
@@ -480,6 +497,7 @@ fn publish() !void {
         for (v.items) |it| try snapshot.print(gpa, "\t{s}", .{@tagName(it)});
         try snapshot.append(gpa, '\n');
     }
+    for (outputs.items) |o| if (o.space().tiles.root) |root| try publishTabs(root);
     if (switching.n > 0) {
         try snapshot.print(gpa, "switch\t{d}", .{switching.at});
         for (switching.ids[0..switching.n]) |id| try snapshot.print(gpa, "\t{d}", .{id});
@@ -1318,7 +1336,10 @@ fn act(action: Action) !void {
     const w = s.top();
     switch (action) {
         .focus => |d| {
-            if (w) |x| if (s.tiles.neighbor(x, d)) |n| return focus(n);
+            if (w) |x| {
+                if (d == .left or d == .right) if (s.tiles.beside(x, if (d == .right) 1 else -1)) |n| return focus(n);
+                if (s.tiles.neighbor(x, d)) |n| return focus(n);
+            }
             if (beside(o, d)) |n| current = n;
         },
         .move => |d| if (w) |x| {
@@ -1365,6 +1386,7 @@ fn act(action: Action) !void {
             x.want_close = true;
         },
         .turn => if (w) |x| s.tiles.turn(x),
+        .toggle_tabs => if (w) |x| try s.tiles.toggle(x),
         .toggle_tiling => {
             s.tiling = !s.tiling;
             for (s.stack.items) |x| {
@@ -1489,12 +1511,17 @@ fn runOp(s: *Seat) !void {
         if (drop == w) drop = null;
         if (op.released) {
             if (drop) |target| {
-                const side = dropSide(target.rect, x, y);
+                const side = if (y < target.rect.y) null else dropSide(target.rect, x, y);
                 if (side) |d| {
                     w.space.forget(w);
                     w.space = target.space;
                     try target.space.stack.append(gpa, w);
                     try target.space.tiles.insertBeside(w, target, d);
+                } else if (target.space.tiles.find(target).?.kind.leaf.tabs) {
+                    w.space.forget(w);
+                    w.space = target.space;
+                    try target.space.stack.append(gpa, w);
+                    try target.space.tiles.join(w, target);
                 } else if (target.space == w.space) {
                     w.space.tiles.swap(w, target);
                 }
@@ -1531,7 +1558,7 @@ fn outputAt(x: i32, y: i32) ?*Output {
 }
 
 fn tileAt(s: *Space, x: i32, y: i32) ?*Window {
-    for (s.stack.items) |w| if (w.isTiled() and w.rect.contains(x, y)) return w;
+    for (s.stack.items) |w| if (s.tiles.find(w)) |n| if (n.kind.leaf.active() == w and n.rect.contains(x, y)) return w;
     return null;
 }
 
@@ -1705,11 +1732,12 @@ fn arrange(o: *Output) void {
             w.fullscreen = false;
         }
     };
+    if (s.top()) |t| s.tiles.activate(t);
     s.tiles.layout(a.inset(gap), gap);
     for (s.stack.items) |w| {
         if (w.minimized) continue;
-        w.visible = true;
         const tiled = s.tiles.find(w);
+        w.visible = tiled == null or w.maximized or w.fullscreen or tiled.?.kind.leaf.active() == w;
         if (w.fullscreen) {
             if (w.told_full != o) {
                 w.obj.informFullscreen();
@@ -1738,7 +1766,11 @@ fn arrange(o: *Output) void {
             propose(w, a.w, a.h);
         } else if (tiled) |n| {
             w.rect = n.rect;
-            const r = n.rect.inset(border);
+            if (n.kind.leaf.tabs) {
+                w.rect.y += tab_bar;
+                w.rect.h = @max(1, w.rect.h - tab_bar);
+            }
+            const r = w.rect.inset(border);
             propose(w, r.w, r.h);
         } else if (w.float_known) {
             w.rect = w.float;
