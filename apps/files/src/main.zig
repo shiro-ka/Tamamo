@@ -6,6 +6,7 @@ const fileops = @import("fileops.zig");
 const archive = @import("archive.zig");
 const apps = @import("apps.zig");
 const thumbs = @import("thumbs.zig");
+const clip = @import("clip.zig");
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
@@ -101,13 +102,6 @@ const Props = struct {
     thread: ?std.Thread = null,
 };
 
-const Clip = struct {
-    dir: []u8,
-    names: [][]u8,
-    is_dirs: []bool,
-    cut: bool,
-};
-
 const Job = struct {
     progress: fileops.Progress = .{},
     finished: std.atomic.Value(bool) = .init(false),
@@ -120,7 +114,7 @@ const Job = struct {
     cut: bool,
     kind: enum { transfer, extract, pack } = .transfer,
     text: []u8 = &.{},
-    keep_clip: bool = false,
+    from_clip: ?u64 = null,
     created: std.ArrayList([]u8) = .empty,
     win: *dvui.Window,
     thread: std.Thread = undefined,
@@ -179,7 +173,6 @@ var dir_changed: std.atomic.Value(bool) = .init(false);
 var filter_on = false;
 var filter_focus = false;
 var name_select_len: usize = 0;
-var clip: ?Clip = null;
 var job: ?*Job = null;
 var show_hidden = false;
 var sort_key: SortKey = .name;
@@ -1719,100 +1712,116 @@ fn freeNames(alloc: std.mem.Allocator, names: [][]u8) void {
     alloc.free(names);
 }
 
+fn placedData(data: ?*anyopaque, mime: [*c]const u8, size: [*c]usize) callconv(.c) ?*const anyopaque {
+    size.* = 0;
+    const d: *const clip.Data = @ptrCast(@alignCast(data orelse return null));
+    const bytes = d.get(std.mem.span(mime orelse return null)) orelse return null;
+    size.* = bytes.len;
+    return bytes.ptr;
+}
+
+fn placedGone(data: ?*anyopaque) callconv(.c) void {
+    const d: *clip.Data = @ptrCast(@alignCast(data orelse return));
+    d.deinit(job_gpa);
+    job_gpa.destroy(d);
+}
+
 fn setClip(gpa: std.mem.Allocator, cut: bool) !void {
-    if (view != .folder) return;
-    const count = markedCount();
-    if (count == 0) return;
-    clearClip(gpa);
-    const dir = try gpa.dupe(u8, current_path);
-    errdefer gpa.free(dir);
-    const names = try gpa.alloc([]u8, count);
-    var filled: usize = 0;
-    errdefer {
-        for (names[0..filled]) |n| gpa.free(n);
-        gpa.free(names);
-    }
-    const is_dirs = try gpa.alloc(bool, count);
-    errdefer gpa.free(is_dirs);
-    for (marks.items, 0..) |m, i| {
-        if (!m) continue;
-        names[filled] = try gpa.dupe(u8, entries.items[i].name);
-        is_dirs[filled] = entries.items[i].is_dir;
-        filled += 1;
-    }
-    clip = .{ .dir = dir, .names = names, .is_dirs = is_dirs, .cut = cut };
+    if (view != .folder or markedCount() == 0) return;
+    var names = try markedNames(gpa);
+    defer names.deinit(gpa);
+    const d = try job_gpa.create(clip.Data);
+    d.* = clip.Data.make(job_gpa, current_path, names.items, cut) catch |err| {
+        job_gpa.destroy(d);
+        return err;
+    };
+    var mimes = [_][*c]const u8{ clip.uris, clip.gnome, clip.kde, clip.texts[0], clip.texts[1], clip.texts[2] };
+    if (!sdl.SDL_SetClipboardData(placedData, placedGone, d, &mimes, mimes.len)) return error.NoClipboard;
     showInfo(if (cut) "切り取りました" else "コピーしました");
 }
 
-fn clearClip(gpa: std.mem.Allocator) void {
-    if (clip) |c| {
-        gpa.free(c.dir);
-        freeNames(gpa, c.names);
-        gpa.free(c.is_dirs);
-    }
-    clip = null;
+fn dropClip() void {
+    var mimes = [_][*c]const u8{clip.mark};
+    _ = sdl.SDL_SetClipboardData(placedData, null, null, &mimes, mimes.len);
+}
+
+fn readClip(gpa: std.mem.Allocator, mime: [:0]const u8) ?[]u8 {
+    if (!sdl.SDL_HasClipboardData(mime)) return null;
+    var len: usize = 0;
+    const data = sdl.SDL_GetClipboardData(mime, &len) orelse return null;
+    defer sdl.SDL_free(data);
+    return gpa.dupe(u8, @as([*]const u8, @ptrCast(data))[0..len]) catch null;
+}
+
+fn readClipFiles(gpa: std.mem.Allocator) ?[]u8 {
+    return readClip(gpa, clip.uris) orelse readClip(gpa, clip.gnome);
+}
+
+fn canPaste() bool {
+    return sdl.SDL_HasClipboardData(clip.uris) or sdl.SDL_HasClipboardData(clip.gnome);
 }
 
 fn paste() !void {
     if (view != .folder) return;
-    try pasteTo(current_path, false);
+    const gpa = dvui.currentWindow().gpa;
+    const text = readClipFiles(gpa) orelse return;
+    defer gpa.free(text);
+    const from_gnome = readClip(gpa, clip.gnome);
+    defer if (from_gnome) |t| gpa.free(t);
+    const from_kde = readClip(gpa, clip.kde);
+    defer if (from_kde) |t| gpa.free(t);
+    const paths = try clip.parse(gpa, text);
+    defer clip.freePaths(gpa, paths);
+    if (paths.len == 0) return;
+    try sendPaths(gpa, paths, current_path, clip.isCut(from_gnome, from_kde), std.hash.Wyhash.hash(0, text));
+}
+
+fn finishClip(gpa: std.mem.Allocator, hash: u64) void {
+    const text = readClipFiles(gpa) orelse return;
+    defer gpa.free(text);
+    if (std.hash.Wyhash.hash(0, text) == hash) dropClip();
 }
 
 fn sendToOther(gpa: std.mem.Allocator, cut: bool) !void {
     const other = split_pane orelse return;
-    if (view != .folder or other.view != .folder or markedCount() == 0) return;
-    if (job != null) return error.Busy;
-    if (std.mem.eql(u8, other.current_path, current_path)) return;
-    const saved = clip;
-    clip = null;
-    defer {
-        clearClip(gpa);
-        clip = saved;
-    }
-    try setClip(gpa, cut);
-    try pasteTo(other.current_path, true);
+    if (other.view != .folder) return;
+    try dropMarked(gpa, other.current_path, cut);
 }
 
-fn pasteTo(dest: []const u8, keep_clip: bool) !void {
-    const c = clip orelse return;
+fn transfer(gpa: std.mem.Allocator, dir: []const u8, names: []const []const u8, is_dirs: []const bool, dest: []const u8, cut: bool, from_clip: ?u64) !void {
     if (job != null) return error.Busy;
-    const gpa = dvui.currentWindow().gpa;
-    if (c.cut and std.mem.eql(u8, c.dir, dest)) {
-        clearClip(gpa);
-        return;
-    }
-    for (c.names, c.is_dirs) |name, is_dir| {
+    for (names, is_dirs) |name, is_dir| {
         if (!is_dir) continue;
-        const src_full = try std.fs.path.join(gpa, &.{ c.dir, name });
+        const src_full = try std.fs.path.join(gpa, &.{ dir, name });
         defer gpa.free(src_full);
         if (fileops.isInside(src_full, dest)) return error.IntoItself;
     }
 
     const j = try job_gpa.create(Job);
     errdefer job_gpa.destroy(j);
-    const src_dir = try job_gpa.dupe(u8, c.dir);
+    const src_dir = try job_gpa.dupe(u8, dir);
     errdefer job_gpa.free(src_dir);
     const dst_dir = try job_gpa.dupe(u8, dest);
     errdefer job_gpa.free(dst_dir);
-    const names = try job_gpa.alloc([]u8, c.names.len);
+    const own = try job_gpa.alloc([]u8, names.len);
     var filled: usize = 0;
     errdefer {
-        for (names[0..filled]) |n| job_gpa.free(n);
-        job_gpa.free(names);
+        for (own[0..filled]) |n| job_gpa.free(n);
+        job_gpa.free(own);
     }
-    for (c.names) |name| {
-        names[filled] = try job_gpa.dupe(u8, name);
+    for (names) |name| {
+        own[filled] = try job_gpa.dupe(u8, name);
         filled += 1;
     }
-    const is_dirs = try job_gpa.dupe(bool, c.is_dirs);
-    errdefer job_gpa.free(is_dirs);
+    const dirs = try job_gpa.dupe(bool, is_dirs);
+    errdefer job_gpa.free(dirs);
     j.* = .{
         .src_dir = src_dir,
         .dst_dir = dst_dir,
-        .names = names,
-        .is_dirs = is_dirs,
-        .cut = c.cut,
-        .keep_clip = keep_clip,
+        .names = own,
+        .is_dirs = dirs,
+        .cut = cut,
+        .from_clip = from_clip,
         .win = dvui.currentWindow(),
     };
     j.thread = try std.Thread.spawn(.{}, runJob, .{j});
@@ -1828,7 +1837,6 @@ fn deinit(win: *dvui.Window) void {
         job = null;
         freeJob(j);
     }
-    clearClip(gpa);
     stopThumbs();
     gpa.free(watch_path);
     watch_path = &.{};
@@ -1949,7 +1957,7 @@ fn finishJob(gpa: std.mem.Allocator) void {
     job = null;
     defer freeJob(j);
 
-    if (j.failure == null and j.kind == .transfer and j.cut and !j.keep_clip) clearClip(gpa);
+    if (j.failure == null and j.cut) if (j.from_clip) |hash| finishClip(gpa, hash);
     const here = view == .folder and (std.mem.eql(u8, current_path, j.dst_dir) or (j.cut and std.mem.eql(u8, current_path, j.src_dir)));
     if (here and mode == .browse) {
         const keep: []const []const u8 = if (std.mem.eql(u8, current_path, j.dst_dir)) @ptrCast(j.created.items) else &.{};
@@ -2072,7 +2080,7 @@ fn contextEntries(buf: *[19]MenuEntry) []const MenuEntry {
         .{ .ok = view == .folder and marked == 1, .text = "名前を変える", .action = .rename },
         .{ .ok = view == .folder and marked > 0, .text = "コピー", .action = .copy },
         .{ .ok = view == .folder and marked > 0, .text = "切り取り", .action = .cut },
-        .{ .ok = view == .folder and clip != null, .text = "貼り付け", .action = .paste },
+        .{ .ok = view == .folder and canPaste(), .text = "貼り付け", .action = .paste },
         .{ .ok = view == .folder and marked > 0 and split_pane != null, .text = "もう片方へコピー", .action = .copy_other },
         .{ .ok = view == .folder and marked > 0 and split_pane != null, .text = "もう片方へ移動", .action = .move_other },
         .{ .ok = view == .folder and archivesMarked(), .text = "ここに展開", .action = .extract },
@@ -2434,6 +2442,7 @@ fn sdlWatch(_: ?*anyopaque, ev: [*c]sdl.SDL_Event) callconv(.c) bool {
             }
             ext_hover = null;
         },
+        sdl.SDL_EVENT_CLIPBOARD_UPDATE => {},
         else => return true,
     }
     dvui.refresh(win, @src(), null);
@@ -2445,35 +2454,37 @@ fn naturalToPhysical(p: dvui.Point.Natural) dvui.Point.Physical {
     return .{ .x = p.x * k, .y = p.y * k };
 }
 
-fn sendPaths(gpa: std.mem.Allocator, dir: []const u8, names: []const []const u8, is_dirs: []const bool, dest: []const u8, cut: bool) !void {
-    if (job != null) return error.Busy;
-    if (std.mem.eql(u8, dir, dest)) return;
-    const saved = clip;
-    clip = null;
-    defer {
-        clearClip(gpa);
-        clip = saved;
+fn sendPaths(gpa: std.mem.Allocator, paths: []const []const u8, dest: []const u8, cut: bool, from_clip: ?u64) !void {
+    const first = std.fs.path.dirname(paths[0]) orelse return;
+    const together = for (paths) |p| {
+        if (!std.mem.eql(u8, std.fs.path.dirname(p) orelse "", first)) break false;
+    } else true;
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    var dirs: std.ArrayList(bool) = .empty;
+    defer dirs.deinit(gpa);
+    var stay = false;
+    for (paths) |p| {
+        const dir = std.fs.path.dirname(p) orelse continue;
+        if ((cut or from_clip == null) and std.mem.eql(u8, dir, dest)) {
+            stay = true;
+            continue;
+        }
+        const st = std.Io.Dir.cwd().statFile(dvui.io, p, .{}) catch
+            std.Io.Dir.cwd().statFile(dvui.io, p, .{ .follow_symlinks = false }) catch continue;
+        try names.append(gpa, if (together) std.fs.path.basename(p) else p[1..]);
+        try dirs.append(gpa, st.kind == .directory);
     }
-    const d = try gpa.dupe(u8, dir);
-    errdefer gpa.free(d);
-    const ns = try gpa.alloc([]u8, names.len);
-    var filled: usize = 0;
-    errdefer {
-        for (ns[0..filled]) |n| gpa.free(n);
-        gpa.free(ns);
+    if (names.items.len == 0) {
+        if (!stay) return error.FileNotFound;
+        if (from_clip) |hash| finishClip(gpa, hash);
+        return;
     }
-    const ds = try gpa.dupe(bool, is_dirs);
-    errdefer gpa.free(ds);
-    for (names) |n| {
-        ns[filled] = try gpa.dupe(u8, n);
-        filled += 1;
-    }
-    clip = .{ .dir = d, .names = ns, .is_dirs = ds, .cut = cut };
-    try pasteTo(dest, true);
+    try transfer(gpa, if (together) first else "/", names.items, dirs.items, dest, cut, from_clip);
 }
 
 fn dropMarked(gpa: std.mem.Allocator, dest: []const u8, cut: bool) !void {
-    if (view != .folder or markedCount() == 0) return;
+    if (view != .folder or markedCount() == 0 or std.mem.eql(u8, current_path, dest)) return;
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(gpa);
     var dirs: std.ArrayList(bool) = .empty;
@@ -2483,25 +2494,12 @@ fn dropMarked(gpa: std.mem.Allocator, dest: []const u8, cut: bool) !void {
         try names.append(gpa, entries.items[i].name);
         try dirs.append(gpa, entries.items[i].is_dir);
     }
-    try sendPaths(gpa, current_path, names.items, dirs.items, dest, cut);
+    try transfer(gpa, current_path, names.items, dirs.items, dest, cut, null);
 }
 
 fn dropExternal(gpa: std.mem.Allocator, dest: []const u8, cut: bool) !void {
     if (ext_paths.items.len == 0) return;
-    const dir = std.fs.path.dirname(ext_paths.items[0]) orelse return;
-    var names: std.ArrayList([]const u8) = .empty;
-    defer names.deinit(gpa);
-    var dirs: std.ArrayList(bool) = .empty;
-    defer dirs.deinit(gpa);
-    for (ext_paths.items) |p| {
-        const d = std.fs.path.dirname(p) orelse continue;
-        if (!std.mem.eql(u8, d, dir)) continue;
-        const st = std.Io.Dir.cwd().statFile(dvui.io, p, .{}) catch continue;
-        try names.append(gpa, std.fs.path.basename(p));
-        try dirs.append(gpa, st.kind == .directory);
-    }
-    if (names.items.len == 0) return;
-    try sendPaths(gpa, dir, names.items, dirs.items, dest, cut);
+    try sendPaths(gpa, ext_paths.items, dest, cut, null);
 }
 
 fn setDropDest(gpa: std.mem.Allocator, path: []const u8, hint: DropHint) void {
@@ -2970,7 +2968,7 @@ fn frame() !dvui.App.Result {
                             if (dvui.button(@src(), "切り取り", .{}, .{ .font = small })) action = .cut;
                             if (dvui.button(@src(), "ゴミ箱へ", .{}, .{ .font = small })) action = .trash;
                         }
-                        if (clip != null and job == null) {
+                        if (job == null and canPaste()) {
                             if (dvui.button(@src(), "貼り付け", .{}, .{ .font = small })) action = .paste;
                         }
                     },

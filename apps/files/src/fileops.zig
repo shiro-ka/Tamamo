@@ -181,7 +181,7 @@ pub fn isInside(parent: []const u8, child: []const u8) bool {
 }
 
 pub fn copyInto(gpa: std.mem.Allocator, io: Io, src_dir: Dir, name: []const u8, dst_dir: Dir, is_dir: bool, progress: ?*Progress) ![]u8 {
-    const dst_name = try freeName(gpa, io, dst_dir, name, is_dir);
+    const dst_name = try freeName(gpa, io, dst_dir, std.fs.path.basename(name), is_dir);
     errdefer gpa.free(dst_name);
     copyTree(io, src_dir, name, dst_dir, dst_name, 0, progress) catch |err| {
         dst_dir.deleteTree(io, dst_name) catch {};
@@ -191,7 +191,7 @@ pub fn copyInto(gpa: std.mem.Allocator, io: Io, src_dir: Dir, name: []const u8, 
 }
 
 pub fn moveInto(gpa: std.mem.Allocator, io: Io, src_dir: Dir, name: []const u8, dst_dir: Dir, is_dir: bool, progress: ?*Progress) ![]u8 {
-    const dst_name = try freeName(gpa, io, dst_dir, name, is_dir);
+    const dst_name = try freeName(gpa, io, dst_dir, std.fs.path.basename(name), is_dir);
     errdefer gpa.free(dst_name);
     src_dir.rename(name, dst_dir, dst_name, io) catch |err| switch (err) {
         error.CrossDevice => {
@@ -268,7 +268,7 @@ pub const TrashItem = struct {
     }
 };
 
-fn percentDecode(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+pub fn percentDecode(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var i: usize = 0;

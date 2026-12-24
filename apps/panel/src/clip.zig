@@ -95,7 +95,7 @@ const manager_interface: Interface = .{
 
 const mark = "application/x-tamamo-clipboard";
 const secret = "x-kde-passwordManagerHint";
-const kept = [_][:0]const u8{ "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "text/html", "text/uri-list", "image/png" };
+const kept = [_][:0]const u8{ "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "text/html", "text/uri-list", "x-special/gnome-copied-files", "application/x-kde-cutselection", "image/png" };
 const texts = 3;
 const max_part = 32 << 20;
 const max_total = 96 << 20;
