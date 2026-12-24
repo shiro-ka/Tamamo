@@ -63,6 +63,7 @@ var asked_ns: i128 = 0;
 var message: []const u8 = "";
 var filter_buf: [128]u8 = @splat(0);
 var mouse_in = false;
+var samples: u32 = 0;
 var stale = true;
 
 fn init(win: *dvui.Window) !void {
@@ -91,6 +92,7 @@ fn sync() !void {
         defer watch.unlock();
         if (watch.version != seen) {
             seen = watch.version;
+            samples +|= 1;
             _ = arena.reset(.retain_capacity);
             items = &.{};
             list = &.{};
@@ -123,7 +125,7 @@ fn arrange() !void {
         try order.append(a, i);
     }
     std.mem.sort(usize, order.items, {}, before);
-    if (mouse_in and rank.count() > 0) std.mem.sort(usize, order.items, {}, struct {
+    if (mouse_in and samples > 3 and rank.count() > 0) std.mem.sort(usize, order.items, {}, struct {
         fn f(_: void, x: usize, y: usize) bool {
             const last = std.math.maxInt(usize);
             return (rank.get(list[x].key) orelse last) < (rank.get(list[y].key) orelse last);
