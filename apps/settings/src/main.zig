@@ -7,6 +7,7 @@ const sound = @import("sound.zig");
 const network = @import("network.zig");
 const bluetooth = @import("bluetooth.zig");
 const ring = @import("ring.zig");
+const desk = @import("desk.zig");
 
 const sdl = dvui.backend.c;
 
@@ -27,6 +28,7 @@ const Page = enum {
     network,
     bluetooth,
     ring,
+    desk,
     panel,
 
     fn label(self: Page) []const u8 {
@@ -36,6 +38,7 @@ const Page = enum {
             .network => "ネットワーク",
             .bluetooth => "Bluetooth",
             .ring => "リング",
+            .desk => "デスクトップ",
             .panel => "パネル",
         };
     }
@@ -73,7 +76,7 @@ fn init(win: *dvui.Window) !void {
     run.gpa = std.heap.c_allocator;
     run.io = dvui.io;
     run.window = win;
-    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null });
+    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null });
     run.show(@backingInt(page));
 }
 
@@ -129,6 +132,7 @@ fn frame() !dvui.App.Result {
         .network => network.frame(gpa),
         .bluetooth => bluetooth.frame(gpa),
         .ring => ring.frame(gpa),
+        .desk => desk.frame(gpa),
         .panel => {},
     }
     return .ok;

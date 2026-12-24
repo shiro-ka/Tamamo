@@ -397,7 +397,7 @@ const Walls = struct {
             };
             const w = &self.items[self.len];
             w.* = .{ .win = win, .surf = @as(layer.Surface, undefined), .rect = .{ .x0 = b.x, .y0 = b.y, .x1 = b.x + b.w, .y1 = b.y + b.h } };
-            if (!sh.wrap(surface, .{ .layer = .bottom, .namespace = "tamamo-tank", .output = output, .click_through = true }, &w.surf.?)) {
+            if (!sh.wrap(surface, .{ .layer = if (onTamamo()) .background else .bottom, .namespace = "tamamo-tank", .output = output, .click_through = true }, &w.surf.?)) {
                 c.SDL_DestroyWindow(win);
                 continue;
             }
@@ -414,6 +414,11 @@ const Walls = struct {
         self.len = 0;
     }
 };
+
+fn onTamamo() bool {
+    const name = std.c.getenv("XDG_CURRENT_DESKTOP") orelse return false;
+    return std.mem.indexOf(u8, std.mem.span(name), "tamamo") != null;
+}
 
 fn wallWindow(w: c_int, h: c_int) ?*c.SDL_Window {
     const props = c.SDL_CreateProperties();

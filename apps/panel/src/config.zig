@@ -113,6 +113,13 @@ pub fn color(text: ?[]const u8) ?[4]u8 {
     return out;
 }
 
+pub fn watched(arena: std.mem.Allocator, io: std.Io, home: []const u8) []const u8 {
+    const panel = readSource(arena, io, home) orelse "";
+    const other = std.fs.path.join(arena, &.{ home, ".config/tamamo/widgets.zon" }) catch return panel;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, other, arena, .limited(1 << 16)) catch return panel;
+    return std.mem.concat(arena, u8, &.{ panel, "\x00", text }) catch panel;
+}
+
 pub const Watcher = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -138,7 +145,7 @@ pub const Watcher = struct {
             self.io.sleep(.fromMilliseconds(700), .awake) catch {};
             var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
             defer arena_state.deinit();
-            const now: []const u8 = readSource(arena_state.allocator(), self.io, self.home) orelse "";
+            const now = watched(arena_state.allocator(), self.io, self.home);
             if (std.mem.eql(u8, now, self.last)) continue;
             const copy = self.gpa.dupe(u8, now) catch continue;
             self.gpa.free(self.last);

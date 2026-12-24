@@ -6,6 +6,8 @@ const icons = @import("icons.zig");
 const pins = @import("pins.zig");
 const popup = @import("popup.zig");
 const tray_mod = @import("tray.zig");
+const widgets = @import("tamamo_widgets");
+const timer_mod = @import("timer.zig");
 const config = @import("config.zig");
 const preview = @import("preview.zig");
 const notify = @import("notify.zig");
@@ -202,6 +204,14 @@ var card_n: usize = 0;
 var cards_gen: u64 = 0;
 var cards_dirty = false;
 var notes_win: ?*popup.Popup = null;
+
+var timer: timer_mod.Timer = .{};
+var timer_win: ?*popup.Popup = null;
+var timer_at: [2]i32 = .{ 0, 0 };
+var timer_from: [2]i32 = .{ 0, 0 };
+var timer_ghost: ?*popup.Popup = null;
+var ghost_frames: u32 = 0;
+var ghost_until: i128 = 0;
 
 const tab_h = 30;
 const TabBar = struct { p: *popup.Popup, bar: usize, x: i32, y: i32, w: u32 };
@@ -1385,6 +1395,79 @@ fn ringFrame(wins: *layer.Windows, r: RingAt) void {
     dvui.alphaSet(1);
 }
 
+fn deskArea() [4]i32 {
+    const o = bars[0].bounds;
+    const e = edge();
+    return switch (set.side) {
+        .left => .{ e, 0, o.w - e, o.h },
+        .right => .{ 0, 0, o.w - e, o.h },
+        .top => .{ 0, e, o.w, o.h - e },
+        .bottom => .{ 0, 0, o.w, o.h - e },
+    };
+}
+
+fn loadWidgets() void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    timer.set = widgets.load(arena.allocator(), io, home).timer;
+}
+
+fn saveWidgets() void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const d = deskArea();
+    timer.set.x = widgets.partOf(timer_at[0] - d[0], d[2], timer_mod.size);
+    timer.set.y = widgets.partOf(timer_at[1] - d[1], d[3], timer_mod.size);
+    var all = widgets.load(arena.allocator(), io, home);
+    all.timer = timer.set;
+    widgets.save(arena.allocator(), io, home, all) catch {};
+}
+
+fn syncTimer(shell: *layer.Shell, wins: *const layer.Windows) void {
+    if (!timer.set.on or wins.remote == null) {
+        if (timer_win) |p| p.destroy(gpa);
+        timer_win = null;
+        return;
+    }
+    if (timer.grab != null or timer_ghost != null) return;
+    const d = deskArea();
+    const at: [2]i32 = .{ d[0] + widgets.placed(timer.set.x, d[2], timer_mod.size), d[1] + widgets.placed(timer.set.y, d[3], timer_mod.size) };
+    if (timer_win) |p| {
+        if (!std.meta.eql(at, timer_at)) p.surf.place(at[0], at[1], timer_mod.size, timer_mod.size);
+        timer_at = at;
+        return;
+    }
+    timer_at = at;
+    const A = layer.Anchor;
+    timer_win = popup.Popup.create(gpa, io, shell, .{
+        .layer = .bottom,
+        .namespace = "tamamo-panel-timer",
+        .output = bars[0].output,
+        .anchor = A.top | A.left,
+        .width = timer_mod.size,
+        .height = timer_mod.size,
+        .margin = .{ at[1], 0, 0, at[0] },
+    }, &wakeLoop, true, 108);
+}
+
+fn timerHidden(wins: *const layer.Windows) bool {
+    const o = bars[0].bounds;
+    const x = o.x + timer_at[0];
+    const y = o.y + timer_at[1];
+    for (wins.list.items) |w| {
+        if (!w.here or w.minimized) continue;
+        if (w.x <= x and w.y <= y and w.x + @as(i32, @intCast(w.w)) >= x + timer_mod.size and w.y + @as(i32, @intCast(w.h)) >= y + timer_mod.size) return true;
+    }
+    return false;
+}
+
+fn ringTimer() void {
+    var buf: [160]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, "notify-send -a タイマー -i alarm-symbolic 時間です {d}分たちました", .{@divTrunc(timer.whole + 30 * std.time.ns_per_s, 60 * std.time.ns_per_s)}) catch return;
+    pins.launch(io, .{ .id = "timer", .path = "", .exec = text });
+    if (timer.set.sound) pins.launch(io, .{ .id = "timer", .path = "", .exec = "pw-play /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga" });
+}
+
 fn dropTabs(from: usize) void {
     for (tab_bars[from..tab_n]) |b| b.p.destroy(gpa);
     tab_n = from;
@@ -1783,6 +1866,11 @@ fn createBars(shell: *layer.Shell) void {
 }
 
 fn destroyAll() void {
+    if (timer_ghost) |p| p.destroy(gpa);
+    timer_ghost = null;
+    timer.grab = null;
+    if (timer_win) |p| p.destroy(gpa);
+    timer_win = null;
     dropTabs(0);
     if (notes_win) |p| p.destroy(gpa);
     notes_win = null;
@@ -1828,7 +1916,12 @@ pub fn main(init: std.process.Init) !void {
     loaded = config.load(gpa, init.io, home);
     set = loaded.?.settings;
     pinned = pins.load(gpa, init.io, home, set.pins);
-    watcher = config.Watcher.start(gpa, init.io, home, loaded.?.source, &wakeLoop);
+    loadWidgets();
+    {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        watcher = config.Watcher.start(gpa, init.io, home, config.watched(arena.allocator(), init.io, home), &wakeLoop);
+    }
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
     if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop) else center = notify.Center.start(gpa, init.io, &wakeLoop);
     tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
@@ -1841,7 +1934,10 @@ pub fn main(init: std.process.Init) !void {
         if (rebuild) {
             destroyAll();
             createBars(&shell);
-            if (bar_n > 0) syncTabs(&shell, &wins);
+            if (bar_n > 0) {
+                syncTabs(&shell, &wins);
+                syncTimer(&shell, &wins);
+            }
             rebuild = false;
             interrupted = false;
         }
@@ -1873,6 +1969,7 @@ pub fn main(init: std.process.Init) !void {
         }
 
         if (watcher) |w| if (w.take()) {
+            loadWidgets();
             const next = config.load(gpa, io, home);
             const same = config.sameLook(gpa, set, next.settings);
             gpa.free(pinned);
@@ -1919,6 +2016,59 @@ pub fn main(init: std.process.Init) !void {
             notesFrame();
             const nend = try p.win.end(.{});
             wait = @min(wait, p.win.waitTime(nend));
+        }
+        if (timer.finished(nowNs())) ringTimer();
+        if (timer.nextTick(nowNs())) |left| {
+            const until = if (timerHidden(&wins)) timer.ends - nowNs() else left;
+            wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(until, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32) - 1))));
+        }
+        if (timer_win) |p| {
+            if (p.surf.ack()) |size| _ = c.SDL_SetWindowSize(p.window, @intCast(size[0]), @intCast(size[1]));
+            try p.win.begin(nstime);
+            for (events[0..n]) |*e| {
+                if (c.SDL_GetWindowFromEvent(e) == p.window) _ = try p.back.addEvent(&p.win, e.*);
+            }
+            const did = timer.frame(nowNs(), timer_ghost == null or ghost_until != 0 or ghost_frames < 2);
+            const tend = try p.win.end(.{});
+            wait = @min(wait, p.win.waitTime(tend));
+            if (did.grabbed) timer_from = timer_at;
+            if (did.moved) |d| if (timer_ghost != null or @abs(d[0]) + @abs(d[1]) > 4) {
+                const area = deskArea();
+                timer_at[0] = std.math.clamp(timer_from[0] + @as(i32, @intFromFloat(@round(d[0]))), area[0], area[0] + @max(0, area[2] - timer_mod.size));
+                timer_at[1] = std.math.clamp(timer_from[1] + @as(i32, @intFromFloat(@round(d[1]))), area[1], area[1] + @max(0, area[3] - timer_mod.size));
+                if (timer_ghost == null) {
+                    ghost_frames = 0;
+                    timer_ghost = popup.Popup.create(gpa, io, &shell, .{
+                        .layer = .top,
+                        .namespace = "tamamo-panel-timer-move",
+                        .output = bars[0].output,
+                        .click_through = true,
+                    }, &wakeLoop, true, 109);
+                }
+                ghost_until = 0;
+                wait = 0;
+            };
+            if (did.dropped and timer_ghost != null) {
+                p.surf.place(timer_at[0], timer_at[1], timer_mod.size, timer_mod.size);
+                ghost_until = nowNs() + 120 * std.time.ns_per_ms;
+                saveWidgets();
+            }
+            if (did.save) saveWidgets();
+        }
+        if (timer_ghost) |g| {
+            if (g.surf.ack()) |size| _ = c.SDL_SetWindowSize(g.window, @intCast(size[0]), @intCast(size[1]));
+            try g.win.begin(nstime);
+            _ = timer.draw(nowNs(), timer_at);
+            _ = try g.win.end(.{});
+            ghost_frames +|= 1;
+            if (ghost_frames < 3) wait = @min(wait, 8000);
+            if (ghost_until != 0) {
+                const rest = ghost_until - nowNs();
+                if (rest <= 0) {
+                    g.destroy(gpa);
+                    timer_ghost = null;
+                } else wait = @min(wait, @as(u32, @intCast(@divTrunc(rest, std.time.ns_per_us) + 1000)));
+            }
         }
         for (tab_bars[0..tab_n], 0..) |b, i| {
             if (i >= wins.tabs_n) break;
@@ -2001,6 +2151,9 @@ pub fn main(init: std.process.Init) !void {
         answer(&wins);
         const had = tab_n;
         syncTabs(&shell, &wins);
+        const had_timer = timer_win != null;
+        syncTimer(&shell, &wins);
+        if (had_timer != (timer_win != null)) wins.changed = true;
         if (tab_n != had) wins.changed = true;
         const changed = wins.changed;
         wins.changed = false;

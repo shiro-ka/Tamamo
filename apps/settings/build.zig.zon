@@ -9,6 +9,7 @@
             .hash = "dvui-0.6.0-dev-AQFJmeIeBAGCBIqjnkJa-dJVdXPaM_DIxXtTLgfVaEdN",
         },
         .tamamo_ring = .{ .path = "../../lib/ring" },
+        .tamamo_widgets = .{ .path = "../../lib/widgets" },
         .tamamo_theme = .{ .path = "../../lib/theme" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src" },

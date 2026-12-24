@@ -27,6 +27,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "dvui", .module = dvui_mod },
                 .{ .name = "tamamo_theme", .module = theme_mod },
                 .{ .name = "tamamo_wl", .module = wl_mod },
+                .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize }) },
             },
         }),
     });
@@ -48,6 +49,15 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(settings);
 
     const test_step = b.step("test", "");
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/timer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "dvui", .module = dvui_mod },
+            .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize }) },
+        },
+    }) })).step);
     for ([_][]const u8{ "src/notify.zig", "src/tray.zig", "src/watcher.zig", "src/preview.zig" }) |file| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(file),
