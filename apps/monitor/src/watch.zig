@@ -122,7 +122,7 @@ pub const Watch = struct {
         };
         self.old_net = net;
         self.old_disk = disk;
-        now.gpu = gpu.read();
+        now.gpu = gpu.read(@intCast(@divTrunc(t, std.time.ns_per_s)));
         if (proc.read("/proc/uptime", &buf)) |u| now.uptime = std.fmt.parseInt(u64, std.mem.sliceTo(u, '.'), 10) catch 0;
 
         const items = try self.processes(a, secs, first);

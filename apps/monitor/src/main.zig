@@ -227,7 +227,11 @@ fn cards() void {
         card(1, "メモリ", size(&a, now.mem_used), swap, &.{&lines.mem}, 1);
     }
     if (now.gpu) |g| {
-        const note = if (g.temp) |t| std.fmt.bufPrint(&c, "{s} / {s}・{d} ℃", .{ size(&b, g.mem_used), size(&d, g.mem_total), t }) catch "" else std.fmt.bufPrint(&c, "{s} / {s}", .{ size(&b, g.mem_used), size(&d, g.mem_total) }) catch "";
+        const note = if (g.other) |o| switch (o) {
+            .asleep => "NVIDIA は休止中",
+            .idle => "NVIDIA は待機中",
+            .busy => |x| std.fmt.bufPrint(&c, "NVIDIA {d:.0} %", .{x * 100}) catch "",
+        } else if (g.temp) |t| std.fmt.bufPrint(&c, "{s} / {s}・{d} ℃", .{ size(&b, g.mem_used), size(&d, g.mem_total), t }) catch "" else std.fmt.bufPrint(&c, "{s} / {s}", .{ size(&b, g.mem_used), size(&d, g.mem_total) }) catch "";
         card(2, "GPU", std.fmt.bufPrint(&a, "{d:.0} %", .{g.busy * 100}) catch "", note, &.{&lines.gpu}, 1);
     }
     card(3, "ネットワーク", speed(&a, now.net[0]), std.fmt.bufPrint(&c, "送信 {s}", .{speed(&b, now.net[1])}) catch "", &.{ &lines.net[0], &lines.net[1] }, 0);
