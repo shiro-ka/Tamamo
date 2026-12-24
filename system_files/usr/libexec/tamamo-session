@@ -1,6 +1,6 @@
 #!/bin/sh
 export QT_QPA_PLATFORMTHEME=kde
-vars="QT_QPA_PLATFORMTHEME WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE"
+vars="XCURSOR_THEME XCURSOR_SIZE QT_QPA_PLATFORMTHEME WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE"
 systemctl --user import-environment $vars
 dbus-update-activation-environment $vars
 systemctl --user start tamamo-session.target

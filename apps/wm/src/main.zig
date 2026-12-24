@@ -759,6 +759,10 @@ fn addSeat(obj: *river.SeatV1) !void {
         b.obj.setListener(*Button, onButton, b);
         slot.* = b;
     }
+    if (std.c.getenv("XCURSOR_THEME")) |name| if (obj.getVersion() >= 2) {
+        const size = std.fmt.parseInt(u32, std.mem.span(std.c.getenv("XCURSOR_SIZE") orelse "24"), 10) catch 24;
+        obj.setXcursorTheme(name, @max(1, size));
+    };
 }
 
 fn bind(s: *Seat, in: Mode, sym: u32, mods: Mods, action: Action) !void {
