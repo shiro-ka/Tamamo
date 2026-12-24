@@ -28,6 +28,7 @@ const nudge_px = 40;
 const no_display = 3;
 const btn_left = 0x110;
 const btn_right = 0x111;
+const btn_mark = 0x11f;
 const key_ctrl = 29;
 const key_shift = 42;
 
@@ -228,6 +229,7 @@ const Seat = struct {
     typist: ?*zwp.VirtualKeyboardV1 = null,
     abandon: bool = false,
     tick: i128 = 0,
+    mark: ?*river.PointerBindingV1 = null,
     sync: ?*wl.Callback = null,
 };
 
@@ -250,7 +252,7 @@ const Pick = struct {
 };
 
 const Hold = struct {
-    phase: enum { look, ask, probe, pass, waiting, open, stay, leaving, clicking, acting, sent, done } = .waiting,
+    phase: enum { look, ask, probe, pass, passing, passed, waiting, open, stay, leaving, clicking, acting, sent, done } = .waiting,
     trigger: *Trigger,
     win: ?*Window,
     since: i128,
@@ -265,7 +267,10 @@ const Hold = struct {
     released: bool = false,
     op: bool = false,
     clear: bool = false,
-    quick: bool = false,
+    held: bool = true,
+    marked: bool = false,
+    echo: bool = false,
+    again: bool = false,
     lost: bool = false,
     last: [2]i32 = .{ 0, 0 },
     stirred: i128 = 0,
@@ -827,6 +832,11 @@ fn pressTrigger(t: *Trigger) void {
     const s = t.seat;
     tap = false;
     if (s.hold) |*h| {
+        if (h.trigger == t and h.phase == .probe) {
+            h.held = true;
+            h.again = true;
+            return;
+        }
         if (h.phase == .waiting and t.kind == .main) h.forced = true;
         if (h.phase == .stay) {
             if (t.kind != .main) h.at = null;
@@ -840,8 +850,45 @@ fn pressTrigger(t: *Trigger) void {
 
 fn releaseTrigger(t: *Trigger) void {
     if (t.seat.hold) |*h| if (h.trigger == t) {
-        h.released = true;
+        h.held = false;
+        if (h.echo) h.echo = false else h.released = true;
     };
+}
+
+fn onMark(_: *river.PointerBindingV1, event: river.PointerBindingV1.Event, s: *Seat) void {
+    if (event != .released) return;
+    if (s.hold) |*h| if (h.phase == .probe or h.phase == .passing) {
+        h.marked = true;
+        h.echo = h.held;
+    };
+}
+
+fn echo(h: *Hold) void {
+    const f = fake orelse return;
+    h.marked = false;
+    h.echo = false;
+    h.again = false;
+    for ([_]u32{ btn_mark, codeOf(h.trigger) }, [_][2]wl.Pointer.ButtonState{ .{ .pressed, .released }, .{ .released, .pressed } }) |code, states| for (states) |state| {
+        f.button(nowMs(), code, state);
+        f.frame();
+    };
+}
+
+fn letGo(h: *const Hold) void {
+    const f = fake orelse return;
+    f.button(nowMs(), codeOf(h.trigger), .released);
+    f.frame();
+}
+
+fn decide(s: *Seat, h: *Hold) void {
+    if (h.clear) {
+        if (h.op) s.obj.opEnd();
+        h.op = false;
+        h.phase = .pass;
+        return;
+    }
+    if (h.held and h.released) letGo(h);
+    openRing(s, h);
 }
 
 fn nowNs() i128 {
@@ -855,6 +902,8 @@ fn nowMs() u32 {
 }
 
 const chord_ns = 300 * std.time.ns_per_ms;
+
+const echo_ns = std.time.ns_per_s;
 
 const stay_ns = 60 * std.time.ns_per_s;
 
@@ -907,6 +956,10 @@ fn wantsTrigger(s: *Seat, t: *Trigger) bool {
     if (locked) return false;
     if (t.kind != .plain and fake == null) return false;
     if (t.kind == .drag and s.quiet != 0) return false;
+    if (s.hold) |h| if (h.trigger == t) switch (h.phase) {
+        .look, .ask, .probe => return true,
+        else => {},
+    };
     if (s.hold) |h| return switch (t.kind) {
         .menu => h.phase == .stay,
         .main => h.phase == .stay or (s.both and h.phase == .waiting and h.trigger.kind == .drag),
@@ -941,7 +994,10 @@ fn openRing(s: *Seat, h: *Hold) void {
 
 fn abandon(s: *Seat) void {
     s.abandon = false;
-    if (s.hold) |h| if (h.op) s.obj.opEnd();
+    if (s.hold) |*h| {
+        if (h.op) s.obj.opEnd();
+        if (h.phase == .probe or h.phase == .passing) letGo(h);
+    }
     s.hold = null;
     endOp(s);
     s.paste = 0;
@@ -970,6 +1026,10 @@ fn plan(s: *Seat) void {
             }
             s.tick = now + @as(i128, if (now - h.stirred < 400 * std.time.ns_per_ms) 8 else 60) * std.time.ns_per_ms;
         },
+        .probe, .passing => {
+            s.tick = @max(now, h.since + echo_ns);
+            if (now >= h.since + echo_ns) s.abandon = true;
+        },
         else => {},
     }
 }
@@ -982,12 +1042,16 @@ fn runHold(s: *Seat) void {
             h.op = true;
             s.obj.opStartPointer();
         },
-        .probe => if (h.released) {
-            if (h.clear) {
+        .ask => if (h.released) decide(s, h),
+        .probe => {
+            if (h.released and h.clear and h.op) {
                 h.op = false;
                 s.obj.opEnd();
-                h.phase = .pass;
-            } else openRing(s, h);
+            }
+            if (h.again) decide(s, h);
+        },
+        .passing => if (h.marked and !h.echo) {
+            h.phase = .passed;
         },
         .waiting => {
             if (h.origin == null) {
@@ -1088,23 +1152,21 @@ fn afterRender() void {
         },
         .ask => {
             h.phase = .probe;
-            if (h.released) {
-                h.quick = true;
-                manager.?.manageDirty();
-            } else if (fake) |f| {
-                f.button(nowMs(), codeOf(h.trigger), .released);
-                f.frame();
-            }
+            echo(h);
         },
-        .pass => {
+        .pass => if (h.held) {
+            h.phase = .passing;
+            echo(h);
+        } else {
             const f = fake orelse return;
-            if (nowNs() - h.since > 40 * std.time.ns_per_ms) h.quick = true;
             f.button(nowMs(), codeOf(h.trigger), .pressed);
             f.frame();
-            if (h.quick) {
-                f.button(nowMs(), codeOf(h.trigger), .released);
-                f.frame();
-            }
+            letGo(h);
+            s.armed = h.trigger.kind == .menu;
+            waitDone(s, h);
+        },
+        .passed => {
+            if (h.released) letGo(h);
             s.armed = h.trigger.kind == .menu;
             waitDone(s, h);
         },
@@ -1259,6 +1321,12 @@ fn addTriggers(s: *Seat) !void {
     if (pointers) |v| if (fake == null) {
         fake = v.createVirtualPointer(null) catch null;
     };
+    if (s.mark == null) {
+        const m = try s.obj.getPointerBinding(btn_mark, .{});
+        m.setListener(*Seat, onMark, s);
+        m.enable();
+        s.mark = m;
+    }
     try addButton(s, btn_right, .{}, .menu);
     try addButton(s, btn_left, .{}, .main);
 
@@ -1922,6 +1990,7 @@ fn sweep() !void {
         }
         _ = seats.orderedRemove(i);
         if (s.sync) |cb| cb.destroy();
+        if (s.mark) |m| m.destroy();
         if (s.typist) |k| k.destroy();
         if (s.wl_seat) |x| x.release();
         if (s.xkb) |x| x.destroy();
