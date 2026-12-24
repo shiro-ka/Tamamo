@@ -97,6 +97,9 @@ const Output = struct {
     spaces: [space_count]Space,
     active: usize = 0,
     removed: bool = false,
+    wl_obj: ?*wl.Output = null,
+    name: Name = .{},
+    named: bool = false,
 
     fn space(self: *Output) *Space {
         return &self.spaces[self.active];
@@ -106,11 +109,32 @@ const Output = struct {
         return self.usable orelse self.rect;
     }
 
+    fn indexOf(self: *Output, s: *const Space) usize {
+        for (&self.spaces, 0..) |*x, i| if (x == s) return i;
+        return 0;
+    }
+
     fn owns(self: *Output, s: *const Space) bool {
         for (&self.spaces) |*x| if (x == s) return true;
         return false;
     }
 };
+
+const Name = struct {
+    buf: [32]u8 = undefined,
+    len: usize = 0,
+
+    fn set(self: *Name, text: []const u8) void {
+        self.len = @min(text.len, self.buf.len);
+        @memcpy(self.buf[0..self.len], text[0..self.len]);
+    }
+
+    fn eql(self: *const Name, other: *const Name) bool {
+        return self.len > 0 and std.mem.eql(u8, self.buf[0..self.len], other.buf[0..other.len]);
+    }
+};
+
+const Home = struct { output: Name, space: usize };
 
 const Window = struct {
     obj: *river.WindowV1,
@@ -127,6 +151,7 @@ const Window = struct {
     app_id: std.ArrayList(u8) = .empty,
     title: std.ArrayList(u8) = .empty,
     parent: ?*river.WindowV1 = null,
+    home: ?Home = null,
     fixed: bool = false,
     w: i32 = 0,
     h: i32 = 0,
@@ -264,6 +289,7 @@ var mode: Mode = .normal;
 var drop: ?*Window = null;
 var running = true;
 var next_id: u32 = 0;
+var registry_obj: ?*wl.Registry = null;
 var server: Server = undefined;
 var snapshot: std.ArrayList(u8) = .empty;
 
@@ -275,6 +301,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     const display = wl.Display.connect(null) catch return no_display;
     const registry = try display.getRegistry();
+    registry_obj = registry;
     registry.setListener(?*anyopaque, onGlobal, null);
     if (display.roundtrip() != .SUCCESS) return error.Roundtrip;
     const m = manager orelse {
@@ -451,6 +478,12 @@ fn addOutput(obj: *river.OutputV1) !void {
 fn onOutput(_: *river.OutputV1, event: river.OutputV1.Event, o: *Output) void {
     switch (event) {
         .removed => o.removed = true,
+        .wl_output => |e| {
+            const r = registry_obj orelse return;
+            const out = r.bind(e.name, wl.Output, 4) catch return;
+            o.wl_obj = out;
+            out.setListener(*Output, onWlOutput, o);
+        },
         .position => |p| {
             o.rect.x = p.x;
             o.rect.y = p.y;
@@ -460,6 +493,16 @@ fn onOutput(_: *river.OutputV1, event: river.OutputV1.Event, o: *Output) void {
             o.rect.w = d.width;
             o.rect.h = d.height;
             o.usable = null;
+        },
+    }
+}
+
+fn onWlOutput(_: *wl.Output, event: wl.Output.Event, o: *Output) void {
+    switch (event) {
+        .name => |e| {
+            o.name.set(std.mem.span(e.name));
+            o.named = true;
+            manager.?.manageDirty();
         },
         else => {},
     }
@@ -603,6 +646,7 @@ fn beside(o: *Output, dir: Dir) ?*Output {
 }
 
 fn sendTo(w: *Window, s: *Space) !void {
+    w.home = null;
     if (w.space == s) return;
     w.space.forget(w);
     w.float_known = w.float_known and outputOf(w.space) == outputOf(s);
@@ -848,14 +892,35 @@ fn sweep() !void {
         const to = if (current) |c| c.space() else &limbo;
         for (windows.items) |w| {
             if (w.told_full == o) w.told_full = null;
-            if (!w.fresh and o.owns(w.space)) try sendTo(w, to);
+            if (w.fresh or !o.owns(w.space)) continue;
+            const home = w.home orelse Home{ .output = o.name, .space = o.indexOf(w.space) };
+            try sendTo(w, to);
+            w.home = home;
         }
         for (&o.spaces) |*s| s.deinit();
         if (o.layer) |l| l.destroy();
+        if (o.wl_obj) |x| x.release();
         o.obj.destroy();
         gpa.destroy(o);
     }
-    if (current) |c| while (limbo.stack.items.len > 0) try sendTo(limbo.stack.items[0], c.space());
+    if (current) |c| while (limbo.stack.items.len > 0) {
+        const w = limbo.stack.items[0];
+        const home = w.home;
+        try sendTo(w, c.space());
+        w.home = home;
+    };
+    var back: ?*Window = null;
+    for (outputs.items) |o| if (o.named) {
+        o.named = false;
+        const f = focused();
+        for (windows.items) |w| if (w.home) |h| {
+            if (w.fresh or w.closed or !h.output.eql(&o.name)) continue;
+            try sendTo(w, &o.spaces[h.space]);
+            if (w == f) back = w;
+        };
+    };
+
+    if (back) |w| focus(w);
 
     i = 0;
     while (i < windows.items.len) {

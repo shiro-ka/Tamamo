@@ -343,6 +343,7 @@ const Wall = struct {
     rect: visible.Rect,
     shown: Shown = .{},
     full: bool = true,
+    ready: bool = false,
 
     fn logicalWidth(self: *const Wall) i32 {
         return self.rect.x1 - self.rect.x0;
@@ -563,6 +564,7 @@ pub fn main(init: std.process.Init) !void {
             if (w.surf) |*s| {
                 if (s.closed) flags.rebuild = true;
                 if (s.ack()) |size| {
+                    w.ready = true;
                     _ = c.SDL_SetWindowSize(w.win, @intCast(size[0]), @intCast(size[1]));
                     w.rect.x1 = w.rect.x0 + @as(i32, @intCast(size[0]));
                     w.rect.y1 = w.rect.y0 + @as(i32, @intCast(size[1]));
@@ -611,6 +613,7 @@ pub fn main(init: std.process.Init) !void {
         const base = mul(perspective(0.9, span_aspect, 0.1, 60.0), translateZ(cam[2], cam[1]));
 
         for (walls.slice()) |*wall| {
+            if (wall.surf != null and !wall.ready) continue;
             const whole = wall.full or !tracking;
             if (!whole and wall.shown.len == 0) continue;
             wall.full = false;
