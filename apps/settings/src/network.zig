@@ -4,11 +4,11 @@ const run = @import("run.zig");
 const ui = @import("ui.zig");
 
 var sources = [_]run.Source{
-    .{ .argv = &.{ "nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device" } },
-    .{ .argv = &.{ "nmcli", "-t", "radio", "wifi" } },
-    .{ .argv = &.{ "nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "--rescan", "auto" } },
-    .{ .argv = &.{ "nmcli", "-t", "-f", "UUID,TYPE,ACTIVE,NAME", "connection", "show" } },
-    .{ .argv = &.{ "nmcli", "-t", "-f", "GENERAL.DEVICE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show" } },
+    .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device" } },
+    .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "radio", "wifi" } },
+    .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "--rescan", "auto" } },
+    .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "UUID,TYPE,ACTIVE,NAME", "connection", "show" } },
+    .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "GENERAL.DEVICE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show" } },
 };
 pub var feed: run.Feed = .{ .sources = &sources, .every_ms = 3000 };
 
@@ -115,6 +115,17 @@ fn address(a: std.mem.Allocator, device: []const u8) []const u8 {
     return out.items;
 }
 
+fn connecting(a: std.mem.Allocator, ssid: []const u8) bool {
+    var it = std.mem.splitScalar(u8, texts[0], '\n');
+    while (it.next()) |line| {
+        var f: Fields = .{ .rest = line };
+        _ = f.next(a);
+        if (!std.mem.eql(u8, f.next(a), "wifi")) continue;
+        if (std.mem.startsWith(u8, f.next(a), "connecting") and std.mem.eql(u8, f.next(a), ssid)) return true;
+    }
+    return false;
+}
+
 fn stopAsking() void {
     std.crypto.secureZero(u8, &password);
     asking_n = 0;
@@ -145,7 +156,8 @@ pub fn frame(gpa: std.mem.Allocator) void {
         const device = f.next(a);
         const kind = f.next(a);
         const state = f.next(a);
-        if (std.mem.eql(u8, kind, "wifi")) wifi = device;
+        if (std.mem.eql(u8, state, "unmanaged")) continue;
+        if (std.mem.eql(u8, kind, "wifi") and (wifi == null or std.mem.startsWith(u8, state, "connect"))) wifi = device;
         if (!std.mem.eql(u8, kind, "ethernet")) continue;
         wired += 1;
         var c = ui.card(100 + wired);
@@ -153,7 +165,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
         var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         dvui.labelNoFmt(@src(), device, .{}, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = .{ .w = 100 } });
         const up = std.mem.startsWith(u8, state, "connected");
-        if (!std.mem.eql(u8, state, "unavailable") and dvui.button(@src(), if (up) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 })) {
+        if (!std.mem.eql(u8, state, "unavailable") and dvui.button(@src(), if (up) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
             run.act(&.{ "nmcli", "device", if (up) "disconnect" else "connect", device });
         }
         dvui.labelNoFmt(@src(), stateText(state), .{}, .{ .gravity_y = 0.5, .padding = .{} });
@@ -183,13 +195,14 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
     defer c.deinit();
     const saved = savedFor(a, s.ssid);
     const open = s.security.len == 0;
+    const trying = connecting(a, s.ssid);
     const asked = asking_n > 0 and std.mem.eql(u8, asking[0..asking_n], s.ssid);
     {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer line.deinit();
         if (s.active) {
-            if (dvui.button(@src(), "切る", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 })) run.act(&.{ "nmcli", "device", "disconnect", device });
-        } else if (!asked and dvui.button(@src(), "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 })) {
+            if (dvui.button(@src(), "切る", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "device", "disconnect", device });
+        } else if (!asked and !trying and dvui.button(@src(), "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
             run.say("");
             stopAsking();
             if (saved) |uuid| {
@@ -201,17 +214,18 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
                 asking_n = s.ssid.len;
             }
         }
-        if (saved) |uuid| if (dvui.button(@src(), "忘れる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
+        if (saved) |uuid| if (dvui.button(@src(), "忘れる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
         var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
         defer box.deinit();
         dvui.labelNoFmt(@src(), s.ssid, .{}, .{ .padding = .{} });
-        const about = std.fmt.allocPrint(a, "{s}電波 {d} %・{s}", .{ if (s.active) "つながっています・" else "", s.signal, if (open) "パスワードなし" else s.security }) catch return;
+        const about = std.fmt.allocPrint(a, "{s}電波 {d} %・{s}", .{ if (trying) "つないでいます・" else if (s.active) "つながっています・" else "", s.signal, if (open) "パスワードなし" else s.security }) catch return;
         dvui.labelNoFmt(@src(), about, .{}, .{ .padding = .{ .y = 3 }, .font = dvui.themeGet().font_body.withSize(13) });
+        if (s.active) dvui.labelNoFmt(@src(), address(a, device), .{}, .{ .padding = .{ .y = 3 }, .font = dvui.themeGet().font_body.withSize(13) });
     }
     if (!asked) return;
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 8 } });
     defer line.deinit();
-    const cancel = dvui.button(@src(), "やめる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
+    const cancel = dvui.button(@src(), "やめる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window });
     var go = dvui.button(@src(), "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .highlight });
     var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &password }, .password_char = "•", .placeholder = "パスワード" }, .{ .expand = .horizontal, .gravity_y = 0.5 });
     if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
@@ -219,7 +233,12 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
     const typed = te.getText();
     if (go and typed.len > 0) {
         const input = std.fmt.allocPrint(a, "{s}\n", .{typed}) catch return;
-        run.steps(&.{.{ .argv = &.{ "nmcli", "--ask", "device", "wifi", "connect", s.ssid }, .input = input }}, &joined);
+        run.steps(&.{.{
+            .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "--ask", "device", "wifi", "connect", s.ssid },
+            .input = input,
+            .once = .{ .text = "are required to access", .otherwise = "つながりませんでした。パスワードが違うようです。" },
+            .undo = &.{ "nmcli", "connection", "delete", "id", s.ssid },
+        }}, &joined);
         std.crypto.secureZero(u8, input);
     }
     te.deinit();

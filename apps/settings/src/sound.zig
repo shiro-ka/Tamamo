@@ -96,7 +96,7 @@ fn volume(kind: Kind, v: std.json.Value, idx: usize) void {
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = idx, .expand = .horizontal, .margin = .{ .y = 6 } });
     defer line.deinit();
     const muted = run.yes(run.get(v, "mute"));
-    if (dvui.button(@src(), if (muted) "ミュート中" else "ミュート", .{}, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 90 }, .margin = .{ .w = 10 }, .style = if (muted) .highlight else .window })) {
+    if (dvui.button(@src(), if (muted) "ミュート中" else "ミュート", .{}, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 112 }, .margin = .{ .w = 10 }, .style = if (muted) .highlight else .window })) {
         const verb = std.fmt.allocPrint(a, "set-{s}-mute", .{kind.word()}) catch return;
         run.act(&.{ "pactl", verb, std.fmt.allocPrint(a, "{d}", .{id}) catch return, "toggle" });
     }
@@ -107,7 +107,7 @@ fn volume(kind: Kind, v: std.json.Value, idx: usize) void {
     var part = std.math.clamp(level, 0, 1);
     var buf: [16]u8 = undefined;
     dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d:.0} %", .{level * 100}) catch "", .{ .align_x = 1 }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 60 }, .padding = .{} });
-    if (dvui.slider(@src(), .{ .fraction = &part }, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
+    if (dvui.slider(@src(), .{ .fraction = &part }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .w = 10 } })) {
         const h: Held = .{ .kind = @intFromEnum(kind), .id = id, .value = part, .until = run.nowNs() + 1500 * std.time.ns_per_ms };
         held = h;
         queued = h;

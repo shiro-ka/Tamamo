@@ -398,7 +398,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
             defer bar.deinit();
             var buf: [96]u8 = undefined;
             const secs: u32 = @intCast(@divTrunc(left, std.time.ns_per_s) + 1);
-            dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "この設定のままにしますか。{d} 秒で元に戻ります", .{secs}) catch "", .{}, .{ .padding = .{ .h = 8 } });
+            ui.note(std.fmt.bufPrint(&buf, "この設定のままにしますか。{d} 秒で元に戻ります", .{secs}) catch "", 0);
             var line = dvui.box(@src(), .{ .dir = .horizontal }, .{});
             defer line.deinit();
             if (dvui.button(@src(), "このままにする", .{}, .{ .style = .highlight })) {
@@ -408,7 +408,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
                 save(ar.allocator(), dvui.io) catch |err| run.say(@errorName(err));
                 seen = 0;
             }
-            if (dvui.button(@src(), "元に戻す", .{}, .{})) undo();
+            if (dvui.button(@src(), "元に戻す", .{}, .{ .style = .window })) undo();
             dvui.timer(bar.data().id, 250_000);
         }
         return;

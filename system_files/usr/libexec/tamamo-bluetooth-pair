@@ -1,0 +1,27 @@
+#!/bin/sh
+export LC_ALL=C.UTF-8
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+
+paired() {
+    bluetoothctl info "$1" | grep -q "Paired: yes"
+}
+
+{
+    echo "agent NoInputNoOutput"
+    echo default-agent
+    sleep 1
+    echo "pair $1"
+    for _ in $(seq 40); do
+        sleep 1
+        paired "$1" && break
+        grep -q "Failed to pair" "$log" && break
+    done
+    if paired "$1"; then
+        echo "trust $1"
+        echo "connect $1"
+        sleep 4
+    fi
+    echo quit
+} | bluetoothctl >"$log" 2>&1
+paired "$1"

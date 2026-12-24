@@ -10,6 +10,12 @@ var arena: ?std.heap.ArenaAllocator = null;
 var objects: std.json.Value = .null;
 var seen: u64 = 0;
 var searching_until: i128 = 0;
+var adding: [17]u8 = undefined;
+var adding_n: std.atomic.Value(usize) = .init(0);
+
+fn added(_: bool) void {
+    adding_n.store(0, .release);
+}
 
 fn prop(iface: std.json.Value, key: []const u8) std.json.Value {
     return run.get(run.get(iface, key), "data");
@@ -99,10 +105,10 @@ fn known(a: std.mem.Allocator, d: Device, idx: usize) void {
     defer c.deinit();
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
     defer line.deinit();
-    if (dvui.button(@src(), if (d.connected) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 })) {
+    if (dvui.button(@src(), if (d.connected) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
         run.act(&.{ "bluetoothctl", if (d.connected) "disconnect" else "connect", d.mac });
     }
-    if (dvui.button(@src(), "登録を消す", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 })) run.act(&.{ "bluetoothctl", "remove", d.mac });
+    if (dvui.button(@src(), "登録を消す", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "bluetoothctl", "remove", d.mac });
     var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
     defer box.deinit();
     dvui.labelNoFmt(@src(), d.name, .{}, .{ .padding = .{} });
@@ -116,13 +122,17 @@ fn found(_: std.mem.Allocator, d: Device, idx: usize) void {
     defer c.deinit();
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
     defer line.deinit();
-    if (dvui.button(@src(), "登録する", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 })) {
+    const busy = adding_n.load(.acquire);
+    if (busy > 0 and std.mem.eql(u8, adding[0..busy], d.mac)) {
+        dvui.labelNoFmt(@src(), "登録しています", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
+    } else if (busy == 0 and dvui.button(@src(), "登録する", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
         run.say("");
+        const n = @min(d.mac.len, adding.len);
+        @memcpy(adding[0..n], d.mac[0..n]);
+        adding_n.store(n, .release);
         run.steps(&.{
-            .{ .argv = &.{ "bluetoothctl", "--agent", "NoInputNoOutput", "--timeout", "40", "pair", d.mac } },
-            .{ .argv = &.{ "bluetoothctl", "trust", d.mac } },
-            .{ .argv = &.{ "bluetoothctl", "connect", d.mac }, .may_fail = true },
-        }, null);
+            .{ .argv = &.{ "/usr/libexec/tamamo-bluetooth-pair", d.mac }, .otherwise = "登録できませんでした。機器を登録できる状態にして、もう一度押してください。" },
+        }, &added);
     }
     dvui.labelNoFmt(@src(), d.name, .{}, .{ .gravity_y = 0.5, .padding = .{} });
 }

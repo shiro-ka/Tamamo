@@ -125,7 +125,8 @@ pub fn capture(argv: []const []const u8) Got {
     return .{ .ok = r.term == .exited and r.term.exited == 0, .text = r.stdout };
 }
 
-const Step = struct { argv: []const []const u8, input: ?[]const u8 = null, may_fail: bool = false };
+pub const Once = struct { text: []const u8, otherwise: []const u8 };
+const Step = struct { argv: []const []const u8, input: ?[]const u8 = null, may_fail: bool = false, once: ?Once = null, otherwise: ?[]const u8 = null, undo: ?[]const []const u8 = null };
 
 const Job = struct {
     arena: std.heap.ArenaAllocator,
@@ -159,10 +160,14 @@ fn fill(job: *Job, todo: []const Step) !void {
     const a = job.arena.allocator();
     job.steps = try a.alloc(Step, todo.len);
     for (todo, job.steps) |from, *to| {
-        const argv = try a.alloc([]const u8, from.argv.len);
-        for (from.argv, argv) |x, *y| y.* = try a.dupe(u8, x);
-        to.* = .{ .argv = argv, .input = if (from.input) |t| try a.dupe(u8, t) else null, .may_fail = from.may_fail };
+        to.* = .{ .argv = try copy(a, from.argv), .input = if (from.input) |t| try a.dupe(u8, t) else null, .may_fail = from.may_fail, .once = from.once, .otherwise = from.otherwise, .undo = if (from.undo) |u| try copy(a, u) else null };
     }
+}
+
+fn copy(a: std.mem.Allocator, argv: []const []const u8) ![]const []const u8 {
+    const out = try a.alloc([]const u8, argv.len);
+    for (argv, out) |x, *y| y.* = try a.dupe(u8, x);
+    return out;
 }
 
 fn work(job: *Job) void {
@@ -170,6 +175,10 @@ fn work(job: *Job) void {
     for (job.steps) |s| {
         const done = runStep(job.arena.allocator(), s);
         if (s.input) |t| std.crypto.secureZero(u8, @constCast(t));
+        if (!done) if (s.undo) |argv| {
+            const got = capture(argv);
+            gpa.free(got.text);
+        };
         if (!done and !s.may_fail) {
             ok = false;
             break;
@@ -187,8 +196,8 @@ fn runStep(a: std.mem.Allocator, s: Step) bool {
     var child = std.process.spawn(io, .{
         .argv = s.argv,
         .stdin = if (s.input != null) .pipe else .ignore,
-        .stdout = .ignore,
-        .stderr = .pipe,
+        .stdout = if (s.once != null) .pipe else .ignore,
+        .stderr = if (s.once != null) .ignore else .pipe,
     }) catch |err| {
         say(@errorName(err));
         return false;
@@ -204,20 +213,26 @@ fn runStep(a: std.mem.Allocator, s: Step) bool {
         child.stdin.?.close(io);
         child.stdin = null;
     }
+    const from = if (s.once != null) child.stdout.?.handle else child.stderr.?.handle;
     var out: std.ArrayList(u8) = .empty;
     var buf: [1024]u8 = undefined;
     while (true) {
-        const rc = linux.read(child.stderr.?.handle, &buf, buf.len);
+        const rc = linux.read(from, &buf, buf.len);
         switch (linux.errno(rc)) {
             .SUCCESS => if (rc == 0) break,
             .INTR => continue,
             else => break,
         }
         if (out.items.len < 4096) out.appendSlice(a, buf[0..rc]) catch break;
+        if (s.once) |o| if (std.mem.count(u8, out.items, o.text) > 1) {
+            child.kill(io);
+            say(o.otherwise);
+            return false;
+        };
     }
     const term = child.wait(io) catch return false;
     if (term == .exited and term.exited == 0) return true;
-    if (!s.may_fail) say(std.mem.trim(u8, out.items, " \r\n\t"));
+    if (!s.may_fail) say(s.otherwise orelse std.mem.trim(u8, out.items, " \r\n\t"));
     return false;
 }
 
