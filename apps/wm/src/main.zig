@@ -18,9 +18,9 @@ const Dir = tree.Dir;
 const Theme = tokens.Tokens(tokens.Rgba);
 const Mods = river.SeatV1.Modifiers;
 
-var gap: i32 = 8;
-var border: i32 = 2;
-var radius: i32 = 7;
+var gap: i32 = (widgets.Windows{}).gap;
+var border: i32 = (widgets.Windows{}).border;
+var radius: i32 = (widgets.Windows{}).corner();
 var kit: ?frames.Kit = null;
 const tab_bar = 34;
 const space_count = 9;
@@ -107,6 +107,7 @@ const Output = struct {
     layer: ?*river.LayerShellOutputV1 = null,
     rect: Rect = .{},
     usable: ?Rect = null,
+    placed: ?Rect = null,
     spaces: [space_count]Space,
     active: usize = 0,
     removed: bool = false,
@@ -176,7 +177,8 @@ const Window = struct {
     proposed: ?[2]i32 = null,
     told_tiled: ?bool = null,
     told_max: bool = false,
-    told_full: ?*Output = null,
+    told_full: bool = false,
+    full_on: ?*Output = null,
     rect: Rect = .{},
     visible: bool = false,
 
@@ -205,7 +207,6 @@ const Seat = struct {
     watching: bool = false,
     keys: std.ArrayList(*Key) = .empty,
     buttons: [2]*Button = undefined,
-    ready: bool = false,
     removed: bool = false,
     hover: ?*Window = null,
     pointer: [2]i32 = .{ 0, 0 },
@@ -225,6 +226,9 @@ const Seat = struct {
     replayed: i128 = 0,
     wl_seat: ?*wl.Seat = null,
     typist: ?*zwp.VirtualKeyboardV1 = null,
+    abandon: bool = false,
+    tick: i128 = 0,
+    sync: ?*wl.Callback = null,
 };
 
 const Trigger = struct {
@@ -263,6 +267,8 @@ const Hold = struct {
     clear: bool = false,
     quick: bool = false,
     lost: bool = false,
+    last: [2]i32 = .{ 0, 0 },
+    stirred: i128 = 0,
 };
 
 const Mode = enum { normal, resize, switching };
@@ -397,6 +403,11 @@ var ring_moves = true;
 var ring_view: ?RingView = null;
 var ring_seq: u32 = 0;
 var ring_rest: i128 = 0;
+var restore_at: i128 = 0;
+var screens_rest: i128 = 0;
+var scatter_at: i128 = 0;
+var parked: std.ArrayList(*Parked) = .empty;
+var parked_current: Name = .{};
 var server: Server = undefined;
 var snapshot: std.ArrayList(u8) = .empty;
 
@@ -430,20 +441,20 @@ pub fn main(init: std.process.Init) !u8 {
     const g = globals;
     if (g.compositor != null and g.subs != null and g.shm != null and g.views != null and g.pixels != null)
         kit = .{ .gpa = gpa, .compositor = g.compositor.?, .subs = g.subs.?, .shm = g.shm.?, .views = g.views.?, .pixels = g.pixels.? };
-    locked = lockerRuns();
-    m.setListener(?*anyopaque, onManager, null);
-    server = try .init(gpa, std.c.getenv("XDG_RUNTIME_DIR"), std.c.getenv("WAYLAND_DISPLAY"));
+    server = .init(gpa, std.c.getenv("XDG_RUNTIME_DIR"), std.c.getenv("WAYLAND_DISPLAY"));
     defer server.deinit();
+    locked = server.marked() and lockerRuns();
+    m.setListener(?*anyopaque, onManager, null);
     while (running) {
         while (!display.prepareRead()) if (display.dispatchPending() != .SUCCESS) return 1;
-        _ = display.flush();
-        const ready = server.wait(display.getFd(), holdWait());
+        const stuck = display.flush() == .AGAIN;
+        const ready = server.wait(display.getFd(), waitMs(), stuck);
         if (ready) {
             if (display.readEvents() != .SUCCESS) return 1;
         } else display.cancelRead();
         if (display.dispatchPending() != .SUCCESS) return 1;
         server.read(onCommand);
-        if (holdDue()) m.manageDirty();
+        if (onTime()) m.manageDirty();
     }
     return 0;
 }
@@ -460,6 +471,11 @@ fn onCommand(line: []const u8) void {
     if (std.mem.eql(u8, verb, "ring") or std.mem.eql(u8, verb, "rest")) {
         if (verb[1] == 'i') loadRing() else ring_rest = if (id == 0) 0 else nowNs() + 20 * std.time.ns_per_s;
         return manager.?.manageDirty();
+    }
+    if (std.mem.eql(u8, verb, "screens")) {
+        screens_rest = if (id == 0) 0 else nowNs() + 30 * std.time.ns_per_s;
+        if (id != 0) restore_at = 0;
+        return;
     }
     if (std.mem.eql(u8, verb, "look")) {
         loadLook();
@@ -585,6 +601,7 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
         },
         .finished => running = false,
         .manage_start => {
+            server.start();
             manage() catch |err| std.log.err("manage: {}", .{err});
             m.manageFinish();
         },
@@ -592,15 +609,21 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
             render();
             m.renderFinish();
             afterRender();
-            publish() catch |err| std.log.err("publish: {}", .{err});
+            const busy = for (seats.items) |s| {
+                if (s.op != null) break true;
+            } else false;
+            if (!busy or std.mem.indexOf(u8, server.last.items, "\ntabs\t") != null) publish() catch |err| std.log.err("publish: {}", .{err});
         },
         .session_locked => {
             locked = true;
             mode = .normal;
             switching.n = 0;
+            for (seats.items) |s| s.abandon = true;
+            server.mark(true);
         },
         .session_unlocked => {
             locked = false;
+            server.mark(false);
             for (seats.items) |s| s.refocus = true;
         },
         .window => |e| addWindow(e.id) catch |err| std.log.err("window: {}", .{err}),
@@ -681,12 +704,10 @@ fn onOutput(_: *river.OutputV1, event: river.OutputV1.Event, o: *Output) void {
         .position => |p| {
             o.rect.x = p.x;
             o.rect.y = p.y;
-            o.usable = null;
         },
         .dimensions => |d| {
             o.rect.w = d.width;
             o.rect.h = d.height;
-            o.usable = null;
         },
     }
 }
@@ -697,7 +718,8 @@ fn onWlOutput(_: *wl.Output, event: wl.Output.Event, o: *Output) void {
         .name => |e| {
             o.name.set(std.mem.span(e.name));
             o.named = true;
-            spawn("tamamo-settings --restore-screens");
+            const now = nowNs();
+            if (now >= screens_rest) restore_at = now + 400 * std.time.ns_per_ms;
             manager.?.manageDirty();
         },
         else => {},
@@ -713,7 +735,6 @@ fn onLayerOutput(_: *river.LayerShellOutputV1, event: river.LayerShellOutputV1.E
 fn addSeat(obj: *river.SeatV1) !void {
     const s = try gpa.create(Seat);
     s.* = .{ .obj = obj };
-    try seats.append(gpa, s);
     obj.setListener(*Seat, onSeat, s);
     if (layers) |l| {
         s.layer = try l.getSeat(obj);
@@ -763,6 +784,7 @@ fn addSeat(obj: *river.SeatV1) !void {
         const size = std.fmt.parseInt(u32, std.mem.span(std.c.getenv("XCURSOR_SIZE") orelse "24"), 10) catch 24;
         obj.setXcursorTheme(name, @max(1, size));
     };
+    try seats.append(gpa, s);
 }
 
 fn bind(s: *Seat, in: Mode, sym: u32, mods: Mods, action: Action) !void {
@@ -834,31 +856,37 @@ fn nowMs() u32 {
 
 const chord_ns = 300 * std.time.ns_per_ms;
 
-fn holdWait() i32 {
-    var ms: i32 = -1;
-    const now = nowNs();
-    for (seats.items) |s| {
-        if (s.hold) |h| if (h.phase == .waiting or h.phase == .open or h.phase == .stay) return 8;
-        if (s.quiet == 0) continue;
-        const left: i32 = @intCast(@divTrunc(@max(0, s.quiet - now), std.time.ns_per_ms) + 1);
-        ms = if (ms < 0) left else @min(ms, left);
-    }
-    return ms;
+const stay_ns = 60 * std.time.ns_per_s;
+
+fn waitMs() i32 {
+    var next: i128 = std.math.maxInt(i128);
+    for (seats.items) |s| for ([_]i128{ s.quiet, s.tick }) |t| if (t != 0) {
+        next = @min(next, t);
+    };
+    for ([_]i128{ restore_at, scatter_at, ring_rest }) |t| if (t != 0) {
+        next = @min(next, t);
+    };
+    if (next == std.math.maxInt(i128)) return -1;
+    return @intCast(@min(60_000, @divTrunc(@max(0, next - nowNs()) + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
 }
 
-fn holdDue() bool {
-    var due = false;
+fn due(at: *i128, now: i128) bool {
+    if (at.* == 0 or now < at.*) return false;
+    at.* = 0;
+    return true;
+}
+
+fn onTime() bool {
     const now = nowNs();
+    var again = false;
     for (seats.items) |s| {
-        if (s.hold) |h| if (h.phase == .waiting or h.phase == .open or h.phase == .stay) {
-            due = true;
-        };
-        if (s.quiet != 0 and now >= s.quiet) {
-            s.quiet = 0;
-            due = true;
-        }
+        if (due(&s.quiet, now)) again = true;
+        if (due(&s.tick, now)) again = true;
     }
-    return due;
+    if (due(&ring_rest, now)) again = true;
+    if (scatter_at != 0 and now >= scatter_at) again = true;
+    if (due(&restore_at, now)) spawn("tamamo-settings --restore-screens");
+    return again;
 }
 
 fn settled(s: *Seat, h: *Hold) bool {
@@ -904,12 +932,50 @@ fn openRing(s: *Seat, h: *Hold) void {
     }
     if (!std.meta.eql(h.center, h.origin.?)) s.obj.pointerWarp(h.center[0], h.center[1]);
     h.seen = h.center;
+    h.last = h.center;
+    h.stirred = nowNs();
     ring_seq +%= 1;
     ring_view = .{ .seq = ring_seq, .center = h.center, .grab = h.trigger.kind == .main, .items = undefined };
     for (&ring_view.?.items, 0..) |*it, i| it.* = itemAt(h.*, i);
 }
 
+fn abandon(s: *Seat) void {
+    s.abandon = false;
+    if (s.hold) |h| if (h.op) s.obj.opEnd();
+    s.hold = null;
+    endOp(s);
+    s.paste = 0;
+    s.quiet = 0;
+    s.tick = 0;
+    s.armed = false;
+    if (ring_view) |*v| {
+        v.at = null;
+        v.open = false;
+    }
+}
+
+fn plan(s: *Seat) void {
+    s.tick = 0;
+    const h = if (s.hold) |*x| x else return;
+    const now = nowNs();
+    switch (h.phase) {
+        .waiting => {
+            const end = h.since + @as(i128, ring_set.settle_ms) * std.time.ns_per_ms;
+            if (now < end) s.tick = end;
+        },
+        .open, .stay => if (!h.op) {
+            if (ring.far(s.pointer, h.last, 2)) {
+                h.last = s.pointer;
+                h.stirred = now;
+            }
+            s.tick = now + @as(i128, if (now - h.stirred < 400 * std.time.ns_per_ms) 8 else 60) * std.time.ns_per_ms;
+        },
+        else => {},
+    }
+}
+
 fn runHold(s: *Seat) void {
+    if (s.abandon) abandon(s);
     if (s.hold) |*h| switch (h.phase) {
         .look => {
             h.origin = s.pointer;
@@ -932,7 +998,7 @@ fn runHold(s: *Seat) void {
                     s.obj.opStartPointer();
                 }
             }
-            const slop: i32 = ring_set.distance;
+            const slop: i32 = @min(ring_set.distance, 500);
             if (h.lost) {
                 if (settled(s, h)) h.phase = .leaving;
             } else if (h.trigger.kind == .plain) {
@@ -960,6 +1026,7 @@ fn runHold(s: *Seat) void {
                 h.seen = s.pointer;
                 h.at = ring.pick(s.pointer[0] - h.center[0], s.pointer[1] - h.center[1]);
             }
+            if (nowNs() - h.stirred > stay_ns) h.lost = true;
             if (h.lost) h.phase = .leaving;
         },
         else => {},
@@ -1005,6 +1072,7 @@ fn runHold(s: *Seat) void {
             inline else => |o| if (on) o.enable() else o.disable(),
         }
     }
+    plan(s);
 }
 
 fn afterRender() void {
@@ -1030,6 +1098,7 @@ fn afterRender() void {
         },
         .pass => {
             const f = fake orelse return;
+            if (nowNs() - h.since > 40 * std.time.ns_per_ms) h.quick = true;
             f.button(nowMs(), codeOf(h.trigger), .pressed);
             f.frame();
             if (h.quick) {
@@ -1067,11 +1136,13 @@ fn waitDone(s: *Seat, h: *Hold) void {
         h.phase = .done;
         return;
     };
+    s.sync = cb;
     cb.setListener(*Seat, onDone, s);
 }
 
 fn onDone(cb: *wl.Callback, _: wl.Callback.Event, s: *Seat) void {
     cb.destroy();
+    s.sync = null;
     if (s.hold) |*h| if (h.phase == .sent) {
         h.phase = .done;
     };
@@ -1233,6 +1304,7 @@ fn onPick(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, k: *Pick) voi
         .run => {},
         .cancel => h.at = null,
     }
+    h.stirred = nowNs();
     if (k.what != .arrow) h.phase = .leaving;
 }
 
@@ -1383,6 +1455,7 @@ fn beside(o: *Output, dir: Dir) ?*Output {
 fn sendTo(w: *Window, s: *Space) !void {
     w.home = null;
     if (w.space == s) return;
+    try s.stack.ensureUnusedCapacity(gpa, 1);
     w.space.forget(w);
     w.float_known = w.float_known and outputOf(w.space) == outputOf(s);
     try s.add(w);
@@ -1407,9 +1480,36 @@ fn lockerRuns() bool {
         var buf: [32]u8 = undefined;
         const file = std.fmt.bufPrint(&path, "{s}/comm", .{e.name}) catch continue;
         const name = std.mem.trimEnd(u8, dir.readFile(io, file, &buf) catch continue, "\n");
-        if (std.mem.eql(u8, name, "tamamo-lock") or std.mem.eql(u8, name, "swaylock")) return true;
+        if (!std.mem.eql(u8, name, "tamamo-lock") and !std.mem.eql(u8, name, "swaylock")) continue;
+        if (sameDisplay(dir, e.name)) return true;
     }
     return false;
+}
+
+fn sameDisplay(proc: std.Io.Dir, pid: []const u8) bool {
+    var path: [64]u8 = undefined;
+    const file = std.fmt.bufPrint(&path, "{s}/environ", .{pid}) catch return false;
+    const f = proc.openFile(io, file, .{}) catch return false;
+    defer f.close(io);
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(gpa);
+    var chunk: [4096]u8 = undefined;
+    while (all.items.len < 1 << 20) {
+        const n = std.os.linux.read(f.handle, &chunk, chunk.len);
+        if (std.os.linux.errno(n) != .SUCCESS) return false;
+        if (n == 0) break;
+        all.appendSlice(gpa, chunk[0..n]) catch return false;
+    }
+    const env = all.items;
+    for ([_][*:0]const u8{ "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY" }) |key| {
+        const mine = std.mem.span(std.c.getenv(key) orelse return false);
+        var it = std.mem.splitScalar(u8, env, 0);
+        while (it.next()) |line| {
+            const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+            if (std.mem.eql(u8, line[0..eq], std.mem.span(key)) and std.mem.eql(u8, line[eq + 1 ..], mine)) break;
+        } else return false;
+    }
+    return true;
 }
 
 fn worksLocked(action: Action) bool {
@@ -1417,7 +1517,7 @@ fn worksLocked(action: Action) bool {
         .key => |k| k,
         else => return false,
     };
-    for ([_][]const u8{ "volume", "mic", "brightness", "light", "play", "next", "previous" }) |start| if (std.mem.startsWith(u8, name, start)) return true;
+    for ([_][]const u8{ "volume", "mic", "brightness", "light", "play", "next", "previous", "lock" }) |start| if (std.mem.startsWith(u8, name, start)) return true;
     return false;
 }
 
@@ -1483,8 +1583,10 @@ fn act(action: Action) !void {
             s.tiling = !s.tiling;
             for (s.stack.items) |x| {
                 if (!s.tiling and x.isTiled()) {
-                    x.float = x.rect;
-                    x.float_known = true;
+                    if (x.maximized or x.fullscreen) rememberFloat(x) else {
+                        x.float = x.rect;
+                        x.float_known = true;
+                    }
                 }
                 try s.settle(x);
             }
@@ -1545,7 +1647,8 @@ fn spawn(cmd: []const u8) void {
 }
 
 fn startOp(s: *Seat, w: *Window, kind: @FieldType(Op, "kind")) void {
-    if (s.op != null or s.hold != null or w.maximized or w.fullscreen) return;
+    if (s.hold) |h| if (h.phase != .sent and h.phase != .done) return;
+    if (locked or s.op != null or w.maximized or w.fullscreen) return;
     var op: Op = .{
         .kind = kind,
         .win = w,
@@ -1605,11 +1708,13 @@ fn runOp(s: *Seat) !void {
             if (drop) |target| {
                 const side = if (y < target.rect.y) null else dropSide(target.rect, x, y);
                 if (side) |d| {
+                    w.home = null;
                     w.space.forget(w);
                     w.space = target.space;
                     try target.space.stack.append(gpa, w);
                     try target.space.tiles.insertBeside(w, target, d);
                 } else if (target.space.tiles.find(target).?.kind.leaf.tabs) {
+                    w.home = null;
                     w.space.forget(w);
                     w.space = target.space;
                     try target.space.stack.append(gpa, w);
@@ -1666,7 +1771,24 @@ fn dropSide(r: Rect, x: i32, y: i32) ?Dir {
     return ([_]Dir{ .left, .right, .up, .down })[best];
 }
 
-fn sweep() !void {
+const Parked = struct {
+    name: Name,
+    active: usize,
+    spaces: [space_count]Space,
+
+    fn owns(self: *Parked, s: *const Space) ?usize {
+        for (&self.spaces, 0..) |*x, i| if (x == s) return i;
+        return null;
+    }
+};
+
+fn sweepOutputs() !void {
+    const rest = for (outputs.items) |o| {
+        if (!o.removed) break true;
+    } else false;
+    if (!rest) if (current) |c| {
+        parked_current = c.name;
+    };
     var i: usize = 0;
     while (i < outputs.items.len) {
         const o = outputs.items[i];
@@ -1676,29 +1798,19 @@ fn sweep() !void {
         }
         _ = outputs.orderedRemove(i);
         if (current == o) current = if (outputs.items.len > 0) outputs.items[0] else null;
-        const to = if (current) |c| c.space() else &limbo;
-        for (windows.items) |w| {
-            if (w.told_full == o) w.told_full = null;
-            if (w.fresh or !o.owns(w.space)) continue;
-            const home = w.home orelse Home{ .output = o.name, .space = o.indexOf(w.space) };
-            try sendTo(w, to);
-            w.home = home;
-        }
-        for (&o.spaces) |*s| s.deinit();
+        for (windows.items) |w| if (w.full_on == o) {
+            w.full_on = null;
+        };
+        if (!rest and o.name.len > 0) try park(o) else try scatter(&o.spaces, o.active, o.name);
         if (o.layer) |l| l.destroy();
         if (o.wl_obj) |x| x.release();
         o.obj.destroy();
         gpa.destroy(o);
     }
-    if (current) |c| while (limbo.stack.items.len > 0) {
-        const w = limbo.stack.items[0];
-        const home = w.home;
-        try sendTo(w, c.space());
-        w.home = home;
-    };
     var back: ?*Window = null;
     for (outputs.items) |o| if (o.named) {
         o.named = false;
+        try unpark(o);
         const f = focused();
         for (windows.items) |w| if (w.home) |h| {
             if (w.fresh or w.closed or !h.output.eql(&o.name)) continue;
@@ -1706,10 +1818,74 @@ fn sweep() !void {
             if (w == f) back = w;
         };
     };
-
     if (back) |w| focus(w);
+    if (outputs.items.len > 0 and parked.items.len > 0) {
+        if (scatter_at == 0) scatter_at = nowNs() + 1500 * std.time.ns_per_ms;
+        if (nowNs() >= scatter_at) {
+            scatter_at = 0;
+            while (parked.pop()) |p| {
+                try scatter(&p.spaces, p.active, p.name);
+                gpa.destroy(p);
+            }
+        }
+    } else scatter_at = 0;
+    if (current) |c| while (limbo.stack.items.len > 0) {
+        const w = limbo.stack.items[0];
+        const home = w.home;
+        try sendTo(w, c.space());
+        w.home = home;
+    };
+}
 
-    i = 0;
+fn park(o: *Output) !void {
+    const p = try gpa.create(Parked);
+    p.* = .{ .name = o.name, .active = o.active, .spaces = o.spaces };
+    for (windows.items) |w| if (!w.fresh and o.owns(w.space)) {
+        w.space = &p.spaces[o.indexOf(w.space)];
+    };
+    try parked.append(gpa, p);
+}
+
+fn unpark(o: *Output) !void {
+    const k = for (parked.items, 0..) |p, i| {
+        if (p.name.eql(&o.name)) break i;
+    } else return;
+    const p = parked.orderedRemove(k);
+    defer gpa.destroy(p);
+    for (&o.spaces, &p.spaces) |*new, *old| {
+        while (new.stack.items.len > 0) try sendTo(new.stack.items[0], old);
+        new.deinit();
+    }
+    for (windows.items) |w| if (!w.fresh) if (p.owns(w.space)) |i| {
+        w.space = &o.spaces[i];
+    };
+    o.spaces = p.spaces;
+    o.active = p.active;
+    if (parked_current.eql(&o.name)) current = o;
+}
+
+fn scatter(spaces: *[space_count]Space, active: usize, name: Name) !void {
+    const to = if (current) |c| c.space() else &limbo;
+    var at: usize = 0;
+    for (0..space_count) |n| {
+        const i = if (n + 1 == space_count) active else if (n < active) n else n + 1;
+        const s = &spaces[i];
+        while (s.stack.items.len > 0) {
+            const w = s.stack.items[0];
+            const home = w.home orelse Home{ .output = name, .space = i };
+            try sendTo(w, to);
+            _ = to.stack.pop();
+            to.stack.insertAssumeCapacity(at, w);
+            at += 1;
+            w.home = home;
+        }
+        s.deinit();
+    }
+}
+
+fn sweep() !void {
+    try sweepOutputs();
+    var i: usize = 0;
     while (i < windows.items.len) {
         const w = windows.items[i];
         if (!w.closed) {
@@ -1745,6 +1921,9 @@ fn sweep() !void {
             continue;
         }
         _ = seats.orderedRemove(i);
+        if (s.sync) |cb| cb.destroy();
+        if (s.typist) |k| k.destroy();
+        if (s.wl_seat) |x| x.release();
         if (s.xkb) |x| x.destroy();
         for (s.keys.items) |k| {
             k.obj.destroy();
@@ -1780,9 +1959,6 @@ fn manage() !void {
         for (seats.items) |s| s.refocus = true;
     };
     for (seats.items) |s| {
-        if (!s.ready) {
-            s.ready = true;
-        }
         if (s.xkb) |x| if (s.watching != (mode == .switching)) {
             s.watching = !s.watching;
             x.modifiersWatch(if (s.watching) .{ .mod1 = true, .mod4 = true } else .{});
@@ -1816,7 +1992,28 @@ fn manage() !void {
     }
 }
 
+fn follow(o: *Output) void {
+    const old = o.placed orelse o.rect;
+    o.placed = o.rect;
+    if (std.meta.eql(old, o.rect)) return;
+    const a = o.area();
+    for (&o.spaces) |*s| for (s.stack.items) |w| if (w.float_known) {
+        w.float.x += o.rect.x - old.x;
+        w.float.y += o.rect.y - old.y;
+        fit(w, a);
+    };
+}
+
+fn fit(w: *Window, a: Rect) void {
+    if (a.w <= 0 or a.h <= 0) return;
+    w.float.w = @min(w.float.w, a.w);
+    w.float.h = @min(w.float.h, a.h);
+    w.float.x = std.math.clamp(w.float.x, a.x, a.x + a.w - w.float.w);
+    w.float.y = std.math.clamp(w.float.y, a.y, a.y + a.h - w.float.h);
+}
+
 fn arrange(o: *Output) void {
+    follow(o);
     const s = o.space();
     const a = o.area();
     if (s.top()) |t| if (t.w > 0 and t.isTiled() and !t.maximized and !t.fullscreen) {
@@ -1832,19 +2029,21 @@ fn arrange(o: *Output) void {
         const tiled = s.tiles.find(w);
         w.visible = tiled == null or w.maximized or w.fullscreen or tiled.?.kind.leaf.active() == w;
         if (w.fullscreen) {
-            if (w.told_full != o) {
+            if (!w.told_full or w.full_on != o) {
                 w.obj.informFullscreen();
                 w.obj.fullscreen(o.obj);
-                w.told_full = o;
+                w.told_full = true;
+                w.full_on = o;
                 w.proposed = null;
             }
             w.rect = o.rect;
             continue;
         }
-        if (w.told_full != null) {
+        if (w.told_full) {
             w.obj.informNotFullscreen();
             w.obj.exitFullscreen();
-            w.told_full = null;
+            w.told_full = false;
+            w.full_on = null;
         }
         if (w.maximized != w.told_max) {
             w.told_max = w.maximized;

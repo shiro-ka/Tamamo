@@ -4,6 +4,7 @@ const run = @import("run.zig");
 const ui = @import("ui.zig");
 const kde_screens = @import("kde_screens.zig");
 const config = @import("tamamo_config");
+const tell = @import("ring.zig").tell;
 
 const linux = std.os.linux;
 
@@ -365,13 +366,14 @@ fn rectOf(s: *const Screen, f: @TypeOf(frozen.?)) dvui.Rect.Physical {
 }
 
 fn tried(ok: bool) void {
-    if (!ok) return;
+    if (!ok) return tell("screens 0\n");
     trying_until = run.nowNs() + 15 * std.time.ns_per_s;
     edited = false;
     seen = 0;
 }
 
 fn undone(_: bool) void {
+    tell("screens 0\n");
     edited = false;
     seen = 0;
 }
@@ -379,6 +381,7 @@ fn undone(_: bool) void {
 fn undo() void {
     trying_until = 0;
     const argv = argvFor(dvui.currentWindow().arena(), before) catch return;
+    tell("screens 1\n");
     run.steps(&.{.{ .argv = argv }}, &undone);
 }
 
@@ -423,6 +426,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
                 var ar: std.heap.ArenaAllocator = .init(gpa);
                 defer ar.deinit();
                 save(ar.allocator(), dvui.io) catch |err| run.say(@errorName(err));
+                tell("screens 0\n");
                 seen = 0;
             }
             if (dvui.button(@src(), "元に戻す", .{}, .{ .style = .window })) undo();
@@ -464,6 +468,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .y = 16 } });
         defer line.deinit();
         if (dvui.button(@src(), "適用", .{}, .{ .style = .highlight })) {
+            tell("screens 1\n");
             if (argvFor(dvui.currentWindow().arena(), screens)) |argv| run.steps(&.{.{ .argv = argv }}, &tried) else |_| {}
         }
         if (dvui.button(@src(), "やめる", .{}, .{})) {

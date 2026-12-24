@@ -136,6 +136,7 @@ pub const Lock = struct {
     lock: ?*Proxy = null,
     locked: bool = false,
     finished: bool = false,
+    wake: ?*const fn () void = null,
 
     fn global(data: ?*anyopaque, registry: *Proxy, name: u32, iface: [*:0]const u8, _: u32) callconv(.c) void {
         const self: *Lock = @ptrCast(@alignCast(data));
@@ -149,19 +150,21 @@ pub const Lock = struct {
     fn onLocked(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
         const self: *Lock = @ptrCast(@alignCast(data));
         self.locked = true;
+        if (self.wake) |f| f();
     }
 
     fn onFinished(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
         const self: *Lock = @ptrCast(@alignCast(data));
         self.finished = true;
+        if (self.wake) |f| f();
     }
 
     const registry_listener = [_]*const anyopaque{ @ptrCast(&global), @ptrCast(&gone) };
     const listener = [_]*const anyopaque{ @ptrCast(&onLocked), @ptrCast(&onFinished) };
 
-    pub fn start(self: *Lock, display: *anyopaque) bool {
+    pub fn start(self: *Lock, display: *anyopaque, wake: *const fn () void) bool {
         if (!load()) return false;
-        self.* = .{ .display = @ptrCast(display) };
+        self.* = .{ .display = @ptrCast(display), .wake = wake };
         var args = [_]Arg{.{ .n = 0 }};
         const registry = wl.marshal(self.display, 1, wl.registry_interface, wl.get_version(self.display), 0, &args) orelse return false;
         _ = wl.add_listener(registry, &registry_listener, self);
@@ -181,11 +184,11 @@ pub const Lock = struct {
         return out.width > 0 and out.height > 0;
     }
 
-    pub fn unlock(self: *Lock) void {
+    pub fn unlock(self: *Lock) bool {
         var args = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(self.lock orelse return, 2, null, 1, 1, &args);
+        _ = wl.marshal(self.lock orelse return false, 2, null, 1, 1, &args);
         self.lock = null;
-        _ = wl.roundtrip(self.display);
+        return wl.roundtrip(self.display) >= 0;
     }
 };
 
@@ -720,6 +723,7 @@ pub const Windows = struct {
         defer r.unlock();
         for (self.list.items) |w| w.seen = false;
         self.switcher.n = 0;
+        if (r.latest.items.len == 0) self.ask_seen = false;
         self.ring = null;
         self.tabs_n = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');

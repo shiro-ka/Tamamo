@@ -66,7 +66,7 @@ pub fn powerFrame(gpa: std.mem.Allocator) void {
     ui.note("動画の再生中など、アプリが止めている間は数えません。スリープするときは、いつもロックします。", 0);
     if (!changed) return;
     store(gpa);
-    run.act(&.{ "pkill", "-x", "swayidle" });
+    run.act(&.{ "pkill", "-f", "^swayidle -w timeout" });
 }
 
 pub fn notesFrame(gpa: std.mem.Allocator) void {
