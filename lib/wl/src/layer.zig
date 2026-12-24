@@ -460,6 +460,7 @@ pub const Windows = struct {
     wake: ?*const fn () void = null,
     remote: ?*Remote = null,
     ask: Ask = .{},
+    switcher: Switcher = .{},
     ask_seen: bool = false,
 
     fn notify(self: *Windows) void {
@@ -571,6 +572,7 @@ pub const Windows = struct {
         r.lock();
         defer r.unlock();
         for (self.list.items) |w| w.seen = false;
+        self.switcher.n = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
         while (lines.next()) |line| self.applyLine(line) catch continue;
         var i: usize = 0;
@@ -602,8 +604,25 @@ pub const Windows = struct {
         self.ask = .{ .seq = seq, .kind = kind, .x = x, .y = y, .waiting = fresh or self.ask.waiting };
     }
 
+    fn applySwitch(self: *Windows, line: []const u8) !void {
+        var it = std.mem.splitScalar(u8, line, '\t');
+        _ = it.first();
+        self.switcher.at = try std.fmt.parseInt(usize, it.next() orelse return error.Short, 10);
+        while (it.next()) |text| {
+            if (self.switcher.n == self.switcher.ids.len) break;
+            self.switcher.ids[self.switcher.n] = try std.fmt.parseInt(u32, text, 10);
+            self.switcher.n += 1;
+        }
+    }
+
+    pub fn withId(self: *const Windows, id: u32) ?*Window {
+        for (self.list.items) |w| if (w.id == id) return w;
+        return null;
+    }
+
     fn applyLine(self: *Windows, line: []const u8) !void {
         if (std.mem.startsWith(u8, line, "ask\t")) return self.applyAsk(line);
+        if (std.mem.startsWith(u8, line, "switch\t")) return self.applySwitch(line);
         var it = std.mem.splitScalar(u8, line, '\t');
         var n: [8]i32 = undefined;
         for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
@@ -740,6 +759,8 @@ fn copySlice(dst: []u8, src: []const u8) void {
     @memset(dst, 0);
     @memcpy(dst[0..n], src[0..n]);
 }
+
+pub const Switcher = struct { ids: [32]u32 = undefined, n: usize = 0, at: usize = 0 };
 
 pub const Ask = struct {
     pub const Kind = enum { launcher, power };

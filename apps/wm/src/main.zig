@@ -186,6 +186,8 @@ const Op = struct {
 const Seat = struct {
     obj: *river.SeatV1,
     layer: ?*river.LayerShellSeatV1 = null,
+    xkb: ?*river.XkbBindingsSeatV1 = null,
+    watching: bool = false,
     keys: std.ArrayList(*Key) = .empty,
     buttons: [2]*Button = undefined,
     ready: bool = false,
@@ -198,7 +200,10 @@ const Seat = struct {
     op: ?Op = null,
 };
 
-const Mode = enum { normal, resize };
+const Mode = enum { normal, resize, switching };
+
+const max_switch = 32;
+const Switch = struct { ids: [max_switch]u32 = undefined, n: usize = 0, at: usize = 0 };
 
 const Action = union(enum) {
     focus: Dir,
@@ -217,7 +222,8 @@ const Action = union(enum) {
     toggle_float,
     maximize,
     fullscreen,
-    last,
+    cycle: i8,
+    cancel,
     exit,
     ask: Ask,
     tap,
@@ -235,6 +241,7 @@ const super_ctrl_shift: Mods = .{ .mod4 = true, .ctrl = true, .shift = true };
 const super_alt: Mods = .{ .mod4 = true, .mod1 = true };
 const super_alt_shift: Mods = .{ .mod4 = true, .mod1 = true, .shift = true };
 const alt: Mods = .{ .mod1 = true };
+const alt_shift: Mods = .{ .mod1 = true, .shift = true };
 
 const Ask = enum { launcher, power };
 
@@ -247,8 +254,12 @@ const binds = [_]Bind{
     .{ 'g', super, .toggle_float },
     .{ 'm', super, .maximize },
     .{ 0xffc8, super, .fullscreen },
-    .{ 0xff09, alt, .last },
-    .{ 0xff09, super, .last },
+    .{ 0xff09, alt, .{ .cycle = 1 } },
+    .{ 0xff09, super, .{ .cycle = 1 } },
+    .{ 0xff09, alt_shift, .{ .cycle = -1 } },
+    .{ 0xff09, super_shift, .{ .cycle = -1 } },
+    .{ 0xfe20, alt_shift, .{ .cycle = -1 } },
+    .{ 0xfe20, super_shift, .{ .cycle = -1 } },
     .{ 'r', super, .{ .mode = .resize } },
     .{ 0xff1b, super_shift, .{ .ask = .power } },
     .{ 0x1008ff2a, .{}, .{ .ask = .power } },
@@ -301,6 +312,7 @@ var next_id: u32 = 0;
 var ask_seq: u32 = 0;
 var asked_for: Ask = .launcher;
 var tap = false;
+var switching: Switch = .{};
 var registry_obj: ?*wl.Registry = null;
 var server: Server = undefined;
 var snapshot: std.ArrayList(u8) = .empty;
@@ -382,6 +394,11 @@ fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
 fn publish() !void {
     snapshot.clearRetainingCapacity();
     if (current) |o| try snapshot.print(gpa, "ask\t{d}\t{s}\t{d}\t{d}\n", .{ ask_seq, @tagName(asked_for), o.rect.x + @divTrunc(o.rect.w, 2), o.rect.y + @divTrunc(o.rect.h, 2) });
+    if (switching.n > 0) {
+        try snapshot.print(gpa, "switch\t{d}", .{switching.at});
+        for (switching.ids[0..switching.n]) |id| try snapshot.print(gpa, "\t{d}", .{id});
+        try snapshot.append(gpa, '\n');
+    }
     const f = focused();
     for (windows.items) |w| {
         if (w.fresh) continue;
@@ -403,7 +420,7 @@ fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) vo
             if (std.mem.eql(u8, name, "river_window_manager_v1")) {
                 manager = registry.bind(g.name, river.WindowManagerV1, @min(g.version, 4)) catch return;
             } else if (std.mem.eql(u8, name, "river_xkb_bindings_v1")) {
-                bindings = registry.bind(g.name, river.XkbBindingsV1, @min(g.version, 2)) catch return;
+                bindings = registry.bind(g.name, river.XkbBindingsV1, @min(g.version, 3)) catch return;
             } else if (std.mem.eql(u8, name, "river_layer_shell_v1")) {
                 layers = registry.bind(g.name, river.LayerShellV1, 1) catch return;
             }
@@ -541,7 +558,19 @@ fn addSeat(obj: *river.SeatV1) !void {
         s.layer = try l.getSeat(obj);
         s.layer.?.setListener(*Seat, onLayerSeat, s);
     }
-    for (binds) |b| try bind(s, .normal, b[0], b[1], b[2]);
+    if (bindings.?.getVersion() >= 3) {
+        s.xkb = try bindings.?.getSeat(obj);
+        s.xkb.?.setListener(*Seat, onXkbSeat, s);
+    }
+    for (binds) |b| {
+        try bind(s, .normal, b[0], b[1], b[2]);
+        if (b[2] == .cycle) try bind(s, .switching, b[0], b[1], b[2]);
+    }
+    for ([_]Mods{ alt, super }) |m| {
+        try bind(s, .switching, 0xff1b, m, .cancel);
+        for ([_]u32{ 0xff52, 0xff51 }) |sym| try bind(s, .switching, sym, m, .{ .cycle = -1 });
+        for ([_]u32{ 0xff54, 0xff53 }) |sym| try bind(s, .switching, sym, m, .{ .cycle = 1 });
+    }
     for (arrows) |a| for (a[0]) |sym| {
         const dir = a[1];
         const step: i8 = if (dir == .right or dir == .down) 1 else -1;
@@ -617,6 +646,50 @@ fn onSeat(_: *river.SeatV1, event: river.SeatV1.Event, s: *Seat) void {
         },
         else => {},
     }
+}
+
+fn onXkbSeat(_: *river.XkbBindingsSeatV1, event: river.XkbBindingsSeatV1.Event, _: *Seat) void {
+    switch (event) {
+        .modifiers_update => |e| if (mode == .switching and !e.new.mod1 and !e.new.mod4) endSwitch(true),
+        else => {},
+    }
+}
+
+fn cycle(s: *Space, d: i8) void {
+    if (mode != .switching) {
+        switching = .{};
+        for ([_]bool{ false, true }) |minimized| {
+            var i = s.stack.items.len;
+            while (i > 0 and switching.n < max_switch) {
+                i -= 1;
+                const w = s.stack.items[i];
+                if (w.minimized != minimized) continue;
+                switching.ids[switching.n] = w.id;
+                switching.n += 1;
+            }
+        }
+        if (switching.n == 0) return;
+        if (s.top() == null) switching.at = switching.n - 1;
+        mode = .switching;
+    }
+    const n: i32 = @intCast(switching.n);
+    switching.at = @intCast(@mod(@as(i32, @intCast(switching.at)) + d, n));
+    for (seats.items) |x| if (x.xkb != null) return;
+    endSwitch(true);
+}
+
+fn endSwitch(take: bool) void {
+    if (mode != .switching) return;
+    mode = .normal;
+    const id = switching.ids[switching.at];
+    switching.n = 0;
+    if (!take) return;
+    for (windows.items) |w| if (w.id == id and !w.fresh and !w.closed) {
+        setMinimized(w, false);
+        focus(w);
+        for (seats.items) |s| s.refocus = true;
+        return;
+    };
 }
 
 fn onLayerSeat(_: *river.LayerShellSeatV1, event: river.LayerShellSeatV1.Event, s: *Seat) void {
@@ -756,7 +829,8 @@ fn act(action: Action) !void {
         .fullscreen => if (w) |x| {
             x.fullscreen = !x.fullscreen;
         },
-        .last => if (s.nth(1)) |x| focus(x),
+        .cycle => |d| cycle(s, d),
+        .cancel => endSwitch(false),
         .exit => leave(),
         .ask => |what| ask(what),
         .tap => {},
@@ -990,6 +1064,7 @@ fn sweep() !void {
             continue;
         }
         _ = seats.orderedRemove(i);
+        if (s.xkb) |x| x.destroy();
         for (s.keys.items) |k| {
             k.obj.destroy();
             gpa.destroy(k);
@@ -1021,6 +1096,10 @@ fn manage() !void {
             s.ready = true;
             for (s.buttons) |b| b.obj.enable();
         }
+        if (s.xkb) |x| if (s.watching != (mode == .switching)) {
+            s.watching = !s.watching;
+            x.modifiersWatch(if (s.watching) .{ .mod1 = true, .mod4 = true } else .{});
+        };
         for (s.keys.items) |k| {
             const on = k.mode == mode;
             if (on == k.on) continue;

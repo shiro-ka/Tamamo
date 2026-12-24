@@ -773,7 +773,7 @@ fn frame() !dvui.App.Result {
             },
             .text => |te| {
                 e.handle(@src(), wd);
-                onText(gpa, te);
+                if (sdl.SDL_GetModState() & sdl.SDL_KMOD_GUI == 0) onText(gpa, te);
             },
             .mouse => |me| onMouse(gpa, wd, e, me, grid),
             else => {},

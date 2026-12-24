@@ -159,6 +159,7 @@ const Want = union(enum) {
     launcher: usize,
     history: usize,
     tray_menu: TrayMenu,
+    switcher: usize,
 };
 
 var want: Want = .none;
@@ -167,6 +168,9 @@ var popup_win: ?*popup.Popup = null;
 var menu: ?Menu = null;
 var launcher: ?usize = null;
 var power_view = false;
+var switch_bar: ?usize = null;
+var switch_since: i128 = 0;
+const switch_delay_ns = 120 * std.time.ns_per_ms;
 var power_at: usize = 0;
 var power_armed: ?usize = null;
 
@@ -756,6 +760,7 @@ fn sameWant(a: Want, b: Want) bool {
         .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y,
         .launcher => |l| b == .launcher and b.launcher == l,
         .history => |l| b == .history and b.history == l,
+        .switcher => |l| b == .switcher and b.switcher == l,
         .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item == b.tray_menu.item and m.after == b.tray_menu.after,
     };
 }
@@ -813,6 +818,14 @@ fn syncPopup(shell: *layer.Shell) void {
                 .output = bars[m.bar].output,
                 .keyboard = 1,
             }, &wakeLoop, true, 103);
+        },
+        .switcher => |bi| {
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-switcher",
+                .output = bars[bi].output,
+                .click_through = true,
+            }, &wakeLoop, true, 106);
         },
         .history => |bi| {
             popup_win = popup.Popup.create(gpa, io, shell, .{
@@ -1251,7 +1264,35 @@ fn openPower(on: bool) void {
     power_armed = null;
 }
 
+const switch_rows = 10;
+
+fn switcherFrame(wins: *layer.Windows) void {
+    const sw = &wins.switcher;
+    if (sw.n == 0) return;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(8), .padding = .all(8), .min_size_content = .{ .w = 480 }, .max_size_content = .{ .w = 480, .h = 10000 } });
+    defer box.deinit();
+    const first = @min(sw.at -| (switch_rows / 2), sw.n -| switch_rows);
+    for (sw.ids[first..@min(sw.n, first + switch_rows)], first..) |id, i| {
+        const w = wins.withId(id) orelse continue;
+        const on = i == sw.at;
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = on, .style = if (on) .highlight else .window, .corners = .all(6), .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 } });
+        defer row.deinit();
+        const size: dvui.Size = .all(28);
+        if (finder.find(w.iconNameText(), w.appIdText())) |ic| {
+            _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 12 } });
+        } else dvui.labelNoFmt(@src(), firstChar(w.titleText()), .{ .align_x = 0.5 }, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = size, .margin = .{ .w = 12 } });
+        const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
+        dvui.labelNoFmt(@src(), title, .{}, .{ .gravity_y = 0.5, .padding = .{}, .max_size_content = .{ .w = 410, .h = 1000 }, .style = if (on) .highlight else .window });
+    }
+}
+
 fn answer(wins: *layer.Windows) void {
+    if (wins.switcher.n == 0) {
+        switch_since = 0;
+        switch_bar = null;
+    } else if (switch_since == 0) switch_since = nowNs();
     if (!wins.ask.waiting) return;
     wins.ask.waiting = false;
     const wants_power = wins.ask.kind == .power;
@@ -1460,6 +1501,10 @@ fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
 }
 
 fn currentWant() Want {
+    if (switch_bar) |l| {
+        held = null;
+        return .{ .switcher = l };
+    }
     if (tray_menu) |m| {
         if (tray) |t| {
             t.lock();
@@ -1670,6 +1715,10 @@ pub fn main(init: std.process.Init) !void {
         if (center) |cc| if (cc.generation != cards_gen) {
             wait = 0;
         };
+        if (switch_since != 0 and switch_bar == null) {
+            const rest = switch_delay_ns - (nowNs() - switch_since);
+            if (rest <= 0) switch_bar = barAt(wins.ask.x, wins.ask.y) else wait = @min(wait, @as(u32, @intCast(@divTrunc(rest, std.time.ns_per_us) + 1000)));
+        }
         want = currentWant();
         syncPopup(&shell);
         if (held != null and !tip_inside and tip_left_ns != 0) {
@@ -1702,6 +1751,7 @@ pub fn main(init: std.process.Init) !void {
                     launcher = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
+                .switcher => switcherFrame(&wins),
                 .none => {},
             }
             const pend = try p.win.end(.{});
