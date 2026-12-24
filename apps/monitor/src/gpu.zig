@@ -5,7 +5,7 @@ pub const Other = union(enum) { asleep, idle, busy: f32 };
 pub const Reading = struct { busy: f32, mem_used: u64, mem_total: u64, temp: ?u32, other: ?Other = null };
 
 const Utilization = extern struct { gpu: c_uint, memory: c_uint };
-const Memory = extern struct { total: u64, free: u64, used: u64 };
+const Memory = extern struct { version: c_uint = @sizeOf(Memory) | 2 << 24, total: u64 = 0, reserved: u64 = 0, free: u64 = 0, used: u64 = 0 };
 const nvidia_id = "0x10de";
 const idle_memory = 64 << 20;
 const quiet_seconds = 30;
@@ -74,7 +74,7 @@ fn load() ?Nvml {
         .{ "stop", "nvmlShutdown" },
         .{ "handle", "nvmlDeviceGetHandleByIndex_v2" },
         .{ "utilization", "nvmlDeviceGetUtilizationRates" },
-        .{ "memory", "nvmlDeviceGetMemoryInfo" },
+        .{ "memory", "nvmlDeviceGetMemoryInfo_v2" },
         .{ "temperature", "nvmlDeviceGetTemperature" },
     }) |t| @field(out, t[0]) = @ptrCast(@alignCast(std.c.dlsym(lib, t[1]) orelse return null));
     return out;
@@ -97,7 +97,7 @@ fn askNvidia() ?Reading {
         }
     }
     var u: Utilization = undefined;
-    var m: Memory = undefined;
+    var m: Memory = .{};
     var t: c_uint = 0;
     if (n.utilization(device.?, &u) != 0 or n.memory(device.?, &m) != 0) return null;
     const has_temp = n.temperature(device.?, 0, &t) == 0;
@@ -113,7 +113,11 @@ fn lookAside(card: Card, now: u64) Other {
         return .asleep;
     }
     if (now < next_look) return last_side;
-    const r = askNvidia() orelse return .idle;
+    const r = askNvidia() orelse {
+        release();
+        next_look = now + quiet_seconds;
+        return .idle;
+    };
     last_side = if (r.busy > 0.03 or r.mem_used > idle_memory) .{ .busy = r.busy } else .idle;
     if (last_side == .idle) {
         release();
