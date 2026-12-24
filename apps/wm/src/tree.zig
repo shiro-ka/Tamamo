@@ -603,7 +603,7 @@ pub fn Tree(comptime T: type) type {
             self.root = out.root;
         }
 
-        fn gather(self: *const Self, n: *const Node, out: *std.ArrayList(T)) !void {
+        pub fn gather(self: *const Self, n: *const Node, out: *std.ArrayList(T)) !void {
             switch (n.kind) {
                 .leaf => |g| try out.appendSlice(self.gpa, g.items.items),
                 .split => |s| for (s.kids.items) |k| try self.gather(k, out),

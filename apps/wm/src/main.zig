@@ -41,6 +41,7 @@ const Space = struct {
     tiles: tree.Tree(*Window),
     stack: std.ArrayList(*Window) = .empty,
     tiling: bool = true,
+    touched: bool = false,
 
     fn init() Space {
         return .{ .tiles = .{ .gpa = gpa } };
@@ -91,8 +92,25 @@ const Space = struct {
         try self.settle(w);
     }
 
+    fn wants(self: *const Space, w: *const Window) bool {
+        return self.tiling and !w.floating and !w.minimized;
+    }
+
+    fn follow(self: *Space, plan_of: *const tree.Tree(*Window)) !void {
+        var t = try plan_of.copy();
+        errdefer t.deinit();
+        var all: std.ArrayList(*Window) = .empty;
+        defer all.deinit(gpa);
+        if (t.root) |root| try t.gather(root, &all);
+        for (all.items) |w| if (w.space != self or !self.wants(w)) t.remove(w);
+        t.whole = self.tiles.whole;
+        self.tiles.deinit();
+        self.tiles = t;
+        for (self.stack.items) |w| try self.settle(w);
+    }
+
     fn settle(self: *Space, w: *Window) !void {
-        const tiled = self.tiling and !w.floating and !w.minimized;
+        const tiled = self.wants(w);
         const now = self.tiles.find(w) != null;
         if (tiled == now) return;
         if (tiled) try self.tiles.insert(w, self.lastTile()) else self.tiles.remove(w);
@@ -444,8 +462,8 @@ var ring_rest: i128 = 0;
 var restore_at: i128 = 0;
 var screens_rest: i128 = 0;
 var scatter_at: i128 = 0;
-var parked: std.ArrayList(*Parked) = .empty;
-var parked_current: Name = .{};
+var memos: std.ArrayList(*Memo) = .empty;
+var last_current: Name = .{};
 var server: Server = undefined;
 var snapshot: std.ArrayList(u8) = .empty;
 
@@ -560,6 +578,7 @@ fn rearrange(o: *Output, shape: tree.Shape) !void {
         w.fullscreen = false;
         try s.settle(w);
     }
+    s.touched = true;
     try s.tiles.arrange(shape, s.lastTile());
 }
 
@@ -1733,6 +1752,10 @@ fn act(action: Action) !void {
     const s = o.space();
     const w = s.top();
     switch (action) {
+        .move, .nudge, .turn, .toggle_tabs, .toggle_tiling, .toggle_float => s.touched = true,
+        else => {},
+    }
+    switch (action) {
         .focus => |d| {
             if (w) |x| {
                 if (d == .left or d == .right) if (s.tiles.beside(x, if (d == .right) 1 else -1)) |n| return focus(n);
@@ -1898,6 +1921,7 @@ fn runOp(s: *Seat) !void {
             for (op.side, op.ratio, [_]i32{ op.dx, op.dy }) |side, ratio, d| {
                 const start = ratio orelse continue;
                 const n = grip(w, side) orelse continue;
+                w.space.touched = true;
                 n.set(start + @as(f32, @floatFromInt(d)) / @as(f32, @floatFromInt(n.length())));
             }
         } else {
@@ -1922,6 +1946,8 @@ fn runOp(s: *Seat) !void {
         } else {
             if (how) |h| {
                 const s_to = over.?.space();
+                s_to.touched = true;
+                w.space.touched = true;
                 w.home = null;
                 if (s_to == w.space) try s_to.tiles.land(w, h) else if (!s_to.tiling) try sendTo(w, s_to) else {
                     try s_to.stack.ensureUnusedCapacity(gpa, 1);
@@ -1970,7 +1996,10 @@ fn tapGap(s: *Seat, op: *const Op) void {
     const side = op.side[0];
     const twice = s.tapped.id == w.id and s.tapped.side == side and op.born - s.tapped.at < 400 * std.time.ns_per_ms;
     s.tapped = if (twice) .{} else .{ .id = w.id, .side = side, .at = op.born };
-    if (twice) if (w.space.tiles.edge(w, side)) |n| n.even();
+    if (twice) if (w.space.tiles.edge(w, side)) |n| {
+        n.even();
+        w.space.touched = true;
+    };
 }
 
 fn pulled(w: *const Window) bool {
@@ -2051,24 +2080,114 @@ fn dropSide(r: Rect, x: i32, y: i32) ?Dir {
     return ([_]Dir{ .left, .right, .up, .down })[best];
 }
 
-const Parked = struct {
+const Kept = struct { win: *Window, space: usize, float: Rect, float_known: bool, maximized: bool, fullscreen: bool };
+
+const Memo = struct {
     name: Name,
     active: usize,
-    spaces: [space_count]Space,
+    rect: Rect,
+    trees: [space_count]tree.Tree(*Window),
+    tiling: [space_count]bool,
+    kept: std.ArrayList(Kept) = .empty,
 
-    fn owns(self: *Parked, s: *const Space) ?usize {
-        for (&self.spaces, 0..) |*x, i| if (x == s) return i;
-        return null;
+    fn free(self: *Memo) void {
+        for (&self.trees) |*x| x.deinit();
+        self.kept.deinit(gpa);
+        gpa.destroy(self);
+    }
+
+    fn forget(self: *Memo, w: *Window) void {
+        for (&self.trees) |*x| x.remove(w);
+        var i = self.kept.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.kept.items[i].win == w) _ = self.kept.orderedRemove(i);
+        }
     }
 };
 
-fn sweepOutputs() !void {
-    const rest = for (outputs.items) |o| {
-        if (!o.removed) break true;
-    } else false;
-    if (!rest) if (current) |c| {
-        parked_current = c.name;
+fn memoOf(name: *const Name) ?*Memo {
+    return for (memos.items) |m| {
+        if (m.name.eql(name)) break m;
+    } else null;
+}
+
+fn outputNamed(name: *const Name) ?*Output {
+    return for (outputs.items) |o| {
+        if (!o.removed and o.name.eql(name)) break o;
+    } else null;
+}
+
+fn remember(o: *Output) !void {
+    if (o.name.len == 0) return;
+    const old = memoOf(&o.name);
+    const m = old orelse blk: {
+        try memos.ensureUnusedCapacity(gpa, 1);
+        const m = try gpa.create(Memo);
+        m.* = .{ .name = o.name, .active = o.active, .rect = o.rect, .trees = @splat(.{ .gpa = gpa }), .tiling = @splat(true) };
+        memos.appendAssumeCapacity(m);
+        break :blk m;
     };
+    m.active = o.active;
+    m.rect = o.rect;
+    for (&o.spaces, 0..) |*s, i| {
+        if (old != null and !s.touched) continue;
+        const now = try s.tiles.copy();
+        m.trees[i].deinit();
+        m.trees[i] = now;
+        m.tiling[i] = s.tiling;
+        s.touched = false;
+        for (s.stack.items) |w| if (w.home == null) {
+            var k = m.kept.items.len;
+            while (k > 0) {
+                k -= 1;
+                if (m.kept.items[k].win == w) _ = m.kept.orderedRemove(k);
+            }
+            try m.kept.append(gpa, .{ .win = w, .space = i, .float = w.float, .float_known = w.float_known, .maximized = w.maximized, .fullscreen = w.fullscreen });
+        };
+    }
+}
+
+fn bringBack(o: *Output) !void {
+    const m = memoOf(&o.name) orelse return;
+    const f = focused();
+    for (m.kept.items) |k| if (k.win.home) |h| if (h.output.eql(&o.name) and !k.win.closed) {
+        const s = &o.spaces[h.space];
+        try sendTo(k.win, s);
+        k.win.float = k.float;
+        k.win.float_known = k.float_known;
+        k.win.maximized = k.maximized;
+        k.win.fullscreen = k.fullscreen;
+        s.raise(k.win);
+    };
+    for (windows.items) |w| if (!w.fresh and !w.closed) if (w.home) |h| if (h.output.eql(&o.name)) try sendTo(w, &o.spaces[h.space]);
+    for (&o.spaces, &m.trees, m.tiling) |*s, *x, tiling| {
+        s.tiling = tiling;
+        try s.follow(x);
+        s.touched = false;
+    }
+    o.active = m.active;
+    o.placed = m.rect;
+    for (outputs.items) |x| if (x != o) if (memoOf(&x.name)) |own| {
+        for (&x.spaces, &own.trees) |*s, *y| if (!s.touched) try s.follow(y);
+    };
+    if (current == null or last_current.eql(&o.name)) current = o;
+    if (f) |w| if (outputOf(w.space) == o) focus(w);
+}
+
+fn sweepOutputs() !void {
+    const gone = for (outputs.items) |o| {
+        if (o.removed) break true;
+    } else false;
+    if (gone) {
+        for (outputs.items) |o| try remember(o);
+        const rest = for (outputs.items) |o| {
+            if (!o.removed) break true;
+        } else false;
+        if (!rest) if (current) |c| {
+            last_current = c.name;
+        };
+    }
     var i: usize = 0;
     while (i < outputs.items.len) {
         const o = outputs.items[i];
@@ -2077,7 +2196,9 @@ fn sweepOutputs() !void {
             continue;
         }
         _ = outputs.orderedRemove(i);
-        if (current == o) current = if (outputs.items.len > 0) outputs.items[0] else null;
+        if (current == o) current = for (outputs.items) |x| {
+            if (!x.removed) break x;
+        } else null;
         for (windows.items) |w| if (w.at_on == o) {
             w.at = null;
             w.at_on = null;
@@ -2085,67 +2206,44 @@ fn sweepOutputs() !void {
         for (windows.items) |w| if (w.full_on == o) {
             w.full_on = null;
         };
-        if (!rest and o.name.len > 0) try park(o) else try scatter(&o.spaces, o.active, o.name);
+        try scatter(&o.spaces, o.active, o.name);
         if (o.layer) |l| l.destroy();
         if (o.wl_obj) |x| x.release();
         o.obj.destroy();
         gpa.destroy(o);
     }
-    var back: ?*Window = null;
     for (outputs.items) |o| if (o.named) {
         o.named = false;
-        try unpark(o);
-        const f = focused();
-        for (windows.items) |w| if (w.home) |h| {
-            if (w.fresh or w.closed or !h.output.eql(&o.name)) continue;
-            try sendTo(w, &o.spaces[h.space]);
-            if (w == f) back = w;
-        };
+        try bringBack(o);
     };
-    if (back) |w| focus(w);
-    if (outputs.items.len > 0 and parked.items.len > 0) {
-        if (scatter_at == 0) scatter_at = nowNs() + 1500 * std.time.ns_per_ms;
-        if (nowNs() >= scatter_at) {
-            scatter_at = 0;
-            while (parked.pop()) |p| {
-                try scatter(&p.spaces, p.active, p.name);
-                gpa.destroy(p);
-            }
-        }
-    } else scatter_at = 0;
-    if (current) |c| while (limbo.stack.items.len > 0) {
-        const w = limbo.stack.items[0];
+    const missing = for (memos.items) |m| {
+        if (outputNamed(&m.name) == null) break true;
+    } else false;
+    if (!missing) {
+        while (memos.pop()) |m| m.free();
+        last_current = .{};
+    }
+    const c = current orelse {
+        scatter_at = 0;
+        return;
+    };
+    const waits = for (limbo.stack.items) |w| {
+        if (w.home) |h| if (memoOf(&h.output) != null) break true;
+    } else false;
+    const now = nowNs();
+    if (!waits) scatter_at = 0 else if (scatter_at == 0) scatter_at = now + 1500 * std.time.ns_per_ms;
+    var k: usize = 0;
+    while (k < limbo.stack.items.len) {
+        const w = limbo.stack.items[k];
         const home = w.home;
+        if (home) |h| if (memoOf(&h.output) != null and now < scatter_at) {
+            k += 1;
+            continue;
+        };
         try sendTo(w, c.space());
         w.home = home;
-    };
-}
-
-fn park(o: *Output) !void {
-    const p = try gpa.create(Parked);
-    p.* = .{ .name = o.name, .active = o.active, .spaces = o.spaces };
-    for (windows.items) |w| if (!w.fresh and o.owns(w.space)) {
-        w.space = &p.spaces[o.indexOf(w.space)];
-    };
-    try parked.append(gpa, p);
-}
-
-fn unpark(o: *Output) !void {
-    const k = for (parked.items, 0..) |p, i| {
-        if (p.name.eql(&o.name)) break i;
-    } else return;
-    const p = parked.orderedRemove(k);
-    defer gpa.destroy(p);
-    for (&o.spaces, &p.spaces) |*new, *old| {
-        while (new.stack.items.len > 0) try sendTo(new.stack.items[0], old);
-        new.deinit();
     }
-    for (windows.items) |w| if (!w.fresh) if (p.owns(w.space)) |i| {
-        w.space = &o.spaces[i];
-    };
-    o.spaces = p.spaces;
-    o.active = p.active;
-    if (parked_current.eql(&o.name)) current = o;
+    if (now >= scatter_at) scatter_at = 0;
 }
 
 fn scatter(spaces: *[space_count]Space, active: usize, name: Name) !void {
@@ -2178,6 +2276,7 @@ fn sweep() !void {
         }
         _ = windows.orderedRemove(i);
         if (!w.fresh) w.space.forget(w);
+        for (memos.items) |m| m.forget(w);
         for (seats.items) |s| {
             if (s.op) |op| if (op.win == w) endOp(s);
             if (s.hold) |*h| if (h.win == w) {
