@@ -66,23 +66,47 @@ const Svg = struct {
     }
 };
 
-const icon_subdirs = [_][]const u8{ "apps/48", "apps/64", "apps/32", "scalable/apps", "48x48/apps", "64x64/apps", "128x128/apps", "256x256/apps", "32x32/apps", "preferences/32" };
+const Folder = struct { path: []const u8, rank: u32 };
+
+fn rankOf(outer: []const u8, inner: []const u8) ?u32 {
+    var size: ?u32 = null;
+    for ([_][]const u8{ outer, inner }) |part| {
+        if (std.mem.indexOfScalar(u8, part, '@') != null or std.mem.eql(u8, part, "symbolic")) return null;
+        if (std.mem.eql(u8, part, "scalable")) size = raster_size;
+        const digits = part[0 .. std.mem.indexOfNone(u8, part, "0123456789") orelse part.len];
+        if (digits.len > 0) size = std.fmt.parseInt(u32, digits, 10) catch return null;
+    }
+    const px = size orelse return null;
+    const far = if (px >= raster_size) @min(px - raster_size, 4000) else 4000 + raster_size - px;
+    const is_app = std.mem.eql(u8, outer, "apps") or std.mem.eql(u8, inner, "apps");
+    return far * 2 + @intFromBool(!is_app);
+}
+
+fn nearer(_: void, a: Folder, b: Folder) bool {
+    return a.rank < b.rank;
+}
+
 const exts = [_][]const u8{ ".svg", ".png" };
 
 pub const Finder = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     home: []const u8,
-    theme: []const u8 = "breeze",
+    theme: []const u8 = "breeze-dark",
+    folders: std.ArrayList(Folder) = .empty,
     bases: [4][]const u8 = undefined,
     bases_len: usize = 0,
+    themes: [8][]const u8 = undefined,
+    themes_len: usize = 0,
     svg: ?Svg = null,
     cache: std.StringHashMapUnmanaged(?Icon) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Finder {
         const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else "/";
         var f: Finder = .{ .gpa = gpa, .io = io, .home = home, .svg = Svg.load() };
-        if (f.kdeTheme()) |t| f.theme = t;
+        if (f.kdeTheme()) |t| {
+            if (!std.mem.eql(u8, t, "breeze")) f.theme = t;
+        }
         for ([_][]const u8{ ".local/share/icons", ".local/share/flatpak/exports/share/icons" }) |rel| {
             f.bases[f.bases_len] = std.fs.path.join(gpa, &.{ home, rel }) catch continue;
             f.bases_len += 1;
@@ -91,7 +115,53 @@ pub const Finder = struct {
             f.bases[f.bases_len] = abs;
             f.bases_len += 1;
         }
+        f.addTheme(f.theme, 0);
+        for ([_][]const u8{ "breeze-dark", "breeze", "hicolor" }) |t| f.addTheme(t, 0);
         return f;
+    }
+
+    fn addTheme(self: *Finder, name: []const u8, depth: usize) void {
+        if (depth > 6 or self.themes_len == self.themes.len) return;
+        for (self.themes[0..self.themes_len]) |t| if (std.mem.eql(u8, t, name)) return;
+        const own = self.gpa.dupe(u8, name) catch return;
+        self.themes[self.themes_len] = own;
+        self.themes_len += 1;
+        const from = self.folders.items.len;
+        for (self.bases[0..self.bases_len]) |base| self.addFolders(base, name);
+        std.sort.insertion(Folder, self.folders.items[from..], {}, nearer);
+        if (std.mem.eql(u8, name, "hicolor")) return;
+        for (self.bases[0..self.bases_len]) |base| {
+            const path = std.fs.path.join(self.gpa, &.{ base, name, "index.theme" }) catch return;
+            defer self.gpa.free(path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(1 << 20)) catch continue;
+            defer self.gpa.free(bytes);
+            var lines = std.mem.splitScalar(u8, bytes, '\n');
+            while (lines.next()) |line| if (std.mem.startsWith(u8, line, "Inherits=")) {
+                var names = std.mem.tokenizeAny(u8, line["Inherits=".len..], ", \r");
+                while (names.next()) |next| if (!std.mem.eql(u8, next, "hicolor")) self.addTheme(next, depth + 1);
+                return;
+            };
+        }
+    }
+
+    fn addFolders(self: *Finder, base: []const u8, theme: []const u8) void {
+        const root = std.fs.path.join(self.gpa, &.{ base, theme }) catch return;
+        defer self.gpa.free(root);
+        var dir = std.Io.Dir.cwd().openDir(self.io, root, .{ .iterate = true }) catch return;
+        defer dir.close(self.io);
+        var outer = dir.iterate();
+        while (outer.next(self.io) catch null) |a| {
+            if (a.kind != .directory and a.kind != .sym_link) continue;
+            var sub = dir.openDir(self.io, a.name, .{ .iterate = true }) catch continue;
+            defer sub.close(self.io);
+            var inner = sub.iterate();
+            while (inner.next(self.io) catch null) |b| {
+                if (b.kind != .directory and b.kind != .sym_link) continue;
+                const rank = rankOf(a.name, b.name) orelse continue;
+                const path = std.fs.path.join(self.gpa, &.{ root, a.name, b.name }) catch return;
+                self.folders.append(self.gpa, .{ .path = path, .rank = rank }) catch return;
+            }
+        }
     }
 
     pub fn find(self: *Finder, icon_name: []const u8, app_id: []const u8) ?Icon {
@@ -118,18 +188,17 @@ pub const Finder = struct {
         return null;
     }
 
-    fn byName(self: *Finder, name: []const u8) ?Icon {
-        if (std.fs.path.isAbsolute(name)) return self.load(name);
-        const bases = self.bases[0..self.bases_len];
-        const themes = [_][]const u8{ self.theme, "breeze", "hicolor" };
+    fn byName(self: *Finder, whole: []const u8) ?Icon {
+        if (std.fs.path.isAbsolute(whole)) return self.load(whole);
+        const name = for ([_][]const u8{ ".png", ".svg", ".xpm" }) |ext| {
+            if (std.mem.endsWith(u8, whole, ext)) break whole[0 .. whole.len - ext.len];
+        } else whole;
+        if (name.len == 0 or std.mem.indexOfScalar(u8, name, '/') != null) return null;
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        for (themes, 0..) |theme, ti| {
-            if (ti > 0 and std.mem.eql(u8, theme, self.theme)) continue;
-            for (bases) |base| for (icon_subdirs) |sub| for (exts) |ext| {
-                const path = std.fmt.bufPrint(&path_buf, "{s}/{s}/{s}/{s}{s}", .{ base, theme, sub, name, ext }) catch continue;
-                if (self.load(path)) |i| return i;
-            };
-        }
+        for (self.folders.items) |f| for (exts) |ext| {
+            const path = std.fmt.bufPrint(&path_buf, "{s}/{s}{s}", .{ f.path, name, ext }) catch continue;
+            if (self.load(path)) |i| return i;
+        };
         for (exts) |ext| {
             const path = std.fmt.bufPrint(&path_buf, "/usr/share/pixmaps/{s}{s}", .{ name, ext }) catch continue;
             if (self.load(path)) |i| return i;
@@ -197,6 +266,18 @@ fn iconLine(bytes: []const u8) ?[]const u8 {
         if (in_entry and std.mem.startsWith(u8, line, "Icon=")) return line["Icon=".len..];
     }
     return null;
+}
+
+test "folders nearest to the size come first" {
+    const t = std.testing;
+    try t.expect(rankOf("apps", "48").? < rankOf("places", "48").?);
+    try t.expect(rankOf("status", "64x64").? < rankOf("apps", "128").?);
+    try t.expect(rankOf("512x512", "apps").? < rankOf("actions", "32").?);
+    try t.expect(rankOf("actions", "32").? < rankOf("actions", "16").?);
+    try t.expectEqual(rankOf("scalable", "apps"), rankOf("48x48", "apps"));
+    try t.expect(rankOf("apps", "22@2x") == null);
+    try t.expect(rankOf("symbolic", "apps") == null);
+    try t.expect(rankOf("apps", "misc") == null);
 }
 
 test "iconLine reads only the main entry" {

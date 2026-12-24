@@ -1206,7 +1206,7 @@ fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer row.deinit();
         const size: dvui.Size = .{ .w = @floatFromInt(set.icon_size), .h = @floatFromInt(set.icon_size) };
-        if (finder.find(app.icon, app.id)) |ic| {
+        if (finder.find(app.icon, app.id) orelse finder.find("application-x-executable", "")) |ic| {
             _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 10 } });
         } else {
             _ = dvui.spacer(@src(), .{ .min_size_content = size, .margin = .{ .w = 10 } });
