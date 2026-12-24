@@ -117,6 +117,8 @@ pub fn lostFocus() bool {
     return had_focus and !has;
 }
 
+pub var before_exit: ?*const fn () void = null;
+
 pub fn exitWithDisplay() void {
     const sdl = dvui.backend.c;
     const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;
@@ -130,5 +132,6 @@ fn watchDisplay(fd: i32) void {
     const linux = std.os.linux;
     var p = [_]linux.pollfd{.{ .fd = fd, .events = 0, .revents = 0 }};
     while (p[0].revents == 0) _ = linux.poll(&p, 1, -1);
+    if (before_exit) |f| f();
     std.c._exit(0);
 }

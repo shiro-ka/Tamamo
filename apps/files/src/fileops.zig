@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Dir = Io.Dir;
+const transfer = @import("transfer.zig");
 
 pub const Error = error{ BadName, AlreadyExists, IntoItself, Unsupported, Canceled };
 
@@ -8,14 +9,7 @@ pub const Progress = struct {
     total: std.atomic.Value(u64) = .init(0),
     done: std.atomic.Value(u64) = .init(0),
     cancel: std.atomic.Value(bool) = .init(false),
-
-    fn add(self: *Progress, n: u64) void {
-        _ = self.done.fetchAdd(n, .monotonic);
-    }
-
-    fn check(self: *Progress) !void {
-        if (self.cancel.load(.monotonic)) return error.Canceled;
-    }
+    settling: std.atomic.Value(bool) = .init(false),
 };
 
 pub fn validName(name: []const u8) bool {
@@ -25,7 +19,7 @@ pub fn validName(name: []const u8) bool {
 }
 
 pub fn exists(io: Io, dir: Dir, name: []const u8) bool {
-    _ = dir.statFile(io, name, .{ .follow_symlinks = false }) catch return false;
+    _ = dir.statFile(io, name, .{ .follow_symlinks = false }) catch |err| return err != error.FileNotFound and err != error.NotDir;
     return true;
 }
 
@@ -49,8 +43,14 @@ pub fn makeFile(io: Io, dir: Dir, name: []const u8) !void {
 pub fn renameEntry(io: Io, dir: Dir, old: []const u8, new: []const u8) !void {
     if (!validName(new)) return error.BadName;
     if (std.mem.eql(u8, old, new)) return;
-    if (exists(io, dir, new)) return error.AlreadyExists;
-    try dir.rename(old, dir, new, io);
+    transfer.renameNew(io, dir, old, dir, new) catch |err| {
+        if (err != error.PathAlreadyExists) return err;
+        if (!std.ascii.eqlIgnoreCase(old, new)) return error.AlreadyExists;
+        const a = try dir.statFile(io, old, .{ .follow_symlinks = false });
+        const b = try dir.statFile(io, new, .{ .follow_symlinks = false });
+        if (a.inode != b.inode or a.nlink > 1 and a.kind != .directory) return error.AlreadyExists;
+        try dir.rename(old, dir, new, io);
+    };
 }
 
 pub fn splitExt(name: []const u8, is_dir: bool) struct { []const u8, []const u8 } {
@@ -132,78 +132,9 @@ pub fn measure(io: Io, dir: Dir, name: []const u8, depth: usize) !u64 {
     return total;
 }
 
-fn copyFileData(io: Io, src_dir: Dir, src_name: []const u8, dst_dir: Dir, dst_name: []const u8, permissions: Dir.Permissions, mtime: Io.Timestamp, progress: ?*Progress) !void {
-    var src = try src_dir.openFile(io, src_name, .{});
-    defer src.close(io);
-    var dst = try dst_dir.createFile(io, dst_name, .{ .exclusive = true, .permissions = permissions });
-    defer dst.close(io);
-    var buf: [256 * 1024]u8 = undefined;
-    while (true) {
-        if (progress) |p| try p.check();
-        const n = src.readStreaming(io, &.{&buf}) catch |err| switch (err) {
-            error.EndOfStream => break,
-            else => return err,
-        };
-        if (n == 0) break;
-        try dst.writeStreamingAll(io, buf[0..n]);
-        if (progress) |p| p.add(n);
-    }
-    try dst.setTimestamps(io, .{ .modify_timestamp = .{ .new = mtime } });
-}
-
-fn copyTree(io: Io, src_dir: Dir, src_name: []const u8, dst_dir: Dir, dst_name: []const u8, depth: usize, progress: ?*Progress) !void {
-    if (depth > 256) return error.Unsupported;
-    if (progress) |p| try p.check();
-    const st = try src_dir.statFile(io, src_name, .{ .follow_symlinks = false });
-    switch (st.kind) {
-        .directory => {
-            try dst_dir.createDir(io, dst_name, .default_dir);
-            var src = try src_dir.openDir(io, src_name, .{ .iterate = true });
-            defer src.close(io);
-            var dst = try dst_dir.openDir(io, dst_name, .{});
-            defer dst.close(io);
-            var it = src.iterate();
-            while (try it.next(io)) |entry| try copyTree(io, src, entry.name, dst, entry.name, depth + 1, progress);
-        },
-        .sym_link => {
-            var buf: [std.fs.max_path_bytes]u8 = undefined;
-            const n = try src_dir.readLink(io, src_name, &buf);
-            try dst_dir.symLink(io, buf[0..n], dst_name, .{});
-        },
-        .file => try copyFileData(io, src_dir, src_name, dst_dir, dst_name, st.permissions, st.mtime, progress),
-        else => return error.Unsupported,
-    }
-}
-
 pub fn isInside(parent: []const u8, child: []const u8) bool {
     if (std.mem.eql(u8, parent, child)) return true;
     return child.len > parent.len and std.mem.startsWith(u8, child, parent) and child[parent.len] == '/';
-}
-
-pub fn copyInto(gpa: std.mem.Allocator, io: Io, src_dir: Dir, name: []const u8, dst_dir: Dir, is_dir: bool, progress: ?*Progress) ![]u8 {
-    const dst_name = try freeName(gpa, io, dst_dir, std.fs.path.basename(name), is_dir);
-    errdefer gpa.free(dst_name);
-    copyTree(io, src_dir, name, dst_dir, dst_name, 0, progress) catch |err| {
-        dst_dir.deleteTree(io, dst_name) catch {};
-        return err;
-    };
-    return dst_name;
-}
-
-pub fn moveInto(gpa: std.mem.Allocator, io: Io, src_dir: Dir, name: []const u8, dst_dir: Dir, is_dir: bool, progress: ?*Progress) ![]u8 {
-    const dst_name = try freeName(gpa, io, dst_dir, std.fs.path.basename(name), is_dir);
-    errdefer gpa.free(dst_name);
-    src_dir.rename(name, dst_dir, dst_name, io) catch |err| switch (err) {
-        error.CrossDevice => {
-            copyTree(io, src_dir, name, dst_dir, dst_name, 0, progress) catch |copy_err| {
-                dst_dir.deleteTree(io, dst_name) catch {};
-                return copy_err;
-            };
-            try src_dir.deleteTree(io, name);
-        },
-        else => return err,
-    };
-    return dst_name;
 }
 
 fn percentEncode(w: *Io.Writer, path: []const u8) !void {
@@ -231,7 +162,8 @@ pub fn trash(gpa: std.mem.Allocator, io: Io, dir: Dir, dir_path: []const u8, nam
 
     var k: usize = 1;
     while (k < 10000) : (k += 1) {
-        const trash_name = if (k == 1) try gpa.dupe(u8, name) else try std.fmt.allocPrint(gpa, "{s}.{d}", .{ name, k });
+        const short = transfer.cutName(name, 255 - ".trashinfo".len - 6);
+        const trash_name = if (k == 1) try gpa.dupe(u8, short) else try std.fmt.allocPrint(gpa, "{s}.{d}", .{ short, k });
         defer gpa.free(trash_name);
         const info_name = try std.fmt.allocPrint(gpa, "{s}.trashinfo", .{trash_name});
         defer gpa.free(info_name);
@@ -246,8 +178,9 @@ pub fn trash(gpa: std.mem.Allocator, io: Io, dir: Dir, dir_path: []const u8, nam
             return err;
         };
         f.close(io);
-        dir.rename(name, files, trash_name, io) catch |err| {
+        transfer.renameNew(io, dir, name, files, trash_name) catch |err| {
             info.deleteFile(io, info_name) catch {};
+            if (err == error.PathAlreadyExists) continue;
             return err;
         };
         return;
@@ -312,6 +245,13 @@ fn newerFirst(_: void, a: TrashItem, b: TrashItem) bool {
     return std.mem.order(u8, a.date, b.date) == .gt;
 }
 
+fn staysInside(top: []const u8, path: []const u8) bool {
+    if (path.len == 0) return false;
+    var parts = std.mem.tokenizeScalar(u8, path, '/');
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return false;
+    return !std.fs.path.isAbsolute(path) or (isInside(top, path) and !std.mem.eql(u8, top, path));
+}
+
 pub fn listTrash(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, topdir: ?[]const u8) ![]TrashItem {
     var items: std.ArrayList(TrashItem) = .empty;
     errdefer {
@@ -338,11 +278,11 @@ pub fn listTrash(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, topdir: ?[]cons
         };
         errdefer item.deinit(gpa);
         if (info) |d| readInfo(gpa, io, d, entry.name, &item.orig_path, &item.date) catch {};
-        if (topdir) |top| if (item.orig_path.len > 0 and !std.fs.path.isAbsolute(item.orig_path)) {
-            const joined = try std.fs.path.join(gpa, &.{ top, item.orig_path });
+        if (topdir) |top| {
+            const full = if (staysInside(top, item.orig_path)) try std.fs.path.resolve(gpa, &.{ top, item.orig_path }) else try gpa.dupe(u8, "");
             gpa.free(item.orig_path);
-            item.orig_path = joined;
-        };
+            item.orig_path = full;
+        }
         try items.append(gpa, item);
     }
     std.mem.sort(TrashItem, items.items, {}, newerFirst);
@@ -356,19 +296,11 @@ pub fn restore(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, name: []const u8,
     if (!validName(base)) return error.BadName;
     var dst = try Dir.cwd().createDirPathOpen(io, parent, .{});
     defer dst.close(io);
-    if (exists(io, dst, base)) return error.AlreadyExists;
     var files = try trash_dir.openDir(io, "files", .{});
     defer files.close(io);
-    files.rename(name, dst, base, io) catch |err| switch (err) {
-        error.CrossDevice => {
-            copyTree(io, files, name, dst, base, 0, null) catch |copy_err| {
-                dst.deleteTree(io, base) catch {};
-                return copy_err;
-            };
-            try files.deleteTree(io, name);
-        },
-        else => return err,
-    };
+    var report: transfer.Report = .{};
+    try transfer.moveExact(gpa, io, files, name, dst, base, .{ .report = &report });
+    if (report.left() > 0) return error.LeftBehind;
     const file_name = try infoName(gpa, name);
     defer gpa.free(file_name);
     var info = trash_dir.openDir(io, "info", .{}) catch return;
@@ -380,7 +312,7 @@ pub fn deleteForever(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, name: []con
     if (!validName(name)) return error.BadName;
     var files = try trash_dir.openDir(io, "files", .{});
     defer files.close(io);
-    try files.deleteTree(io, name);
+    try transfer.removeTree(io, files, name);
     const file_name = try infoName(gpa, name);
     defer gpa.free(file_name);
     var info = trash_dir.openDir(io, "info", .{}) catch return;
@@ -408,6 +340,23 @@ pub fn devOf(path: []const u8) !DevId {
 
 fn sameDev(a: DevId, b: DevId) bool {
     return a.major == b.major and a.minor == b.minor;
+}
+
+pub fn sameFolder(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    const x = inodeOf(a) orelse return false;
+    const y = inodeOf(b) orelse return false;
+    return x == y and sameDevice(a, b);
+}
+
+fn inodeOf(path: []const u8) ?u64 {
+    var buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    if (path.len >= buf.len) return null;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    var stx: std.os.linux.Statx = undefined;
+    if (std.os.linux.errno(std.os.linux.statx(std.os.linux.AT.FDCWD, &buf, 0, .{ .INO = true }, &stx)) != .SUCCESS) return null;
+    return stx.ino;
 }
 
 pub fn realPath(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -492,7 +441,7 @@ pub fn diskMounts(gpa: std.mem.Allocator, io: Io) ![][]u8 {
         for (list.items) |m| gpa.free(m);
         list.deinit(gpa);
     }
-    const disk_types = [_][]const u8{ "ext2", "ext3", "ext4", "btrfs", "xfs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "f2fs" };
+    const disk_types = [_][]const u8{ "ext2", "ext3", "ext4", "btrfs", "xfs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "f2fs", "bcachefs", "zfs", "tmpfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "9p", "virtiofs" };
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| {
         const sep = std.mem.indexOf(u8, line, " - ") orelse continue;
@@ -515,6 +464,16 @@ pub fn diskMounts(gpa: std.mem.Allocator, io: Io) ![][]u8 {
     return list.toOwnedSlice(gpa);
 }
 
+pub fn isDiskMount(gpa: std.mem.Allocator, io: Io, path: []const u8) !bool {
+    const mounts = try diskMounts(gpa, io);
+    defer {
+        for (mounts) |m| gpa.free(m);
+        gpa.free(mounts);
+    }
+    for (mounts) |m| if (std.mem.eql(u8, m, path)) return true;
+    return false;
+}
+
 fn unescapeMount(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
@@ -533,6 +492,8 @@ fn unescapeMount(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
 }
 
 const testing = std.testing;
+const copyInto = transfer.copyInto;
+const moveInto = transfer.moveInto;
 
 fn writeTestFile(dir: Dir, name: []const u8, data: []const u8) !void {
     try dir.writeFile(testing.io, .{ .sub_path = name, .data = data });
@@ -567,10 +528,10 @@ test "同じ場所に貼るとコピーの名前が付く" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try writeTestFile(tmp.dir, "写真.png", "x");
-    const n1 = try copyInto(testing.allocator, testing.io, tmp.dir, "写真.png", tmp.dir, false, null);
+    const n1 = try copyInto(testing.allocator, testing.io, tmp.dir, "写真.png", tmp.dir, false, .{});
     defer testing.allocator.free(n1);
     try testing.expectEqualStrings("写真 (コピー).png", n1);
-    const n2 = try copyInto(testing.allocator, testing.io, tmp.dir, "写真.png", tmp.dir, false, null);
+    const n2 = try copyInto(testing.allocator, testing.io, tmp.dir, "写真.png", tmp.dir, false, .{});
     defer testing.allocator.free(n2);
     try testing.expectEqualStrings("写真 (コピー 2).png", n2);
 }
@@ -587,7 +548,7 @@ test "フォルダを中身ごとコピーと移動" {
     var dst = try tmp.dir.openDir(testing.io, "dst", .{});
     defer dst.close(testing.io);
 
-    const copied = try copyInto(testing.allocator, testing.io, src, "src", dst, true, null);
+    const copied = try copyInto(testing.allocator, testing.io, src, "src", dst, true, .{});
     defer testing.allocator.free(copied);
     const data = try readTestFile(dst, "src/sub/f.txt");
     defer testing.allocator.free(data);
@@ -596,7 +557,7 @@ test "フォルダを中身ごとコピーと移動" {
     const n = try dst.readLink(testing.io, "src/link", &buf);
     try testing.expectEqualStrings("sub/f.txt", buf[0..n]);
 
-    const moved = try moveInto(testing.allocator, testing.io, src, "src", dst, true, null);
+    const moved = try moveInto(testing.allocator, testing.io, src, "src", dst, true, .{});
     defer testing.allocator.free(moved);
     try testing.expectEqualStrings("src (コピー)", moved);
     try testing.expect(!exists(testing.io, tmp.dir, "src"));
@@ -686,13 +647,13 @@ test "コピーの進み具合を数える" {
     try writeTestFile(tmp.dir, "a/b/two", "678");
     try testing.expectEqual(@as(u64, 8), try measure(testing.io, tmp.dir, "a", 0));
     var progress: Progress = .{};
-    const name = try copyInto(testing.allocator, testing.io, tmp.dir, "a", tmp.dir, true, &progress);
+    const name = try copyInto(testing.allocator, testing.io, tmp.dir, "a", tmp.dir, true, .{ .progress = &progress });
     defer testing.allocator.free(name);
     try testing.expectEqual(@as(u64, 8), progress.done.load(.monotonic));
 
     var stopped: Progress = .{};
     stopped.cancel.store(true, .monotonic);
-    try testing.expectError(error.Canceled, copyInto(testing.allocator, testing.io, tmp.dir, "a", tmp.dir, true, &stopped));
+    try testing.expectError(error.Canceled, copyInto(testing.allocator, testing.io, tmp.dir, "a", tmp.dir, true, .{ .progress = &stopped }));
     try testing.expect(!exists(testing.io, tmp.dir, "a (コピー 2)"));
 }
 
@@ -702,7 +663,7 @@ test "コピーは元の更新日時を引き継ぐ" {
     try writeTestFile(tmp.dir, "a.txt", "x");
     const old: Io.Timestamp = .fromNanoseconds(1_600_000_000 * std.time.ns_per_s);
     try tmp.dir.setTimestamps(testing.io, "a.txt", .{ .modify_timestamp = .{ .new = old } });
-    const n = try copyInto(testing.allocator, testing.io, tmp.dir, "a.txt", tmp.dir, false, null);
+    const n = try copyInto(testing.allocator, testing.io, tmp.dir, "a.txt", tmp.dir, false, .{});
     defer testing.allocator.free(n);
     const st = try tmp.dir.statFile(testing.io, n, .{});
     try testing.expectEqual(old.toSeconds(), st.mtime.toSeconds());

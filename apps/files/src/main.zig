@@ -7,6 +7,7 @@ const archive = @import("archive.zig");
 const apps = @import("apps.zig");
 const thumbs = @import("thumbs.zig");
 const clip = @import("clip.zig");
+const moving = @import("transfer.zig");
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
@@ -115,6 +116,8 @@ const Job = struct {
     kind: enum { transfer, extract, pack } = .transfer,
     text: []u8 = &.{},
     from_clip: ?u64 = null,
+    report: moving.Report = .{},
+    missing: usize = 0,
     created: std.ArrayList([]u8) = .empty,
     win: *dvui.Window,
     thread: std.Thread = undefined,
@@ -136,11 +139,12 @@ var labels: []const userdirs.Label = &.{};
 var side_labels: []const userdirs.Label = &.{};
 var message: []const u8 = "";
 var message_is_error = false;
+var message_buf: [512]u8 = undefined;
 
 var cursor: ?usize = null;
 var anchor: ?usize = null;
 var scroll_to_cursor = false;
-var last_click_index: usize = std.math.maxInt(usize);
+var last_click: u64 = 0;
 var last_click_time: i128 = 0;
 var mode: Mode = .browse;
 var name_buf: [4096]u8 = @splat(0);
@@ -195,7 +199,8 @@ const Tab = struct {
     entries_gen: u64 = 0,
     thumb_job: ?*ThumbJob = null,
     grid_cols: usize = 1,
-    last_click_index: usize = std.math.maxInt(usize),
+    last_click: u64 = 0,
+    trash_places: std.ArrayList(TrashPlace) = .empty,
     split: ?*Tab = null,
     active_right: bool = false,
 };
@@ -215,7 +220,7 @@ var ext_paths: std.ArrayList([]u8) = .empty;
 var ext_hover: ?dvui.Point.Natural = null;
 var ext_drop_at: ?dvui.Point.Natural = null;
 var ext_shift = false;
-const DragPress = struct { p: dvui.Point.Physical, uid: u64, row: usize };
+const DragPress = struct { p: dvui.Point.Physical, uid: u64, name: []u8 };
 var drag_press: ?DragPress = null;
 var drag_active = false;
 var drag_src: ?u64 = null;
@@ -242,6 +247,7 @@ fn init(win: *dvui.Window) !void {
     app_win = win;
     _ = sdl.SDL_AddEventWatch(sdlWatch, null);
     _ = try tamamo_theme.apply(win, dvui.io);
+    tamamo_theme.before_exit = &stopJob;
     tamamo_theme.exitWithDisplay();
 
     const home = std.mem.span(std.c.getenv("HOME") orelse "/");
@@ -435,6 +441,17 @@ fn openTrash(gpa: std.mem.Allocator) !void {
     view = .trash;
 }
 
+fn keyOf(gpa: std.mem.Allocator, entry: Entry) ![]u8 {
+    if (view == .folder) return gpa.dupe(u8, entry.name);
+    return std.fs.path.join(gpa, &.{ trash_places.items[entry.place].path, entry.name });
+}
+
+fn isKey(entry: Entry, key: []const u8) bool {
+    if (view == .folder) return std.mem.eql(u8, entry.name, key);
+    const place = trash_places.items[entry.place].path;
+    return key.len == place.len + 1 + entry.name.len and std.mem.startsWith(u8, key, place) and std.mem.endsWith(u8, key, entry.name);
+}
+
 fn reload(gpa: std.mem.Allocator, keep: []const []const u8) !void {
     switch (view) {
         .folder => try changeDir(gpa, try gpa.dupe(u8, current_path)),
@@ -442,7 +459,7 @@ fn reload(gpa: std.mem.Allocator, keep: []const []const u8) !void {
     }
     for (entries.items, 0..) |entry, i| {
         for (keep) |name| {
-            if (std.mem.eql(u8, entry.name, name)) {
+            if (isKey(entry, name)) {
                 marks.items[i] = true;
                 if (cursor == null) cursor = i;
                 anchor = cursor;
@@ -824,7 +841,7 @@ fn fromTemplate(gpa: std.mem.Allocator, name: []const u8) !void {
     defer src.close(dvui.io);
     var dst = try openCurrent();
     defer dst.close(dvui.io);
-    const made = try fileops.copyInto(gpa, dvui.io, src, name, dst, false, null);
+    const made = try moving.copyInto(gpa, dvui.io, src, name, dst, false, .{});
     defer gpa.free(made);
     try reload(gpa, &.{made});
     startNameInput(.rename, made, fileops.splitExt(made, false)[0].len);
@@ -899,7 +916,7 @@ fn thumbTool(gpa: std.mem.Allocator, name: []const u8) ?thumbs.Thumbnailer {
     return null;
 }
 
-fn runThumbTool(gpa: std.mem.Allocator, tool: thumbs.Thumbnailer, input: []const u8, uri: []const u8, out: []const u8) ![]u8 {
+fn runThumbTool(gpa: std.mem.Allocator, j: *ThumbJob, tool: thumbs.Thumbnailer, input: []const u8, uri: []const u8, out: []const u8) ![]u8 {
     var argv = try thumbs.thumbnailerArgv(gpa, tool.exec, thumbs.normal_size, input, uri, out);
     defer {
         for (argv.items) |a| gpa.free(a);
@@ -907,9 +924,24 @@ fn runThumbTool(gpa: std.mem.Allocator, tool: thumbs.Thumbnailer, input: []const
     }
     if (argv.items.len == 0) return error.BadTool;
     var child = try std.process.spawn(dvui.io, .{ .argv = @ptrCast(argv.items), .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
-    _ = try child.wait(dvui.io);
     const cwd = std.Io.Dir.cwd();
     defer cwd.deleteFile(dvui.io, out) catch {};
+    const linux = std.os.linux;
+    const rc = linux.pidfd_open(child.id.?, 0);
+    if (linux.errno(rc) == .SUCCESS) {
+        const fd: linux.fd_t = @intCast(rc);
+        defer _ = linux.close(fd);
+        var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        var waited: usize = 0;
+        while (p[0].revents == 0) : (waited += 1) {
+            if (j.cancel.load(.monotonic) or waited > 300) {
+                child.kill(dvui.io);
+                return error.Canceled;
+            }
+            _ = linux.poll(&p, 1, 100);
+        }
+    }
+    _ = try child.wait(dvui.io);
     return cwd.readFileAlloc(dvui.io, out, gpa, .limited(16 << 20));
 }
 
@@ -917,6 +949,7 @@ fn makeThumb(gpa: std.mem.Allocator, j: *ThumbJob, i: usize, cache: []const u8) 
     const slot = &j.slots[i];
     const full = try std.fs.path.join(gpa, &.{ j.dir, j.names[i] });
     defer gpa.free(full);
+    if ((try std.Io.Dir.cwd().statFile(dvui.io, full, .{})).kind != .file) return false;
     const uri = try thumbs.fileUri(gpa, full);
     defer gpa.free(uri);
     var cache_name: [36]u8 = undefined;
@@ -938,7 +971,7 @@ fn makeThumb(gpa: std.mem.Allocator, j: *ThumbJob, i: usize, cache: []const u8) 
         const tool = thumbTool(gpa, j.names[i]) orelse return false;
         const out = try std.mem.concat(gpa, u8, &.{ cache_path, ".tool.png" });
         defer gpa.free(out);
-        break :blk runThumbTool(gpa, tool, full, uri, out) catch return false;
+        break :blk runThumbTool(gpa, j, tool, full, uri, out) catch return false;
     };
     defer gpa.free(data);
     decodeThumb(gpa, slot, data, true) catch return false;
@@ -952,16 +985,23 @@ fn makeThumb(gpa: std.mem.Allocator, j: *ThumbJob, i: usize, cache: []const u8) 
     const tmp = try std.mem.concat(gpa, u8, &.{ cache_path, ".tamamo" });
     defer gpa.free(tmp);
     const cwd = std.Io.Dir.cwd();
-    cwd.writeFile(dvui.io, .{ .sub_path = tmp, .data = with }) catch return true;
+    cwd.writeFile(dvui.io, .{ .sub_path = tmp, .data = with, .flags = .{ .permissions = .fromMode(0o600) } }) catch return true;
     std.Io.Dir.rename(cwd, tmp, cwd, cache_path, dvui.io) catch {};
     return true;
+}
+
+fn makePrivate(path: []const u8) void {
+    const cwd = std.Io.Dir.cwd();
+    cwd.createDirPath(dvui.io, std.fs.path.dirname(std.fs.path.dirname(path) orelse return) orelse return) catch {};
+    for ([_][]const u8{ std.fs.path.dirname(path).?, path }) |p| cwd.createDir(dvui.io, p, .fromMode(0o700)) catch {};
 }
 
 fn thumbWorker(j: *ThumbJob) void {
     const gpa = job_gpa;
     const cache = thumbCacheDir(gpa) catch return;
     defer gpa.free(cache);
-    std.Io.Dir.cwd().createDirPath(dvui.io, cache) catch {};
+    if (std.fs.path.dirname(cache)) |all| if (fileops.isInside(all, j.dir)) return;
+    makePrivate(cache);
     while (!j.cancel.load(.monotonic)) {
         const epoch = j.epoch.load(.acquire);
         const hi = @min(j.want_hi.load(.monotonic), j.slots.len);
@@ -1132,8 +1172,8 @@ fn autoReload(gpa: std.mem.Allocator) !void {
         for (keep.items) |n| gpa.free(n);
         keep.deinit(gpa);
     }
-    for (entries.items, marks.items) |entry, m| if (m) try keep.append(gpa, try gpa.dupe(u8, entry.name));
-    const at: ?[]u8 = if (cursor) |c| try gpa.dupe(u8, entries.items[c].name) else null;
+    for (entries.items, marks.items) |entry, m| if (m) try keep.append(gpa, try keyOf(gpa, entry));
+    const at: ?[]u8 = if (cursor) |c| try keyOf(gpa, entries.items[c]) else null;
     defer if (at) |a| gpa.free(a);
     cursor = null;
     const said = message;
@@ -1143,7 +1183,7 @@ fn autoReload(gpa: std.mem.Allocator) !void {
     message_is_error = bad;
     scroll_to_cursor = false;
     if (at) |a| for (entries.items, 0..) |entry, i| {
-        if (std.mem.eql(u8, entry.name, a)) {
+        if (isKey(entry, a)) {
             cursor = i;
             anchor = i;
         }
@@ -1168,7 +1208,8 @@ fn currentPane() Tab {
         .entries_gen = entries_gen,
         .thumb_job = thumb_job,
         .grid_cols = grid_cols,
-        .last_click_index = last_click_index,
+        .last_click = last_click,
+        .trash_places = trash_places,
     };
 }
 
@@ -1189,7 +1230,8 @@ fn applyPane(t: Tab) void {
     entries_gen = t.entries_gen;
     thumb_job = t.thumb_job;
     grid_cols = t.grid_cols;
-    last_click_index = t.last_click_index;
+    last_click = t.last_click;
+    trash_places = t.trash_places;
 }
 
 fn swapPanes() void {
@@ -1288,6 +1330,7 @@ fn freeTab(gpa: std.mem.Allocator, t: *Tab) void {
     clearPaths(gpa, &t.history_fwd);
     t.history_fwd.deinit(gpa);
     freeEntries(gpa, &t.entries);
+    freePlaces(gpa, &t.trash_places);
     t.marks.deinit(gpa);
     if (t.current_path.len > 0) gpa.free(t.current_path);
     if (t.current_display.len > 0) gpa.free(t.current_display);
@@ -1308,6 +1351,7 @@ fn switchTab(i: usize) void {
     saveTab();
     loadTab(i);
     scroll_to_cursor = cursor != null;
+    dir_changed.store(true, .release);
 }
 
 fn tabTitle(t: Tab) []const u8 {
@@ -1356,6 +1400,9 @@ fn errorText(err: anyerror) []const u8 {
         error.EmptyArchive => "中身がありません",
         error.UnknownFormat => "名前の最後は .zip .7z .tar.gz .tar.xz .tar.zst のどれかにしてください",
         error.PackFailed => "圧縮できませんでした",
+        error.LeftBehind => "一部を元に残しました",
+        error.Unsupported => "写せない種類のものです",
+        error.InputOutput => "読み書きに失敗しました。元はそのまま残っています",
         error.NoTool => "展開や圧縮に使うプログラムがありません",
         else => "できませんでした",
     };
@@ -1640,10 +1687,18 @@ fn trashSelected(gpa: std.mem.Allocator) !void {
     defer if (top) |t| gpa.free(t);
     var other_path: ?[]u8 = null;
     defer if (other_path) |p| gpa.free(p);
+    {
+        var own = try openTrashDir();
+        own.close(dvui.io);
+    }
     if (!fileops.sameDevice(current_path, trash_path)) {
         real = try fileops.realPath(gpa, current_path);
         dir_path = real.?;
         top = try fileops.topDir(gpa, real.?);
+        if (!try fileops.isDiskMount(gpa, dvui.io, top.?)) {
+            mode = .confirm_delete;
+            return;
+        }
         other_path = (try fileops.topTrash(gpa, dvui.io, top.?, std.os.linux.getuid(), true)) orelse return error.FileNotFound;
     }
     var trash_dir = if (other_path) |p| try std.Io.Dir.cwd().openDir(dvui.io, p, .{}) else try openTrashDir();
@@ -1657,7 +1712,6 @@ fn trashSelected(gpa: std.mem.Allocator) !void {
     for (names.items) |name| {
         fileops.trash(gpa, dvui.io, dir, dir_path, name, trash_dir, top, date) catch |err| {
             failure = err;
-            break;
         };
     }
     try reload(gpa, &.{});
@@ -1672,15 +1726,8 @@ fn restoreSelected(gpa: std.mem.Allocator) !void {
     var failure: ?anyerror = null;
     for (marks.items, 0..) |m, i| {
         if (!m) continue;
-        const entry = entries.items[i];
-        var trash_dir = openPlace(entry.place) catch |err| {
+        restoreOne(gpa, entries.items[i]) catch |err| {
             failure = err;
-            break;
-        };
-        defer trash_dir.close(dvui.io);
-        fileops.restore(gpa, dvui.io, trash_dir, entry.name, entry.orig_path) catch |err| {
-            failure = err;
-            break;
         };
     }
     try reload(gpa, &.{});
@@ -1688,23 +1735,34 @@ fn restoreSelected(gpa: std.mem.Allocator) !void {
     showInfo("元の場所に戻しました");
 }
 
+fn restoreOne(gpa: std.mem.Allocator, entry: Entry) !void {
+    var trash_dir = try openPlace(entry.place);
+    defer trash_dir.close(dvui.io);
+    try fileops.restore(gpa, dvui.io, trash_dir, entry.name, entry.orig_path);
+}
+
 fn deleteSelected(gpa: std.mem.Allocator, all: bool) !void {
     var failure: ?anyerror = null;
     for (marks.items, 0..) |m, i| {
         if (!m and !all) continue;
-        var trash_dir = openPlace(entries.items[i].place) catch |err| {
+        deleteOne(gpa, entries.items[i]) catch |err| {
             failure = err;
-            break;
-        };
-        defer trash_dir.close(dvui.io);
-        fileops.deleteForever(gpa, dvui.io, trash_dir, entries.items[i].name) catch |err| {
-            failure = err;
-            break;
         };
     }
     try reload(gpa, &.{});
     if (failure) |err| return err;
     showInfo("完全に消しました");
+}
+
+fn deleteOne(gpa: std.mem.Allocator, entry: Entry) !void {
+    if (view == .folder) {
+        var dir = try openCurrent();
+        defer dir.close(dvui.io);
+        return moving.removeTree(dvui.io, dir, entry.name);
+    }
+    var trash_dir = try openPlace(entry.place);
+    defer trash_dir.close(dvui.io);
+    try fileops.deleteForever(gpa, dvui.io, trash_dir, entry.name);
 }
 
 fn freeNames(alloc: std.mem.Allocator, names: [][]u8) void {
@@ -1829,6 +1887,16 @@ fn transfer(gpa: std.mem.Allocator, dir: []const u8, names: []const []const u8, 
     message = "";
 }
 
+fn stopJob() void {
+    const j = job orelse return;
+    j.progress.cancel.store(true, .monotonic);
+    const step: std.os.linux.timespec = .{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
+    for (0..1500) |_| {
+        if (j.finished.load(.acquire)) return;
+        _ = std.os.linux.nanosleep(&step, null);
+    }
+}
+
 fn deinit(win: *dvui.Window) void {
     const gpa = win.gpa;
     if (job) |j| {
@@ -1838,6 +1906,10 @@ fn deinit(win: *dvui.Window) void {
         freeJob(j);
     }
     stopThumbs();
+    saveTab();
+    for (tabs.items, 0..) |*t, i| if (i != tab_index) freeTab(gpa, t);
+    tabs.deinit(gpa);
+    closeSplit(gpa);
     gpa.free(watch_path);
     watch_path = &.{};
     for (thumb_tools.items) |t| gpa.free(t.text);
@@ -1849,16 +1921,13 @@ fn deinit(win: *dvui.Window) void {
     templates.deinit(gpa);
     mime_globs.deinit(gpa);
     mime_subclasses.deinit(gpa);
-    saveTab();
-    for (tabs.items, 0..) |*t, i| if (i != tab_index) freeTab(gpa, t);
-    tabs.deinit(gpa);
-    closeSplit(gpa);
     sdl.SDL_RemoveEventWatch(sdlWatch, null);
     app_win = null;
     freeExtPaths(gpa);
     ext_paths.deinit(gpa);
     if (drop_dest) |d| gpa.free(d);
     drop_dest = null;
+    forgetPress(gpa);
     clearPaths(gpa, &history_back);
     history_back.deinit(gpa);
     clearPaths(gpa, &history_fwd);
@@ -1920,13 +1989,18 @@ fn runJobItems(j: *Job) !void {
     j.progress.total.store(total, .monotonic);
     dvui.refresh(j.win, @src(), null);
 
+    const options: moving.Options = .{ .progress = &j.progress, .report = &j.report };
     var finished_bytes: u64 = 0;
     for (j.names, j.is_dirs, sizes) |name, is_dir, size| {
         if (j.progress.cancel.load(.monotonic)) return error.Canceled;
-        const new_name = if (j.cut)
-            try fileops.moveInto(job_gpa, io, src, name, dst, is_dir, &j.progress)
+        const new_name = (if (j.cut)
+            moving.moveInto(job_gpa, io, src, name, dst, is_dir, options)
         else
-            try fileops.copyInto(job_gpa, io, src, name, dst, is_dir, &j.progress);
+            moving.copyInto(job_gpa, io, src, name, dst, is_dir, options)) catch |err| {
+            if (j.names.len == 1 or !moving.canSkip(err)) return err;
+            j.report.note(&j.report.skipped, name);
+            continue;
+        };
         j.created.append(job_gpa, new_name) catch |err| {
             job_gpa.free(new_name);
             return err;
@@ -1981,6 +2055,13 @@ fn finishJob(gpa: std.mem.Allocator) void {
         if (j.kind == .extract and (err == error.NeedsPassword or err == error.WrongPassword) and view == .folder and mode == .browse and std.mem.eql(u8, current_path, j.dst_dir)) {
             askPassword(gpa, j.names[j.items_done.load(.monotonic)..]) catch |e| showError(e);
         }
+    } else if (j.missing > 0) {
+        message = std.fmt.bufPrint(&message_buf, "{s}。もう無かったものが {d} 個あります", .{ if (j.cut) "移動しました" else "貼り付けました", j.missing }) catch "";
+        message_is_error = true;
+    } else if (j.report.left() > 0) {
+        const what = if (!j.cut) "貼り付けました。写せなかったもの" else if (j.report.kept > 0) "移動しました。元に残したもの" else "移動しました。写せず元に残したもの";
+        message = std.fmt.bufPrint(&message_buf, "{s}が {d} 個あります({s} など)", .{ what, j.report.left(), moving.cutName(j.report.exampleName(), 60) }) catch what;
+        message_is_error = true;
     } else {
         showInfo(if (j.kind == .extract) "展開しました" else if (j.kind == .pack) "圧縮しました" else if (j.cut) "移動しました" else "貼り付けました");
     }
@@ -2193,7 +2274,7 @@ fn run(gpa: std.mem.Allocator, action: Action, next_path: *?[]const u8, open_pat
                 for (keep.items) |n| gpa.free(n);
                 keep.deinit(gpa);
             }
-            for (entries.items, marks.items) |entry, m| if (m) try keep.append(gpa, try gpa.dupe(u8, entry.name));
+            for (entries.items, marks.items) |entry, m| if (m) try keep.append(gpa, try keyOf(gpa, entry));
             cursor = null;
             try reload(gpa, keep.items);
         },
@@ -2244,6 +2325,13 @@ fn run(gpa: std.mem.Allocator, action: Action, next_path: *?[]const u8, open_pat
             try openTrash(gpa);
         },
     }
+}
+
+fn repeats(a: Action) bool {
+    return switch (a) {
+        .none, .up, .back, .forward, .next_tab, .prev_tab => true,
+        else => false,
+    };
 }
 
 fn keyAction(ke: dvui.Event.Key) Action {
@@ -2326,7 +2414,7 @@ fn clickRow(i: usize, mod: dvui.enums.Mod) Action {
         marks.items[i] = !marks.items[i];
         cursor = i;
         anchor = i;
-        last_click_index = std.math.maxInt(usize);
+        last_click = 0;
         return .none;
     }
     if (mod.shift()) {
@@ -2334,17 +2422,18 @@ fn clickRow(i: usize, mod: dvui.enums.Mod) Action {
         markRange(a, i);
         anchor = a;
         cursor = i;
-        last_click_index = std.math.maxInt(usize);
+        last_click = 0;
         return .none;
     }
     const now = dvui.frameTimeNS();
-    const double = last_click_index == i and now - last_click_time < double_click_ns;
+    const which = std.hash.Wyhash.hash(1, entries.items[i].name) | 1;
+    const double = last_click == which and now - last_click_time < double_click_ns;
     markOnly(i);
     if (double) {
-        last_click_index = std.math.maxInt(usize);
+        last_click = 0;
         return .open;
     }
-    last_click_index = i;
+    last_click = which;
     last_click_time = now;
     return .none;
 }
@@ -2449,6 +2538,16 @@ fn sdlWatch(_: ?*anyopaque, ev: [*c]sdl.SDL_Event) callconv(.c) bool {
     return true;
 }
 
+fn forgetPress(gpa: std.mem.Allocator) void {
+    if (drag_press) |dp| gpa.free(dp.name);
+    drag_press = null;
+}
+
+fn rowNamed(name: []const u8) ?usize {
+    for (entries.items, 0..) |e, i| if (std.mem.eql(u8, e.name, name)) return i;
+    return null;
+}
+
 fn naturalToPhysical(p: dvui.Point.Natural) dvui.Point.Physical {
     const k = dvui.windowNaturalScale();
     return .{ .x = p.x * k, .y = p.y * k };
@@ -2464,14 +2563,18 @@ fn sendPaths(gpa: std.mem.Allocator, paths: []const []const u8, dest: []const u8
     var dirs: std.ArrayList(bool) = .empty;
     defer dirs.deinit(gpa);
     var stay = false;
+    var missing: usize = 0;
     for (paths) |p| {
         const dir = std.fs.path.dirname(p) orelse continue;
-        if ((cut or from_clip == null) and std.mem.eql(u8, dir, dest)) {
+        if ((cut or from_clip == null) and fileops.sameFolder(dir, dest)) {
             stay = true;
             continue;
         }
         const st = std.Io.Dir.cwd().statFile(dvui.io, p, .{}) catch
-            std.Io.Dir.cwd().statFile(dvui.io, p, .{ .follow_symlinks = false }) catch continue;
+            std.Io.Dir.cwd().statFile(dvui.io, p, .{ .follow_symlinks = false }) catch {
+            missing += 1;
+            continue;
+        };
         try names.append(gpa, if (together) std.fs.path.basename(p) else p[1..]);
         try dirs.append(gpa, st.kind == .directory);
     }
@@ -2481,10 +2584,11 @@ fn sendPaths(gpa: std.mem.Allocator, paths: []const []const u8, dest: []const u8
         return;
     }
     try transfer(gpa, if (together) first else "/", names.items, dirs.items, dest, cut, from_clip);
+    job.?.missing = missing;
 }
 
 fn dropMarked(gpa: std.mem.Allocator, dest: []const u8, cut: bool) !void {
-    if (view != .folder or markedCount() == 0 or std.mem.eql(u8, current_path, dest)) return;
+    if (view != .folder or markedCount() == 0 or fileops.sameFolder(current_path, dest)) return;
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(gpa);
     var dirs: std.ArrayList(bool) = .empty;
@@ -2698,7 +2802,10 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 rs.r.insetAll(rs.s).stroke(.{}, .{ .thickness = 2 * rs.s, .color = .{ .color = dvui.themeGet().focus }, .closed = true });
             }
             if (left_p) |p| if (row.data().borderRectScale().r.contains(p)) {
-                drag_press = .{ .p = p, .uid = tab_uid, .row = i };
+                forgetPress(gpa);
+                if (gpa.dupe(u8, entry.name)) |name| {
+                    drag_press = .{ .p = p, .uid = tab_uid, .name = name };
+                } else |_| {}
             };
             if (drop_p) |p| if (entry.is_dir and view == .folder and row.data().borderRectScale().r.contains(p) and !(is_marked and drag_src != null and drag_src.? == tab_uid)) {
                 const full = try std.fs.path.join(gpa, &.{ current_path, entry.name });
@@ -3006,7 +3113,7 @@ fn frame() !dvui.App.Result {
                 },
                 .confirm_delete, .confirm_empty => {
                     const n = if (mode == .confirm_empty) entries.items.len else count;
-                    dvui.label(@src(), "{d}個を完全に消します。元に戻せません", .{n}, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
+                    dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
                     if (dvui.button(@src(), "消す", .{}, .{ .font = small })) action = if (mode == .confirm_empty) .empty else .delete;
                     if (dvui.button(@src(), "やめる", .{}, .{ .font = small })) action = .cancel;
                 },
@@ -3023,7 +3130,7 @@ fn frame() !dvui.App.Result {
             var total_buf: [32]u8 = undefined;
             if (j.kind == .transfer) {
                 dvui.label(@src(), "{s} {d}/{d}  {s} / {s}", .{
-                    if (j.cut) "移動中" else "コピー中",
+                    if (j.progress.settling.load(.monotonic)) "ディスクに書き終わるのを待っています" else if (j.cut) "移動中" else "コピー中",
                     j.items_done.load(.monotonic),
                     j.names.len,
                     sizeText(&done_buf, done),
@@ -3069,14 +3176,16 @@ fn frame() !dvui.App.Result {
                             drop_now = me.p;
                             drop_copy = me.mod.control();
                         }
-                        drag_press = null;
+                        forgetPress(gpa);
                         drag_active = false;
                         drag_point = null;
                     } else if (me.action == .motion) {
                         if (!drag_active and dp.uid == tab_uid and view == .folder and mode == .browse and @abs(me.p.x - dp.p.x) + @abs(me.p.y - dp.p.y) > 8) {
-                            drag_active = true;
-                            drag_src = tab_uid;
-                            if (dp.row < marks.items.len and !marks.items[dp.row]) markOnly(dp.row);
+                            if (rowNamed(dp.name)) |i| {
+                                drag_active = true;
+                                drag_src = tab_uid;
+                                if (!marks.items[i]) markOnly(i);
+                            } else forgetPress(gpa);
                         }
                         if (drag_active) drag_point = me.p;
                     }
@@ -3131,6 +3240,7 @@ fn frame() !dvui.App.Result {
                 .key => |ke| {
                     if (ke.action == .up) continue;
                     const a = keyAction(ke);
+                    if (ke.action == .repeat and !repeats(a)) continue;
                     if (a != .none) {
                         action = a;
                         e.handle(@src(), box.data());

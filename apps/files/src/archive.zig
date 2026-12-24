@@ -1,5 +1,6 @@
 const std = @import("std");
 const fileops = @import("fileops.zig");
+const transfer = @import("transfer.zig");
 const linux = std.os.linux;
 const Io = std.Io;
 
@@ -31,6 +32,14 @@ pub fn stem(name: []const u8) []const u8 {
 
 const Result = struct { code: u8, tail: []const u8 };
 
+const low_room = 64 << 20;
+
+fn roomAt(io: Io, path: []const u8) ?u64 {
+    var dir = Io.Dir.cwd().openDir(io, path, .{}) catch return null;
+    defer dir.close(io);
+    return transfer.freeSpace(dir.handle);
+}
+
 fn call(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, cwd: []const u8, progress: *fileops.Progress, out: *std.ArrayList(u8)) !Result {
     var child = std.process.spawn(io, .{
         .argv = argv,
@@ -45,10 +54,12 @@ fn call(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, cwd: []const u
         .{ .fd = child.stderr.?.handle, .events = linux.POLL.IN, .revents = 0 },
     };
     var open: usize = fds.len;
+    const room = roomAt(io, cwd);
     var buf: [4096]u8 = undefined;
     while (open > 0) {
         if (progress.cancel.load(.monotonic)) return error.Canceled;
         _ = linux.poll(&fds, fds.len, 200);
+        if (room) |before| if (roomAt(io, cwd)) |now| if (now < low_room and before -| now > low_room) return error.NoSpaceLeft;
         for (&fds) |*p| {
             if (p.fd < 0 or p.revents == 0) continue;
             const rc = linux.read(p.fd, &buf, buf.len);
@@ -78,15 +89,25 @@ fn failureOf(tail: []const u8, had_password: bool) anyerror {
     return error.BadArchive;
 }
 
+fn partFolder(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, base: []const u8) ![]u8 {
+    var k: usize = 1;
+    while (k < 1000) : (k += 1) {
+        const short = transfer.cutName(base, 240);
+        const name = if (k == 1) try std.fmt.allocPrint(gpa, "{s}.part", .{short}) else try std.fmt.allocPrint(gpa, "{s}.part{d}", .{ short, k });
+        if (dir.createDir(io, name, .default_dir)) |_| return name else |err| {
+            gpa.free(name);
+            if (err != error.PathAlreadyExists) return err;
+        }
+    }
+    return error.AlreadyExists;
+}
+
 pub fn extract(gpa: std.mem.Allocator, io: Io, dir_path: []const u8, name: []const u8, password: ?[]const u8, progress: *fileops.Progress) ![]u8 {
     var dir = try Io.Dir.cwd().openDir(io, dir_path, .{});
     defer dir.close(io);
-    var tmp_buf: [64]u8 = undefined;
-    var seed: [8]u8 = undefined;
-    io.random(&seed);
-    const tmp = try std.fmt.bufPrint(&tmp_buf, ".tamamo-extract-{x}", .{std.mem.readInt(u64, &seed, .little)});
-    try dir.createDir(io, tmp, .default_dir);
-    defer dir.deleteTree(io, tmp) catch {};
+    const tmp = try partFolder(gpa, io, dir, stem(name));
+    defer gpa.free(tmp);
+    defer transfer.removeTree(io, dir, tmp) catch {};
 
     const from = try std.fs.path.join(gpa, &.{ dir_path, name });
     defer gpa.free(from);
@@ -124,11 +145,17 @@ pub fn extract(gpa: std.mem.Allocator, io: Io, dir_path: []const u8, name: []con
         only_dir = e.kind == .directory;
     }
     if (count == 0) return error.EmptyArchive;
-    if (count == 1) return fileops.moveInto(gpa, io, inside, only.?, dir, only_dir, null);
-    const made = try fileops.freeName(gpa, io, dir, stem(name), true);
-    errdefer gpa.free(made);
-    try dir.rename(tmp, dir, made, io);
-    return made;
+    if (count == 1) return transfer.moveInto(gpa, io, inside, only.?, dir, only_dir, .{});
+    while (true) {
+        const made = try fileops.freeName(gpa, io, dir, stem(name), true);
+        errdefer gpa.free(made);
+        transfer.renameNew(io, dir, tmp, dir, made) catch |err| {
+            if (err != error.PathAlreadyExists) return err;
+            gpa.free(made);
+            continue;
+        };
+        return made;
+    }
 }
 
 pub fn pack(gpa: std.mem.Allocator, io: Io, dir_path: []const u8, names: []const []const u8, made: []const u8, progress: *fileops.Progress) ![]u8 {
@@ -140,7 +167,10 @@ pub fn pack(gpa: std.mem.Allocator, io: Io, dir_path: []const u8, names: []const
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, &.{ "env", "LC_ALL=C.UTF-8" });
-    const target = try std.fs.path.join(gpa, &.{ dir_path, made });
+    const tmp = try partFolder(gpa, io, dir, made);
+    defer gpa.free(tmp);
+    defer transfer.removeTree(io, dir, tmp) catch {};
+    const target = try std.fs.path.join(gpa, &.{ dir_path, tmp, made });
     defer gpa.free(target);
     const zip = std.mem.eql(u8, ext, ".zip");
     if (zip or std.mem.eql(u8, ext, ".7z")) {
@@ -149,12 +179,14 @@ pub fn pack(gpa: std.mem.Allocator, io: Io, dir_path: []const u8, names: []const
         try argv.appendSlice(gpa, &.{ "tar", "-caf", target, "--" });
     }
     try argv.appendSlice(gpa, names);
-    errdefer dir.deleteFile(io, made) catch {};
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
     const r = try call(gpa, io, argv.items, dir_path, progress, &out);
     if (r.code == 127) return error.NoTool;
     if (r.code != 0) return if (std.mem.indexOf(u8, r.tail, "No space left") != null) error.NoSpaceLeft else error.PackFailed;
+    var inside = try dir.openDir(io, tmp, .{});
+    defer inside.close(io);
+    transfer.renameNew(io, inside, made, dir, made) catch |err| return if (err == error.PathAlreadyExists) error.AlreadyExists else err;
     return gpa.dupe(u8, made);
 }
 
