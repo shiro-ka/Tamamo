@@ -41,10 +41,10 @@ pub fn frame(gpa: std.mem.Allocator) void {
     const w = &set.?.windows;
     var moved = size("枠の太さ", 10, &w.border, 0, 8);
     const most = widgets.Windows.most(w.border);
-    w.radius = @min(w.radius, most);
+    if (moved) w.radius = most;
     if (most > 0 and size("角の丸み", 11, &w.radius, 0, most)) moved = true;
     if (size("ウィンドウの間", 12, &w.gap, 0, 32)) moved = true;
-    ui.note("丸みの上限は、枠の太さで変わります。中のアプリの角を、枠で隠すためです。0 にすると直角になります。", 2);
+    ui.note("丸みは、中のアプリの角を枠で隠せる範囲で選べます。枠の太さを変えると、いちばん大きい丸みになります。", 2);
     if (moved) {
         store(gpa);
         ring.tell("look 0\n");

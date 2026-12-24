@@ -80,10 +80,11 @@ pub const Server = struct {
         const rc = linux.accept4(self.fd, null, null, linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK);
         if (linux.errno(rc) != .SUCCESS) return;
         const fd: i32 = @intCast(rc);
-        if (self.clients.items.len >= max_clients or !send(fd, self.last.items)) {
+        if (self.clients.items.len >= max_clients) {
             _ = linux.close(fd);
             return;
         }
+        _ = send(fd, self.last.items);
         self.clients.append(self.gpa, .{ .fd = fd }) catch {
             _ = linux.close(fd);
         };

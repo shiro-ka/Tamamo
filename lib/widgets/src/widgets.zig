@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub const Timer = struct {
-    on: bool = true,
+    on: bool = false,
     x: f32 = 0.04,
     y: f32 = 0.94,
     minutes: u16 = 25,
@@ -11,8 +11,8 @@ pub const Timer = struct {
 pub const Clipboard = struct { on: bool = true, keep: u16 = 50, paste: bool = true };
 
 pub const Windows = struct {
-    radius: u16 = 10,
-    border: u16 = 3,
+    radius: u16 = 7,
+    border: u16 = 2,
     gap: u16 = 8,
 
     pub fn most(border: u16) u16 {

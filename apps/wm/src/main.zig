@@ -19,8 +19,8 @@ const Theme = tokens.Tokens(tokens.Rgba);
 const Mods = river.SeatV1.Modifiers;
 
 var gap: i32 = 8;
-var border: i32 = 3;
-var radius: i32 = 10;
+var border: i32 = 2;
+var radius: i32 = 7;
 var kit: ?frames.Kit = null;
 const tab_bar = 34;
 const space_count = 9;
