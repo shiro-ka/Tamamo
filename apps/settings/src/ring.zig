@@ -73,7 +73,7 @@ fn connect() ?i32 {
     return null;
 }
 
-fn tell(line: []const u8) void {
+pub fn tell(line: []const u8) void {
     const fd = connect() orelse return;
     defer _ = linux.close(fd);
     _ = linux.sendto(fd, line.ptr, line.len, linux.MSG.NOSIGNAL, null, 0);

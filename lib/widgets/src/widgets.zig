@@ -10,9 +10,24 @@ pub const Timer = struct {
 
 pub const Clipboard = struct { on: bool = true, keep: u16 = 50, paste: bool = true };
 
+pub const Windows = struct {
+    radius: u16 = 10,
+    border: u16 = 3,
+    gap: u16 = 8,
+
+    pub fn most(border: u16) u16 {
+        return @intFromFloat(@floor(@as(f32, @floatFromInt(border)) * 3.41 + 0.5));
+    }
+
+    pub fn corner(self: Windows) u16 {
+        return @min(self.radius, most(self.border));
+    }
+};
+
 pub const Settings = struct {
     timer: Timer = .{},
     clipboard: Clipboard = .{},
+    windows: Windows = .{},
 };
 
 pub fn pathOf(a: std.mem.Allocator, home: []const u8) ![]const u8 {

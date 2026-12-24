@@ -5,6 +5,9 @@ const tree = @import("tree.zig");
 const Server = @import("server.zig").Server;
 const ring = @import("ring");
 const devices = @import("devices.zig");
+const frames = @import("frame.zig");
+const widgets = @import("tamamo_widgets");
+const wp = wayland.client.wp;
 const wl = wayland.client.wl;
 const zwlr = wayland.client.zwlr;
 const zwp = wayland.client.zwp;
@@ -15,8 +18,10 @@ const Dir = tree.Dir;
 const Theme = tokens.Tokens(tokens.Rgba);
 const Mods = river.SeatV1.Modifiers;
 
-const gap = 8;
-const border = 2;
+var gap: i32 = 8;
+var border: i32 = 3;
+var radius: i32 = 10;
+var kit: ?frames.Kit = null;
 const tab_bar = 34;
 const space_count = 9;
 const nudge_px = 40;
@@ -97,6 +102,7 @@ const Space = struct {
 };
 
 const Output = struct {
+    scale: i32 = 1,
     obj: *river.OutputV1,
     layer: ?*river.LayerShellOutputV1 = null,
     rect: Rect = .{},
@@ -147,6 +153,7 @@ const Window = struct {
     obj: *river.WindowV1,
     node: *river.NodeV1,
     space: *Space = undefined,
+    frame: ?frames.Frame = null,
     fresh: bool = true,
     born: i128 = 0,
     closed: bool = false,
@@ -380,6 +387,7 @@ var display_obj: *wl.Display = undefined;
 var pointers: ?*zwlr.VirtualPointerManagerV1 = null;
 var fake: ?*zwlr.VirtualPointerV1 = null;
 var inputs_name: ?u32 = null;
+var globals: struct { compositor: ?*wl.Compositor = null, subs: ?*wl.Subcompositor = null, shm: ?*wl.Shm = null, views: ?*wp.Viewporter = null, pixels: ?*wp.SinglePixelBufferManagerV1 = null } = .{};
 var config_name: ?u32 = null;
 var typists: ?*zwp.VirtualKeyboardManagerV1 = null;
 var ring_set: ring.Settings = .{};
@@ -418,6 +426,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.err("river_xkb_bindings_v1 がありません", .{});
         return 1;
     }
+    loadLook();
+    const g = globals;
+    if (g.compositor != null and g.subs != null and g.shm != null and g.views != null and g.pixels != null)
+        kit = .{ .gpa = gpa, .compositor = g.compositor.?, .subs = g.subs.?, .shm = g.shm.?, .views = g.views.?, .pixels = g.pixels.? };
     locked = lockerRuns();
     m.setListener(?*anyopaque, onManager, null);
     server = try .init(gpa, std.c.getenv("XDG_RUNTIME_DIR"), std.c.getenv("WAYLAND_DISPLAY"));
@@ -447,6 +459,10 @@ fn onCommand(line: []const u8) void {
     const id = std.fmt.parseInt(u32, it.next() orelse return, 10) catch return;
     if (std.mem.eql(u8, verb, "ring") or std.mem.eql(u8, verb, "rest")) {
         if (verb[1] == 'i') loadRing() else ring_rest = if (id == 0) 0 else nowNs() + 20 * std.time.ns_per_s;
+        return manager.?.manageDirty();
+    }
+    if (std.mem.eql(u8, verb, "look")) {
+        loadLook();
         return manager.?.manageDirty();
     }
     if (std.mem.eql(u8, verb, "paste")) {
@@ -506,6 +522,7 @@ fn publish() !void {
         for (v.items) |it| try snapshot.print(gpa, "\t{s}", .{@tagName(it)});
         try snapshot.append(gpa, '\n');
     }
+    try snapshot.print(gpa, "look\t{d}\n", .{radius});
     for (outputs.items) |o| if (o.space().tiles.root) |root| try publishTabs(root);
     if (switching.n > 0) {
         try snapshot.print(gpa, "switch\t{d}", .{switching.at});
@@ -538,6 +555,16 @@ fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) vo
                 pointers = registry.bind(g.name, zwlr.VirtualPointerManagerV1, 1) catch return;
             } else if (std.mem.eql(u8, name, "zwp_virtual_keyboard_manager_v1")) {
                 typists = registry.bind(g.name, zwp.VirtualKeyboardManagerV1, 1) catch return;
+            } else if (std.mem.eql(u8, name, "wl_compositor")) {
+                globals.compositor = registry.bind(g.name, wl.Compositor, 4) catch return;
+            } else if (std.mem.eql(u8, name, "wl_subcompositor")) {
+                globals.subs = registry.bind(g.name, wl.Subcompositor, 1) catch return;
+            } else if (std.mem.eql(u8, name, "wl_shm")) {
+                globals.shm = registry.bind(g.name, wl.Shm, 1) catch return;
+            } else if (std.mem.eql(u8, name, "wp_viewporter")) {
+                globals.views = registry.bind(g.name, wp.Viewporter, 1) catch return;
+            } else if (std.mem.eql(u8, name, "wp_single_pixel_buffer_manager_v1")) {
+                globals.pixels = registry.bind(g.name, wp.SinglePixelBufferManagerV1, 1) catch return;
             } else if (std.mem.eql(u8, name, "river_input_manager_v1")) {
                 inputs_name = g.name;
             } else if (std.mem.eql(u8, name, "river_libinput_config_v1")) {
@@ -666,6 +693,7 @@ fn onOutput(_: *river.OutputV1, event: river.OutputV1.Event, o: *Output) void {
 
 fn onWlOutput(_: *wl.Output, event: wl.Output.Event, o: *Output) void {
     switch (event) {
+        .scale => |e| o.scale = e.factor,
         .name => |e| {
             o.name.set(std.mem.span(e.name));
             o.named = true;
@@ -1356,6 +1384,16 @@ fn sendTo(w: *Window, s: *Space) !void {
     try s.add(w);
 }
 
+fn loadLook() void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else return;
+    const look = widgets.load(arena.allocator(), io, home).windows;
+    gap = @min(look.gap, 64);
+    border = @min(look.border, 16);
+    radius = look.corner();
+}
+
 fn lockerRuns() bool {
     var dir = std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true }) catch return false;
     defer dir.close(io);
@@ -1689,6 +1727,7 @@ fn sweep() !void {
         }
         if (drop == w) drop = null;
         w.node.destroy();
+        dropFrame(w);
         w.obj.destroy();
         w.app_id.deinit(gpa);
         w.title.deinit(gpa);
@@ -1889,11 +1928,36 @@ fn show(o: *Output, w: *Window) void {
     };
     w.node.setPosition(r.x + dx, r.y + dy);
     w.node.placeTop();
-    if (w.fullscreen) return;
+    if (w.fullscreen) return dropFrame(w);
     const clip = w.isTiled() and (w.w > r.w or w.h > r.h);
     w.obj.setContentClipBox(0, 0, if (clip) r.w else 0, if (clip) r.h else 0);
-    const c = if (w == drop) theme.text else if (w == focused()) theme.accent else theme.line_strong;
+    const c = if (w == drop) theme.text else if (w == focused()) theme.accent else blend(theme.line_strong, theme.bg);
+    if (kit) |*k| if (edge > 0) {
+        if (w.frame == null) w.frame = frames.Frame.create(k, w.obj) catch null;
+        if (w.frame) |*f| {
+            w.obj.setBorders(.{}, 0, 0, 0, 0, 0);
+            const width = if (clip) @min(w.w, r.w) else w.w;
+            const height = if (clip) @min(w.h, r.h) else w.h;
+            f.update(.{ .radius = radius, .border = edge, .color = c, .scale = @max(1, o.scale) }, width + 2 * edge, height + 2 * edge) catch |err| std.log.err("frame: {}", .{err});
+            return;
+        }
+    };
+    dropFrame(w);
     w.obj.setBorders(if (edge == 0) .{} else .{ .top = true, .bottom = true, .left = true, .right = true }, edge, wide(c.r, c.a), wide(c.g, c.a), wide(c.b, c.a), wide(c.a, 255));
+}
+
+fn dropFrame(w: *Window) void {
+    if (w.frame) |*f| f.destroy();
+    w.frame = null;
+}
+
+fn blend(top: tokens.Rgba, under: tokens.Rgba) tokens.Rgba {
+    const mix = struct {
+        fn mix(a: u8, b: u8, part: u32) u8 {
+            return @intCast((@as(u32, a) * part + @as(u32, b) * (255 - part)) / 255);
+        }
+    }.mix;
+    return .{ .r = mix(top.r, under.r, top.a), .g = mix(top.g, under.g, top.a), .b = mix(top.b, under.b, top.a) };
 }
 
 fn wide(v: u8, a: u8) u32 {

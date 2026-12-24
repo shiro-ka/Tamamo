@@ -1739,7 +1739,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
     for (t.ids[0..t.n], 0..) |id, i| {
         const w = wins.withId(id) orelse continue;
         const on = i == active;
-        var tab = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .rect = .{ .x = @as(f32, @floatFromInt(i)) * (each + space), .w = each, .h = tab_h }, .background = true, .style = if (on) .highlight else .control, .corners = .all(6) });
+        var tab = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .rect = .{ .x = @as(f32, @floatFromInt(i)) * (each + space), .w = each, .h = tab_h }, .background = true, .style = if (on) .highlight else .control, .corners = .all(@min(wins.corner, tab_h / 2)) });
         defer tab.deinit();
         for (dvui.events()) |*e| {
             if (e.handled or e.evt != .mouse) continue;
@@ -1750,7 +1750,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
         }
         if (each >= 90 and dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(5), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) w.close();
         var bw: dvui.ButtonWidget = undefined;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .both, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 8, .w = 4 }, .corners = .all(6) });
+        bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .both, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 8, .w = 4 }, .corners = .all(@min(wins.corner, tab_h / 2)) });
         bw.processEvents();
         bw.drawBackground();
         {

@@ -607,6 +607,7 @@ pub const Windows = struct {
     ring: ?Ring = null,
     tabs: [max_tabs]Tabs = undefined,
     tabs_n: usize = 0,
+    corner: f32 = 6,
     ask_seen: bool = false,
 
     fn notify(self: *Windows) void {
@@ -800,6 +801,10 @@ pub const Windows = struct {
 
     fn applyLine(self: *Windows, line: []const u8) !void {
         if (std.mem.startsWith(u8, line, "ask\t")) return self.applyAsk(line);
+        if (std.mem.startsWith(u8, line, "look\t")) {
+            self.corner = @floatFromInt(try std.fmt.parseInt(u16, line[5..], 10));
+            return;
+        }
         if (std.mem.startsWith(u8, line, "tabs\t")) return self.applyTabs(line);
         if (std.mem.startsWith(u8, line, "ring\t")) return self.applyRing(line);
         if (std.mem.startsWith(u8, line, "switch\t")) return self.applySwitch(line);
