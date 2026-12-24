@@ -6,7 +6,7 @@ const ui = @import("ui.zig");
 var sources = [_]run.Source{
     .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device" } },
     .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "radio", "wifi" } },
-    .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "--rescan", "auto" } },
+    .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "--rescan", "no" } },
     .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "UUID,TYPE,ACTIVE,NAME", "connection", "show" } },
     .{ .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f", "GENERAL.DEVICE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show" } },
 };
@@ -18,6 +18,12 @@ var seen: [sources.len]u64 = @splat(0);
 var asking: [128]u8 = undefined;
 var asking_n: usize = 0;
 var password: [128]u8 = @splat(0);
+var searched: i128 = 0;
+
+fn search() void {
+    searched = run.nowNs();
+    run.steps(&.{.{ .argv = &.{ "nmcli", "device", "wifi", "rescan" }, .may_fail = true }}, null);
+}
 
 const Fields = struct {
     rest: []const u8,
@@ -184,10 +190,11 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
     if (ui.check("Wi-Fi を使う", 4, &on)) run.act(&.{ "nmcli", "radio", "wifi", if (on) "on" else "off" });
     if (!on) return;
+    if (run.nowNs() - searched > 60 * std.time.ns_per_s) search();
     const list = spots(a);
     if (list.len == 0) ui.note("近くの Wi-Fi を探しています。", 5);
     for (list, 0..) |s, i| spot(a, s, wifi.?, 200 + i);
-    if (dvui.button(@src(), "探し直す", .{}, .{ .margin = .{ .y = 10 } })) run.steps(&.{.{ .argv = &.{ "nmcli", "device", "wifi", "rescan" }, .may_fail = true }}, null);
+    if (dvui.button(@src(), "探し直す", .{}, .{ .margin = .{ .y = 10 } })) search();
 }
 
 fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {

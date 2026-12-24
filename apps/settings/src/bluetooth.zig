@@ -3,7 +3,7 @@ const dvui = @import("dvui");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 
-var sources = [_]run.Source{.{ .argv = &.{ "busctl", "--system", "--json=short", "call", "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects" } }};
+var sources = [_]run.Source{.{ .argv = &.{ "busctl", "--system", "--timeout=3", "--json=short", "call", "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects" } }};
 pub var feed: run.Feed = .{ .sources = &sources, .every_ms = 1500 };
 
 var arena: ?std.heap.ArenaAllocator = null;

@@ -107,6 +107,7 @@ fn loop() void {
                 }
                 unlock();
                 if (same) gpa.free(got.text) else wake();
+                if (current.load(.acquire) != page) break;
             }
         }
         var left = wait;
