@@ -29,9 +29,11 @@ RUN set -eu; \
         Vexu/arocc/archive/d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b; \
     do \
         curl -fsSL --retry 8 --retry-all-errors -o /tmp/part.tar.gz "https://github.com/$u.tar.gz"; \
-        /opt/zig/zig fetch /tmp/part.tar.gz; \
-    done; \
-    rm /tmp/part.tar.gz
+        mkdir /tmp/part; \
+        tar xzf /tmp/part.tar.gz -C /tmp/part --strip-components=1; \
+        /opt/zig/zig fetch /tmp/part; \
+        rm -r /tmp/part /tmp/part.tar.gz; \
+    done
 COPY lib /src/lib
 COPY apps /src/apps
 RUN set -eu; \
