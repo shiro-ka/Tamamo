@@ -21,4 +21,7 @@ else
     XKB_DEFAULT_OPTIONS=$(from_system X11Options)
 fi
 export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_MODEL XKB_DEFAULT_OPTIONS
-exec river -c /usr/libexec/tamamo-session
+export XDG_CURRENT_DESKTOP=tamamo:river:wlroots
+river -c /usr/libexec/tamamo-session
+systemctl --user stop tamamo-session.target
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORMTHEME

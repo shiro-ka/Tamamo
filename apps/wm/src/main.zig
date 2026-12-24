@@ -132,6 +132,7 @@ const Window = struct {
     h: i32 = 0,
     float: Rect = .{},
     float_known: bool = false,
+    resized: bool = false,
     proposed: ?[2]i32 = null,
     told_tiled: ?bool = null,
     told_max: bool = false,
@@ -407,8 +408,10 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         .dimensions => |d| {
             w.w = d.width;
             w.h = d.height;
+            const p = w.proposed orelse [2]i32{ 0, 0 };
+            w.resized = p[0] != d.width or p[1] != d.height;
         },
-        .parent => |p| w.parent = p.parent,
+        .parent => |p| adopt(w, p.parent),
         .pointer_move_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .move),
         .pointer_resize_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .resize),
         .maximize_requested => w.maximized = true,
@@ -420,6 +423,16 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         .title => |e| setText(&w.title, e.title),
         else => {},
     }
+}
+
+fn adopt(w: *Window, parent: ?*river.WindowV1) void {
+    const late = !w.fresh and w.parent == null and parent != null and w.isTiled();
+    w.parent = parent;
+    if (!late) return;
+    w.floating = true;
+    w.w = 0;
+    w.h = 0;
+    w.space.settle(w) catch |err| std.log.err("settle: {}", .{err});
 }
 
 fn addOutput(obj: *river.OutputV1) !void {
@@ -937,6 +950,12 @@ fn manage() !void {
 fn arrange(o: *Output) void {
     const s = o.space();
     const a = o.area();
+    if (s.top()) |t| if (t.w > 0 and t.isTiled() and !t.maximized and !t.fullscreen) {
+        for (s.stack.items) |w| {
+            w.maximized = false;
+            w.fullscreen = false;
+        }
+    };
     s.tiles.layout(a.inset(gap), gap);
     for (s.stack.items) |w| {
         if (w.minimized) continue;
@@ -989,26 +1008,43 @@ fn propose(w: *Window, width: i32, height: i32) void {
 fn render() void {
     for (outputs.items) |o| {
         const s = o.space();
-        for ([_]bool{ true, false }) |tiles| for (s.stack.items) |w| {
-            if (w.visible and w.isTiled() == tiles and !w.maximized and !w.fullscreen) show(o, w);
+        for ([_]bool{ true, false }) |low| for (s.stack.items) |w| {
+            if (w.visible and (w.isTiled() and !w.maximized and !w.fullscreen) == low) show(o, w);
         };
-        for (s.stack.items) |w| if (w.visible and (w.maximized or w.fullscreen)) show(o, w);
-        if (s.top()) |w| if (!w.isTiled()) w.node.placeTop();
         for (seats.items) |seat| if (seat.op) |op| if (op.kind == .move) op.win.node.placeTop();
     }
     for (windows.items) |w| if (!w.visible) w.obj.hide();
 }
 
+fn held(w: *const Window) bool {
+    for (seats.items) |s| if (s.op) |op| if (op.win == w) return true;
+    return false;
+}
+
 fn show(o: *Output, w: *Window) void {
     if (w.w == 0 or w.h == 0) return;
-    if (!w.isTiled() and !w.float_known) {
+    if (!w.isTiled() and !w.maximized and !w.fullscreen and !held(w) and (!w.float_known or w.resized)) {
+        w.resized = false;
         const a = o.area();
-        const width = w.w + 2 * border;
-        const height = w.h + 2 * border;
-        w.float = .{ .x = a.x + @divTrunc(a.w - width, 2), .y = a.y + @divTrunc(a.h - height, 2), .w = width, .h = height };
+        const around = if (!w.float_known) a else w.float;
+        const width = @min(w.w + 2 * border, a.w);
+        const height = @min(w.h + 2 * border, a.h);
+        const middle = !w.float_known or w.parent != null;
+        const x = if (middle) around.x + @divTrunc(around.w - width, 2) else around.x;
+        const y = if (middle) around.y + @divTrunc(around.h - height, 2) else around.y;
+        w.float = .{ .x = x, .y = y, .w = width, .h = height };
+        if (middle) {
+            w.float.x = std.math.clamp(x, a.x, a.x + a.w - width);
+            w.float.y = std.math.clamp(y, a.y, a.y + a.h - height);
+        }
         w.float_known = true;
-        w.proposed = .{ w.w, w.h };
         w.rect = w.float;
+        const r = w.float.inset(border);
+        const asked = if (w.proposed) |p| p[0] == r.w and p[1] == r.h else false;
+        if (!asked) {
+            w.proposed = .{ w.w, w.h };
+            if (r.w < w.w or r.h < w.h) manager.?.manageDirty();
+        }
     }
     w.obj.show();
     const edge: i32 = if (w.maximized or w.fullscreen) 0 else border;
