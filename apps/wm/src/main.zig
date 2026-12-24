@@ -3,7 +3,11 @@ const wayland = @import("wayland");
 const tokens = @import("tokens");
 const tree = @import("tree.zig");
 const Server = @import("server.zig").Server;
+const ring = @import("ring.zig");
+const devices = @import("devices.zig");
 const wl = wayland.client.wl;
+const zwlr = wayland.client.zwlr;
+const zwp = wayland.client.zwp;
 const river = wayland.client.river;
 const Rect = tree.Rect;
 const Dir = tree.Dir;
@@ -18,6 +22,8 @@ const nudge_px = 40;
 const no_display = 3;
 const btn_left = 0x110;
 const btn_right = 0x111;
+const key_ctrl = 29;
+const key_shift = 42;
 
 const Space = struct {
     tiles: tree.Tree(*Window),
@@ -198,6 +204,48 @@ const Seat = struct {
     refocus: bool = true,
     layer_focus: bool = false,
     op: ?Op = null,
+    triggers: std.ArrayList(*Trigger) = .empty,
+    hold: ?Hold = null,
+    both: bool = false,
+    armed: bool = false,
+    picks: std.ArrayList(*Pick) = .empty,
+    quiet: i128 = 0,
+    replayed: i128 = 0,
+    wl_seat: ?*wl.Seat = null,
+    typist: ?*zwp.VirtualKeyboardV1 = null,
+};
+
+const Trigger = struct {
+    obj: union(enum) { button: *river.PointerBindingV1, key: *river.XkbBindingV1 },
+    seat: *Seat,
+    kind: enum { plain, drag, menu, main },
+    on: bool = false,
+};
+
+const Pick = struct {
+    obj: *river.XkbBindingV1,
+    seat: *Seat,
+    what: union(enum) { arrow: usize, number: usize, run, cancel },
+    on: bool = false,
+};
+
+const Hold = struct {
+    phase: enum { look, ask, probe, pass, waiting, open, stay, leaving, clicking, acting, sent, done } = .waiting,
+    trigger: *Trigger,
+    win: ?*Window,
+    since: i128,
+    origin: ?[2]i32 = null,
+    base: [2]i32 = .{ 0, 0 },
+    center: [2]i32 = .{ 0, 0 },
+    at: ?usize = null,
+    chose: bool = false,
+    seen: [2]i32 = .{ 0, 0 },
+    layered: bool = false,
+    released: bool = false,
+    op: bool = false,
+    clear: bool = false,
+    quick: bool = false,
+    lost: bool = false,
 };
 
 const Mode = enum { normal, resize, switching };
@@ -314,6 +362,13 @@ var asked_for: Ask = .launcher;
 var tap = false;
 var switching: Switch = .{};
 var registry_obj: ?*wl.Registry = null;
+var display_obj: *wl.Display = undefined;
+var pointers: ?*zwlr.VirtualPointerManagerV1 = null;
+var fake: ?*zwlr.VirtualPointerV1 = null;
+var inputs_name: ?u32 = null;
+var config_name: ?u32 = null;
+var typists: ?*zwp.VirtualKeyboardManagerV1 = null;
+var ring_set: ring.Settings = .{};
 var server: Server = undefined;
 var snapshot: std.ArrayList(u8) = .empty;
 
@@ -322,12 +377,17 @@ pub fn main(init: std.process.Init) !u8 {
     io = init.io;
     theme = try tokens.load(Theme, gpa, init.arena.allocator(), io);
     limbo = .init();
+    ring_set = ring.load(init.arena.allocator(), io);
 
     const display = wl.Display.connect(null) catch return no_display;
+    display_obj = display;
     const registry = try display.getRegistry();
     registry_obj = registry;
     registry.setListener(?*anyopaque, onGlobal, null);
     if (display.roundtrip() != .SUCCESS) return error.Roundtrip;
+    if (inputs_name) |a| if (config_name) |b| {
+        devices.start(gpa, io, try registry.bind(a, river.InputManagerV1, 1), try registry.bind(b, river.LibinputConfigV1, 1));
+    };
     const m = manager orelse {
         std.log.err("river_window_manager_v1 がありません", .{});
         return 1;
@@ -342,12 +402,13 @@ pub fn main(init: std.process.Init) !u8 {
     while (running) {
         while (!display.prepareRead()) if (display.dispatchPending() != .SUCCESS) return 1;
         _ = display.flush();
-        const ready = server.wait(display.getFd());
+        const ready = server.wait(display.getFd(), holdWait());
         if (ready) {
             if (display.readEvents() != .SUCCESS) return 1;
         } else display.cancelRead();
         if (display.dispatchPending() != .SUCCESS) return 1;
         server.read(onCommand);
+        if (holdDue()) m.manageDirty();
     }
     return 0;
 }
@@ -394,6 +455,12 @@ fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
 fn publish() !void {
     snapshot.clearRetainingCapacity();
     if (current) |o| try snapshot.print(gpa, "ask\t{d}\t{s}\t{d}\t{d}\n", .{ ask_seq, @tagName(asked_for), o.rect.x + @divTrunc(o.rect.w, 2), o.rect.y + @divTrunc(o.rect.h, 2) });
+    for (seats.items) |x| if (x.hold) |h| if (h.phase == .open or h.phase == .stay) {
+        try snapshot.print(gpa, "ring\t{d}\t{d}\t{d}\t{d}", .{ h.center[0], h.center[1], if (h.at) |i| @as(i32, @intCast(i)) else -1, @intFromBool(h.trigger.kind == .main) });
+        for (0..8) |i| try snapshot.print(gpa, "\t{s}", .{@tagName(itemAt(h, i))});
+        try snapshot.append(gpa, '\n');
+        break;
+    };
     if (switching.n > 0) {
         try snapshot.print(gpa, "switch\t{d}", .{switching.at});
         for (switching.ids[0..switching.n]) |id| try snapshot.print(gpa, "\t{d}", .{id});
@@ -404,8 +471,8 @@ fn publish() !void {
         if (w.fresh) continue;
         const here = if (outputOf(w.space)) |o| o.space() == w.space else false;
         try snapshot.print(gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}\n", .{
-            w.id,     @intFromBool(w == f), @intFromBool(here), @intFromBool(w.minimized),
-            w.rect.x, w.rect.y,             w.rect.w,           w.rect.h,
+            w.id,           @intFromBool(w == f), @intFromBool(here), @intFromBool(w.minimized),
+            w.rect.x,       w.rect.y,             w.rect.w,           w.rect.h,
             w.app_id.items, w.title.items,
         });
     }
@@ -421,6 +488,14 @@ fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) vo
                 manager = registry.bind(g.name, river.WindowManagerV1, @min(g.version, 4)) catch return;
             } else if (std.mem.eql(u8, name, "river_xkb_bindings_v1")) {
                 bindings = registry.bind(g.name, river.XkbBindingsV1, @min(g.version, 3)) catch return;
+            } else if (std.mem.eql(u8, name, "zwlr_virtual_pointer_manager_v1")) {
+                pointers = registry.bind(g.name, zwlr.VirtualPointerManagerV1, 1) catch return;
+            } else if (std.mem.eql(u8, name, "zwp_virtual_keyboard_manager_v1")) {
+                typists = registry.bind(g.name, zwp.VirtualKeyboardManagerV1, 1) catch return;
+            } else if (std.mem.eql(u8, name, "river_input_manager_v1")) {
+                inputs_name = g.name;
+            } else if (std.mem.eql(u8, name, "river_libinput_config_v1")) {
+                config_name = g.name;
             } else if (std.mem.eql(u8, name, "river_layer_shell_v1")) {
                 layers = registry.bind(g.name, river.LayerShellV1, 1) catch return;
             }
@@ -443,6 +518,7 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
         .render_start => {
             render();
             m.renderFinish();
+            afterRender();
             publish() catch |err| std.log.err("publish: {}", .{err});
         },
         .session_locked => {},
@@ -591,6 +667,7 @@ fn addSeat(obj: *river.SeatV1) !void {
     }
     for ([_]u32{ 0xff1b, 0xff0d }) |sym| try bind(s, .resize, sym, .{}, .{ .mode = .normal });
     try bind(s, .resize, 'r', super, .{ .mode = .normal });
+    try addTriggers(s);
     for (&s.buttons, [_]u32{ btn_left, btn_right }, [_]bool{ false, true }) |*slot, code, resize| {
         const b = try gpa.create(Button);
         b.* = .{ .obj = try obj.getPointerBinding(code, super), .seat = s, .resize = resize };
@@ -620,6 +697,404 @@ fn onKey(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, k: *Key) void 
     }
 }
 
+fn onTriggerButton(_: *river.PointerBindingV1, event: river.PointerBindingV1.Event, t: *Trigger) void {
+    switch (event) {
+        .pressed => pressTrigger(t),
+        .released => releaseTrigger(t),
+    }
+}
+
+fn onTriggerKey(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, t: *Trigger) void {
+    switch (event) {
+        .pressed => pressTrigger(t),
+        .released => releaseTrigger(t),
+        else => {},
+    }
+}
+
+fn pressTrigger(t: *Trigger) void {
+    const s = t.seat;
+    tap = false;
+    if (s.hold) |*h| {
+        if (h.phase == .stay) {
+            if (t.kind != .main) h.at = null;
+            h.phase = .leaving;
+        }
+        return;
+    }
+    if (s.op != null) return;
+    s.hold = .{ .phase = if (t.kind == .menu or t.kind == .main) .look else .waiting, .trigger = t, .win = if (t.obj == .key) focused() else s.hover, .since = nowNs() };
+}
+
+fn releaseTrigger(t: *Trigger) void {
+    if (t.seat.hold) |*h| if (h.trigger == t) {
+        h.released = true;
+    };
+}
+
+fn nowNs() i128 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+}
+
+fn nowMs() u32 {
+    return @truncate(@as(u128, @intCast(@divTrunc(nowNs(), std.time.ns_per_ms))));
+}
+
+const chord_ns = 300 * std.time.ns_per_ms;
+
+fn holdWait() i32 {
+    var ms: i32 = -1;
+    const now = nowNs();
+    for (seats.items) |s| {
+        if (s.hold) |h| if (h.phase == .waiting or h.phase == .open or h.phase == .stay) return 8;
+        if (s.quiet == 0) continue;
+        const left: i32 = @intCast(@divTrunc(@max(0, s.quiet - now), std.time.ns_per_ms) + 1);
+        ms = if (ms < 0) left else @min(ms, left);
+    }
+    return ms;
+}
+
+fn holdDue() bool {
+    var due = false;
+    const now = nowNs();
+    for (seats.items) |s| {
+        if (s.hold) |h| if (h.phase == .waiting or h.phase == .open or h.phase == .stay) {
+            due = true;
+        };
+        if (s.quiet != 0 and now >= s.quiet) {
+            s.quiet = 0;
+            due = true;
+        }
+    }
+    return due;
+}
+
+fn settled(s: *Seat, h: *Hold) bool {
+    if (h.trigger.kind == .menu or h.trigger.kind == .main) {
+        if (!h.clear) return false;
+        h.op = false;
+        s.obj.opEnd();
+        return true;
+    }
+    if (!h.released) return false;
+    if (!h.op) return true;
+    h.op = false;
+    s.obj.opEnd();
+    return true;
+}
+
+fn wantsTrigger(s: *Seat, t: *Trigger) bool {
+    if (t.kind != .plain and fake == null) return false;
+    if (t.kind == .drag and s.quiet != 0) return false;
+    if (s.hold) |h| return switch (t.kind) {
+        .menu, .main => h.phase == .stay,
+        .drag => h.phase == .waiting or h.phase == .open,
+        .plain => h.phase == .waiting or h.phase == .open or h.phase == .stay,
+    };
+    if (t.kind == .main and !s.armed) return false;
+    if (t.kind == .menu and !s.both) return false;
+    const w = (if (t.obj == .key) focused() else s.hover) orelse return true;
+    if (w.fullscreen) return false;
+    for (ring_set.off) |id| if (std.ascii.eqlIgnoreCase(id, w.app_id.items)) return false;
+    return true;
+}
+
+fn openRing(s: *Seat, h: *Hold) void {
+    h.phase = .open;
+    h.center = h.origin.?;
+    if (outputAt(h.center[0], h.center[1])) |o| {
+        const r = o.rect;
+        h.center[0] = std.math.clamp(h.center[0], r.x + @min(ring.reach, @divTrunc(r.w, 2)), r.x + r.w - @min(ring.reach, @divTrunc(r.w, 2)));
+        h.center[1] = std.math.clamp(h.center[1], r.y + @min(ring.reach, @divTrunc(r.h, 2)), r.y + r.h - @min(ring.reach, @divTrunc(r.h, 2)));
+    }
+    if (!std.meta.eql(h.center, h.origin.?)) s.obj.pointerWarp(h.center[0], h.center[1]);
+    h.seen = h.center;
+}
+
+fn runHold(s: *Seat) void {
+    if (s.hold) |*h| switch (h.phase) {
+        .look => {
+            h.origin = s.pointer;
+            h.op = true;
+            s.obj.opStartPointer();
+        },
+        .probe => if (h.released) {
+            if (h.clear) {
+                h.op = false;
+                s.obj.opEnd();
+                h.phase = .pass;
+            } else openRing(s, h);
+        },
+        .waiting => {
+            if (h.origin == null) {
+                h.origin = s.pointer;
+                h.base = s.pointer;
+                if (h.trigger.obj == .button) {
+                    h.op = true;
+                    s.obj.opStartPointer();
+                }
+            }
+            const slop: i32 = ring_set.distance;
+            if (h.lost) {
+                if (settled(s, h)) h.phase = .leaving;
+            } else if (h.trigger.kind == .plain) {
+                openRing(s, h);
+            } else if (h.released) {
+                if (settled(s, h)) h.phase = if (h.clear) .clicking else .done;
+            } else {
+                const early = nowNs() - h.since < @as(i128, ring_set.settle_ms) * std.time.ns_per_ms;
+                if (early and !ring.far(s.pointer, h.origin.?, slop * 3)) {
+                    h.base = s.pointer;
+                } else if (ring.far(s.pointer, h.base, slop)) openRing(s, h);
+            }
+        },
+        .open => {
+            h.at = ring.pick(s.pointer[0] - h.center[0], s.pointer[1] - h.center[1]);
+            if (h.at != null) h.chose = true;
+            if (s.layer_focus) h.layered = true;
+            if (settled(s, h)) {
+                h.phase = if (h.trigger.kind == .plain and !h.chose and !h.lost) .stay else .leaving;
+            }
+        },
+        .stay => {
+            if (ring.far(s.pointer, h.seen, 2)) {
+                h.seen = s.pointer;
+                h.at = ring.pick(s.pointer[0] - h.center[0], s.pointer[1] - h.center[1]);
+            }
+            if (h.lost) h.phase = .leaving;
+        },
+        else => {},
+    };
+    if (s.hold) |*h| if (h.phase == .leaving and !(h.layered and s.layer_focus)) {
+        s.obj.pointerWarp(h.origin.?[0], h.origin.?[1]);
+        h.phase = if (h.at != null and !h.lost) .acting else .done;
+        if (h.phase == .acting) if (h.win) |w| {
+            focus(w);
+            s.refocus = true;
+        };
+    };
+    if (s.hold) |h| if (h.phase == .done) {
+        s.hold = null;
+    };
+    const staying = if (s.hold) |h| h.phase == .stay else false;
+    for (s.picks.items) |k| if (k.on != staying) {
+        k.on = staying;
+        if (staying) k.obj.enable() else k.obj.disable();
+    };
+    for (s.triggers.items) |t| {
+        const on = wantsTrigger(s, t);
+        if (on == t.on) continue;
+        t.on = on;
+        switch (t.obj) {
+            inline else => |o| if (on) o.enable() else o.disable(),
+        }
+    }
+}
+
+fn afterRender() void {
+    for (seats.items) |s| if (s.hold) |*h| switch (h.phase) {
+        .look => {
+            h.phase = .ask;
+            manager.?.manageDirty();
+        },
+        .ask => {
+            h.phase = .probe;
+            if (h.released) {
+                h.quick = true;
+                manager.?.manageDirty();
+            } else if (fake) |f| {
+                f.button(nowMs(), codeOf(h.trigger), .released);
+                f.frame();
+            }
+        },
+        .pass => {
+            const f = fake orelse return;
+            f.button(nowMs(), codeOf(h.trigger), .pressed);
+            f.frame();
+            if (h.quick) {
+                f.button(nowMs(), codeOf(h.trigger), .released);
+                f.frame();
+            }
+            s.armed = h.trigger.kind == .menu;
+            waitDone(s, h);
+        },
+        .clicking => {
+            const f = fake orelse return;
+            const t = nowMs();
+            f.button(t, btn_right, .pressed);
+            f.frame();
+            f.button(t, btn_right, .released);
+            f.frame();
+            waitDone(s, h);
+        },
+        .acting => {
+            doItem(s, itemAt(h.*, h.at.?), h.win) catch |err| std.log.err("ring: {}", .{err});
+            waitDone(s, h);
+        },
+        else => {},
+    };
+}
+
+fn codeOf(t: *const Trigger) u32 {
+    return if (t.kind == .main) btn_left else btn_right;
+}
+
+fn waitDone(s: *Seat, h: *Hold) void {
+    h.phase = .sent;
+    s.replayed = nowNs();
+    const cb = display_obj.sync() catch {
+        h.phase = .done;
+        return;
+    };
+    cb.setListener(*Seat, onDone, s);
+}
+
+fn onDone(cb: *wl.Callback, _: wl.Callback.Event, s: *Seat) void {
+    cb.destroy();
+    if (s.hold) |*h| if (h.phase == .sent) {
+        h.phase = .done;
+    };
+    manager.?.manageDirty();
+}
+
+fn itemAt(h: Hold, i: usize) ring.Item {
+    const item = ring_set.items[i];
+    return switch (item) {
+        .none, .launcher, .screenshot, .mute => item,
+        .close => if (h.win == null) .none else item,
+        else => if (h.win) |w| if (ring.pressFor(item, w.app_id.items) == null) .none else item else .none,
+    };
+}
+
+fn doItem(s: *Seat, item: ring.Item, win: ?*Window) !void {
+    switch (item) {
+        .none => {},
+        .close => if (win) |w| {
+            w.want_close = true;
+            manager.?.manageDirty();
+        },
+        .launcher => ask(.launcher),
+        .screenshot => spawn("/usr/libexec/tamamo-key screenshot-area"),
+        .mute => spawn("/usr/libexec/tamamo-key volume-mute"),
+        .copy, .paste, .cut, .undo => {
+            const w = win orelse return;
+            const p = ring.pressFor(item, w.app_id.items) orelse return;
+            const k = try typistOf(s);
+            k.key(nowMs(), key_ctrl, 1);
+            k.modifiers(4, 0, 0, 0);
+            if (p.shift) {
+                k.key(nowMs(), key_shift, 1);
+                k.modifiers(5, 0, 0, 0);
+            }
+            k.key(nowMs(), p.key, 1);
+            k.key(nowMs(), p.key, 0);
+            if (p.shift) {
+                k.key(nowMs(), key_shift, 0);
+                k.modifiers(4, 0, 0, 0);
+            }
+            k.key(nowMs(), key_ctrl, 0);
+            k.modifiers(0, 0, 0, 0);
+        },
+    }
+}
+
+const keymap =
+    \\xkb_keymap {
+    \\ xkb_keycodes { include "evdev+aliases(qwerty)" };
+    \\ xkb_types { include "complete" };
+    \\ xkb_compat { include "complete" };
+    \\ xkb_symbols { include "pc+us+inet(evdev)" };
+    \\};
+    \\
+;
+
+fn typistOf(s: *Seat) !*zwp.VirtualKeyboardV1 {
+    if (s.typist) |k| return k;
+    const m = typists orelse return error.NoVirtualKeyboard;
+    const k = try m.createVirtualKeyboard(s.wl_seat orelse return error.NoSeat);
+    const linux = std.os.linux;
+    const rc = linux.memfd_create("keymap", linux.MFD.CLOEXEC);
+    if (linux.errno(rc) != .SUCCESS) return error.NoMemory;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    const text: []const u8 = keymap ++ "\x00";
+    if (linux.write(fd, text.ptr, text.len) != text.len) return error.NoMemory;
+    k.keymap(1, fd, text.len);
+    s.typist = k;
+    return k;
+}
+
+fn modsOf(list: []const ring.Mod) Mods {
+    var m: Mods = .{};
+    for (list) |x| switch (x) {
+        .shift => m.shift = true,
+        .ctrl => m.ctrl = true,
+        .alt => m.mod1 = true,
+        .super => m.mod4 = true,
+    };
+    return m;
+}
+
+fn addTriggers(s: *Seat) !void {
+    if (!ring_set.on) return;
+    if (pointers) |v| if (fake == null) {
+        fake = v.createVirtualPointer(null) catch null;
+    };
+    try addButton(s, btn_right, .{}, .menu);
+    try addButton(s, btn_left, .{}, .main);
+
+    for ([_]u32{ 0xff52, 0xff53, 0xff54, 0xff51 }, 0..) |sym, i| try addPick(s, sym, .{ .arrow = i * 2 });
+    for (0..8) |i| {
+        try addPick(s, @intCast('1' + i), .{ .number = i });
+        try addPick(s, @intCast(0xffb1 + i), .{ .number = i });
+    }
+    for ([_]u32{ 0xff0d, 0xff8d, ' ' }) |sym| try addPick(s, sym, .run);
+    try addPick(s, 0xff1b, .cancel);
+    for (ring_set.triggers) |x| {
+        const mods = modsOf(x.mods);
+        if (x.both) s.both = true;
+        if (x.button) |code| try addButton(s, code, mods, if (code == btn_right and x.mods.len == 0) .drag else .plain);
+        if (x.key) |sym| {
+            const t = try gpa.create(Trigger);
+            errdefer gpa.destroy(t);
+            t.* = .{ .obj = .{ .key = try bindings.?.getXkbBinding(s.obj, sym, mods) }, .seat = s, .kind = .plain };
+            t.obj.key.setListener(*Trigger, onTriggerKey, t);
+            try s.triggers.append(gpa, t);
+        }
+    }
+}
+
+fn addPick(s: *Seat, sym: u32, what: @FieldType(Pick, "what")) !void {
+    const k = try gpa.create(Pick);
+    errdefer gpa.destroy(k);
+    k.* = .{ .obj = try bindings.?.getXkbBinding(s.obj, sym, .{}), .seat = s, .what = what };
+    k.obj.setListener(*Pick, onPick, k);
+    try s.picks.append(gpa, k);
+}
+
+fn onPick(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, k: *Pick) void {
+    if (event != .pressed) return;
+    const h = if (k.seat.hold) |*x| x else return;
+    if (h.phase != .stay) return;
+    switch (k.what) {
+        .arrow => |d| h.at = ring.step(h.at, d),
+        .number => |i| h.at = i,
+        .run => {},
+        .cancel => h.at = null,
+    }
+    if (k.what != .arrow) h.phase = .leaving;
+}
+
+fn addButton(s: *Seat, code: u32, mods: Mods, kind: @FieldType(Trigger, "kind")) !void {
+    const t = try gpa.create(Trigger);
+    errdefer gpa.destroy(t);
+    t.* = .{ .obj = .{ .button = try s.obj.getPointerBinding(code, mods) }, .seat = s, .kind = kind };
+    t.obj.button.setListener(*Trigger, onTriggerButton, t);
+    try s.triggers.append(gpa, t);
+}
+
 fn onButton(_: *river.PointerBindingV1, event: river.PointerBindingV1.Event, b: *Button) void {
     if (event != .pressed) return;
     const w = b.seat.hover orelse return;
@@ -633,8 +1108,13 @@ fn onSeat(_: *river.SeatV1, event: river.SeatV1.Event, s: *Seat) void {
         .removed => s.removed = true,
         .pointer_enter => |e| s.hover = windowOf(e.window),
         .pointer_leave => s.hover = null,
+        .wl_seat => |e| if (registry_obj) |reg| {
+            s.wl_seat = reg.bind(e.name, wl.Seat, 5) catch null;
+        },
         .pointer_position => |p| s.pointer = .{ p.x, p.y },
         .window_interaction => |e| if (windowOf(e.window)) |w| {
+            const now = nowNs();
+            if (s.hold == null and now - s.replayed > 100 * std.time.ns_per_ms) s.quiet = now + chord_ns;
             focus(w);
             s.refocus = true;
         },
@@ -644,6 +1124,8 @@ fn onSeat(_: *river.SeatV1, event: river.SeatV1.Event, s: *Seat) void {
         },
         .op_release => if (s.op) |*op| {
             op.released = true;
+        } else if (s.hold) |*h| {
+            h.clear = true;
         },
         else => {},
     }
@@ -875,7 +1357,7 @@ fn spawn(cmd: []const u8) void {
 }
 
 fn startOp(s: *Seat, w: *Window, kind: @FieldType(Op, "kind")) void {
-    if (s.op != null or w.maximized or w.fullscreen) return;
+    if (s.op != null or s.hold != null or w.maximized or w.fullscreen) return;
     var op: Op = .{
         .kind = kind,
         .win = w,
@@ -1045,6 +1527,10 @@ fn sweep() !void {
         if (!w.fresh) w.space.forget(w);
         for (seats.items) |s| {
             if (s.op) |op| if (op.win == w) endOp(s);
+            if (s.hold) |*h| if (h.win == w) {
+                h.win = null;
+                h.lost = true;
+            };
             if (s.hover == w) s.hover = null;
             if (s.focused == w) s.focused = null;
             s.refocus = true;
@@ -1075,6 +1561,18 @@ fn sweep() !void {
             b.obj.destroy();
             gpa.destroy(b);
         }
+        for (s.picks.items) |k| {
+            k.obj.destroy();
+            gpa.destroy(k);
+        }
+        s.picks.deinit(gpa);
+        for (s.triggers.items) |t| {
+            switch (t.obj) {
+                inline else => |o| o.destroy(),
+            }
+            gpa.destroy(t);
+        }
+        s.triggers.deinit(gpa);
         if (s.layer) |l| l.destroy();
         s.obj.destroy();
         gpa.destroy(s);
@@ -1107,6 +1605,7 @@ fn manage() !void {
             k.on = on;
             if (on) k.obj.enable() else k.obj.disable();
         }
+        runHold(s);
         try runOp(s);
     }
     for (windows.items) |w| {

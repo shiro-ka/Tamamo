@@ -90,6 +90,15 @@ fn mapFile(path: []const u8) ![]const u8 {
     return std.posix.mmap(null, @intCast(len), .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
 }
 
+var had_focus = false;
+
+pub fn lostFocus() bool {
+    const sdl = dvui.backend.c;
+    const has = sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0;
+    defer had_focus = has;
+    return had_focus and !has;
+}
+
 pub fn exitWithDisplay() void {
     const sdl = dvui.backend.c;
     const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;

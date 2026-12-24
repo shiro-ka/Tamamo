@@ -34,12 +34,12 @@ pub const Server = struct {
         _ = linux.unlink(@ptrCast(&self.addr.path));
     }
 
-    pub fn wait(self: *Server, display: i32) bool {
+    pub fn wait(self: *Server, display: i32, timeout: i32) bool {
         self.fds[0] = .{ .fd = display, .events = linux.POLL.IN, .revents = 0 };
         self.fds[1] = .{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 };
         for (self.clients.items, 2..) |c, i| self.fds[i] = .{ .fd = c.fd, .events = linux.POLL.IN, .revents = 0 };
         self.fd_n = self.clients.items.len + 2;
-        const rc = linux.poll(&self.fds, @intCast(self.fd_n), -1);
+        const rc = linux.poll(&self.fds, @intCast(self.fd_n), timeout);
         if (linux.errno(rc) != .SUCCESS) {
             self.fd_n = 0;
             return false;

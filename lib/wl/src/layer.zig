@@ -166,7 +166,7 @@ pub const Shell = struct {
     }
 
     pub fn wrap(self: *Shell, surface: *anyopaque, opts: SurfaceOptions, out: *Surface) bool {
-        var args = [_]Arg{ .{ .n = 0 }, .{ .o = surface }, .{ .o = opts.output }, .{ .u = @intFromEnum(opts.layer) }, .{ .s = opts.namespace } };
+        var args = [_]Arg{ .{ .n = 0 }, .{ .o = surface }, .{ .o = opts.output }, .{ .u = @backingInt(opts.layer) }, .{ .s = opts.namespace } };
         const ls = wl.marshal(self.shell.?, 0, &layer_surface_interface, self.shell_version, 0, &args) orelse return false;
         out.* = .{ .proxy = ls, .surface = @ptrCast(surface), .version = self.shell_version };
         _ = wl.add_listener(ls, &Surface.listener, out);
@@ -461,6 +461,7 @@ pub const Windows = struct {
     remote: ?*Remote = null,
     ask: Ask = .{},
     switcher: Switcher = .{},
+    ring: ?Ring = null,
     ask_seen: bool = false,
 
     fn notify(self: *Windows) void {
@@ -573,6 +574,7 @@ pub const Windows = struct {
         defer r.unlock();
         for (self.list.items) |w| w.seen = false;
         self.switcher.n = 0;
+        self.ring = null;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
         while (lines.next()) |line| self.applyLine(line) catch continue;
         var i: usize = 0;
@@ -590,6 +592,16 @@ pub const Windows = struct {
 
     pub fn leave(self: *Windows) void {
         self.command("exit", 0);
+    }
+
+    fn applyRing(self: *Windows, line: []const u8) !void {
+        var it = std.mem.splitScalar(u8, line, '\t');
+        _ = it.first();
+        var n: [4]i32 = undefined;
+        for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
+        var r: Ring = .{ .x = n[0], .y = n[1], .at = if (n[2] >= 0 and n[2] < 8) @intCast(n[2]) else null, .grab = n[3] != 0 };
+        for (&r.items) |*x| x.* = std.meta.stringToEnum(Ring.Item, it.next() orelse return error.Short) orelse .none;
+        self.ring = r;
     }
 
     fn applyAsk(self: *Windows, line: []const u8) !void {
@@ -622,6 +634,7 @@ pub const Windows = struct {
 
     fn applyLine(self: *Windows, line: []const u8) !void {
         if (std.mem.startsWith(u8, line, "ask\t")) return self.applyAsk(line);
+        if (std.mem.startsWith(u8, line, "ring\t")) return self.applyRing(line);
         if (std.mem.startsWith(u8, line, "switch\t")) return self.applySwitch(line);
         var it = std.mem.splitScalar(u8, line, '\t');
         var n: [8]i32 = undefined;
@@ -759,6 +772,16 @@ fn copySlice(dst: []u8, src: []const u8) void {
     @memset(dst, 0);
     @memcpy(dst[0..n], src[0..n]);
 }
+
+pub const Ring = struct {
+    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher };
+
+    x: i32,
+    y: i32,
+    at: ?usize,
+    grab: bool,
+    items: [8]Item = @splat(.none),
+};
 
 pub const Switcher = struct { ids: [32]u32 = undefined, n: usize = 0, at: usize = 0 };
 

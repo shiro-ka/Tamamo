@@ -160,8 +160,12 @@ const Want = union(enum) {
     history: usize,
     tray_menu: TrayMenu,
     switcher: usize,
+    ring: RingAt,
 };
 
+const RingAt = struct { bar: usize, x: i32, y: i32, grab: bool };
+
+var ring_now: ?RingAt = null;
 var want: Want = .none;
 var shown: Want = .none;
 var popup_win: ?*popup.Popup = null;
@@ -626,7 +630,6 @@ fn requestShots(w: Want) void {
     pv.request(targets[0..n]);
 }
 
-
 fn trayButtons(b: *Bar, bi: usize) bool {
     var hovered_any = false;
     var col = dvui.box(@src(), .{ .dir = if (set.vertical()) .vertical else .horizontal }, .{ .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 4, .h = 4 } else .{ .x = 4, .w = 4 } });
@@ -762,6 +765,7 @@ fn sameWant(a: Want, b: Want) bool {
         .launcher => |l| b == .launcher and b.launcher == l,
         .history => |l| b == .history and b.history == l,
         .switcher => |l| b == .switcher and b.switcher == l,
+        .ring => |r| b == .ring and std.meta.eql(r, b.ring),
         .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item == b.tray_menu.item and m.after == b.tray_menu.after,
     };
 }
@@ -819,6 +823,15 @@ fn syncPopup(shell: *layer.Shell) void {
                 .output = bars[m.bar].output,
                 .keyboard = 1,
             }, &wakeLoop, true, 103);
+        },
+        .ring => |r| {
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-ring",
+                .output = bars[r.bar].output,
+                .keyboard = if (r.grab) 1 else 0,
+                .click_through = true,
+            }, &wakeLoop, true, 107);
         },
         .switcher => |bi| {
             popup_win = popup.Popup.create(gpa, io, shell, .{
@@ -1291,7 +1304,61 @@ fn switcherFrame(wins: *layer.Windows) void {
     }
 }
 
+const RingLook = struct { label: []const u8, icon: []const u8 };
+
+fn ringLook(item: layer.Ring.Item) ?RingLook {
+    const e = dvui.entypo;
+    return switch (item) {
+        .none => null,
+        .copy => .{ .label = "コピー", .icon = e.copy },
+        .paste => .{ .label = "貼り付け", .icon = e.clipboard },
+        .cut => .{ .label = "切り取り", .icon = e.scissors },
+        .undo => .{ .label = "元に戻す", .icon = e.ccw },
+        .screenshot => .{ .label = "スクショ", .icon = e.crop },
+        .close => .{ .label = "閉じる", .icon = e.cross },
+        .mute => .{ .label = "ミュート", .icon = e.sound_mute },
+        .launcher => .{ .label = "起動メニュー", .icon = e.grid },
+    };
+}
+
+fn disc(center_at: dvui.Point.Physical, radius: f32, color: dvui.Color, line: ?dvui.Color, s: f32) void {
+    var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());
+    defer path.deinit();
+    path.addArc(center_at, radius, 2 * std.math.pi, 0, true);
+    path.build().fillConvex(.{ .color = .{ .color = color }, .fade = 1 });
+    if (line) |l| path.build().stroke(.{ .thickness = s, .color = .{ .color = l }, .closed = true });
+}
+
+fn ringFrame(wins: *layer.Windows, r: RingAt) void {
+    const now = wins.ring orelse return;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    const rs = over.data().contentRectScale();
+    const o = bars[r.bar].bounds;
+    const mid: dvui.Point = .{ .x = @floatFromInt(r.x - o.x), .y = @floatFromInt(r.y - o.y) };
+    const cp: dvui.Point.Physical = .{ .x = rs.r.x + mid.x * rs.s, .y = rs.r.y + mid.y * rs.s };
+    const t = dvui.themeGet();
+    const text = t.color(.window, .text);
+    disc(cp, 124 * rs.s, t.color(.window, .fill), t.color(.window, .border), rs.s);
+    var label: []const u8 = "";
+    for (now.items, 0..) |item, i| {
+        const look = ringLook(item) orelse continue;
+        const angle = @as(f32, @floatFromInt(i)) * std.math.pi / 4.0;
+        const p: dvui.Point.Physical = .{ .x = cp.x + @sin(angle) * 90 * rs.s, .y = cp.y - @cos(angle) * 90 * rs.s };
+        const on = now.at == i;
+        if (on) {
+            label = look.label;
+            disc(p, 27 * rs.s, t.color(.highlight, .fill), null, rs.s);
+        }
+        const size = 22 * rs.s;
+        const col = if (on) t.color(.highlight, .text) else text;
+        dvui.renderIcon(look.label, look.icon, .{ .r = .{ .x = p.x - size / 2, .y = p.y - size / 2, .w = size, .h = size }, .s = rs.s }, .{}, .{ .fill_color = .{ .color = col }, .stroke_color = .{ .color = col } }) catch {};
+    }
+    if (label.len > 0) dvui.labelNoFmt(@src(), label, .{ .align_x = 0.5, .align_y = 0.5 }, .{ .rect = .{ .x = mid.x - 60, .y = mid.y - 16, .w = 120, .h = 32 }, .padding = .{}, .font = t.font_body.withWeight(.bold).withSize(12) });
+}
+
 fn answer(wins: *layer.Windows) void {
+    ring_now = if (wins.ring) |r| .{ .bar = barAt(r.x, r.y), .x = r.x, .y = r.y, .grab = r.grab } else null;
     if (wins.switcher.n == 0) {
         switch_since = 0;
         switch_bar = null;
@@ -1504,6 +1571,10 @@ fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
 }
 
 fn currentWant() Want {
+    if (ring_now) |r| {
+        held = null;
+        return .{ .ring = r };
+    }
     if (switch_bar) |l| {
         held = null;
         return .{ .switcher = l };
@@ -1756,6 +1827,7 @@ pub fn main(init: std.process.Init) !void {
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
                 .switcher => switcherFrame(&wins),
+                .ring => |r| ringFrame(&wins, r),
                 .none => {},
             }
             const pend = try p.win.end(.{});

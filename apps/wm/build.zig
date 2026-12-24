@@ -12,7 +12,16 @@ pub fn build(b: *std.Build) void {
     scanner.addCustomProtocol(b.path("protocol/river-window-management-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/river-xkb-bindings-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/river-layer-shell-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/virtual-keyboard-unstable-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/river-input-management-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/river-libinput-config-v1.xml"));
     scanner.generate("wl_output", 4);
+    scanner.generate("wl_seat", 5);
+    scanner.generate("river_input_manager_v1", 1);
+    scanner.generate("river_libinput_config_v1", 1);
+    scanner.generate("zwlr_virtual_pointer_manager_v1", 1);
+    scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
     scanner.generate("river_window_manager_v1", 4);
     scanner.generate("river_xkb_bindings_v1", 3);
     scanner.generate("river_layer_shell_v1", 1);
@@ -32,10 +41,13 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(b.addExecutable(.{ .name = "tamamo-wm", .root_module = mod }));
 
     const test_step = b.step("test", "");
-    const t = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("src/tree.zig"),
-        .target = target,
-        .optimize = optimize,
-    }) });
-    test_step.dependOn(&b.addRunArtifact(t).step);
+    for ([_][]const u8{ "src/tree.zig", "src/ring.zig", "src/kde_input.zig" }) |path| {
+        const t = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path(path),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }) });
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
 }

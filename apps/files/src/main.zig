@@ -2641,7 +2641,6 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     var measure_id: ?dvui.Id = null;
     var thumb_seen: [2]usize = .{ std.math.maxInt(usize), 0 };
 
-
     var right_p: ?dvui.Point.Physical = null;
     var middle_row_p: ?dvui.Point.Physical = null;
     var left_p: ?dvui.Point.Physical = null;
@@ -2788,9 +2787,11 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     {
         const ctx = dvui.context(@src(), .{ .rect = scroll.data().borderRectScale().r }, .{});
         defer ctx.deinit();
+        const left = tamamo_theme.lostFocus();
         if (ctx.activePoint()) |cp| {
             var menu = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(cp) }, .{});
             defer menu.deinit();
+            if (left) menu.menu.close_chain(.unintentional);
             var buf: [19]MenuEntry = undefined;
             for (contextEntries(&buf), 0..) |item, k| {
                 if (dvui.menuItemLabel(@src(), item.text, .{}, .{ .id_extra = k, .expand = .horizontal, .font = small }) != null) {
@@ -2890,7 +2891,7 @@ fn frame() !dvui.App.Result {
             if (view == .folder and mode == .browse) {
                 if (navButton(@src(), if (layout == .list) "アイコンで表示" else "一覧で表示", if (layout == .list) entypo.grid else entypo.list, true, small)) action = if (layout == .list) .show_grid else .show_list;
                 if (dvui.dropdown(@src(), &sort_labels, .{ .choice = &sort_choice }, .{}, .{ .font = small, .gravity_x = 1.0, .gravity_y = 0.5 })) {
-                    sort_key = @enumFromInt(sort_choice);
+                    sort_key = @fromBackingInt(@intCast(sort_choice));
                     var keep = try markedNames(gpa);
                     defer keep.deinit(gpa);
                     std.mem.sort(Entry, entries.items, {}, lessThan);
