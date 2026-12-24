@@ -109,12 +109,6 @@ pub fn Tree(comptime T: type) type {
             };
         }
 
-        pub fn first(self: *const Self) ?T {
-            var n = self.root orelse return null;
-            while (n.kind == .split) n = n.kind.split.a;
-            return n.kind.leaf.active();
-        }
-
         fn newLeaf(self: *Self, parent: ?*Node, item: T) !*Node {
             const leaf = try self.gpa.create(Node);
             errdefer self.gpa.destroy(leaf);

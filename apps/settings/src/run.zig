@@ -7,7 +7,8 @@ pub var io: std.Io = undefined;
 pub var window: ?*dvui.Window = null;
 
 var mutex: std.c.pthread_mutex_t = .{};
-var kicked: std.atomic.Value(bool) = .init(true);
+var kicked: std.atomic.Value(u32) = .init(0);
+var away: std.atomic.Value(bool) = .init(false);
 var busy: std.atomic.Value(u32) = .init(0);
 var current: std.atomic.Value(usize) = .init(0);
 var message_buf: [400]u8 = undefined;
@@ -76,7 +77,12 @@ pub fn show(page: usize) void {
 }
 
 pub fn kick() void {
-    kicked.store(true, .release);
+    _ = kicked.fetchAdd(1, .release);
+    io.futexWake(u32, &kicked.raw, 1);
+}
+
+pub fn focus(on: bool) void {
+    if (away.swap(!on, .acq_rel) and on) kick();
 }
 
 pub fn working() bool {
@@ -89,9 +95,9 @@ fn wake() void {
 
 fn loop() void {
     while (true) {
-        kicked.store(false, .release);
+        const seen = kicked.load(.acquire);
         const page = current.load(.acquire);
-        var wait: u64 = 2000;
+        var wait: ?u64 = null;
         if (feeds[page]) |f| {
             wait = f.every_ms;
             for (f.sources) |*s| {
@@ -110,11 +116,11 @@ fn loop() void {
                 if (current.load(.acquire) != page) break;
             }
         }
-        var left = wait;
-        while (left > 0 and !kicked.load(.acquire)) {
-            nap(50);
-            left -|= 50;
-        }
+        const ms = (wait orelse {
+            io.futexWaitUncancelable(u32, &kicked.raw, seen);
+            continue;
+        }) * @as(u64, if (away.load(.acquire)) 8 else 1);
+        io.futexWaitTimeout(u32, &kicked.raw, seen, .{ .duration = .{ .raw = .fromMilliseconds(@intCast(ms)), .clock = .awake } }) catch {};
     }
 }
 

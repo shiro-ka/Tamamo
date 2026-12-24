@@ -117,6 +117,7 @@ fn side() void {
 }
 
 fn frame() !dvui.App.Result {
+    run.focus(sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0);
     var all = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .background = true, .style = .window });
     defer all.deinit();
     side();
