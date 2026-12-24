@@ -168,6 +168,7 @@ const Want = union(enum) {
     ring: RingAt,
     clips: usize,
     asking: struct { bar: usize, serial: u32 },
+    quitting: usize,
 };
 
 const RingAt = struct { seq: i32, bar: usize, x: i32, y: i32, grab: bool };
@@ -210,6 +211,8 @@ var cards_gen: u64 = 0;
 var cards_dirty = false;
 var notes_win: ?*popup.Popup = null;
 
+const quit_wait = 2500 * std.time.ns_per_ms;
+var quitting: ?struct { item: usize, since: i128, told: bool = false } = null;
 var agent: ?*polkit.Agent = null;
 var ask_view: polkit.View = .{};
 var ask_bar: usize = 0;
@@ -801,6 +804,7 @@ fn sameWant(a: Want, b: Want) bool {
         .ring => |r| b == .ring and std.meta.eql(r, b.ring),
         .clips => |l| b == .clips and b.clips == l,
         .asking => |x| b == .asking and std.meta.eql(x, b.asking),
+        .quitting => |l| b == .quitting and b.quitting == l,
         .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item == b.tray_menu.item and m.after == b.tray_menu.after,
     };
 }
@@ -867,6 +871,17 @@ fn syncPopup(shell: *layer.Shell) void {
                 .keyboard = if (r.grab) 1 else 0,
                 .click_through = true,
             }, &wakeLoop, true, 107);
+        },
+        .quitting => |bi| {
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-quit",
+                .output = bars[bi].output,
+                .anchor = layer.Anchor.bottom,
+                .width = 480,
+                .height = 142,
+                .margin = .{ 0, 0, if (set.side == .bottom) edge() + 24 else 24, 0 },
+            }, &wakeLoop, true, 112);
         },
         .asking => |x| {
             password.clear();
@@ -1853,14 +1868,57 @@ fn choosePower(wins: *layer.Windows, i: usize) bool {
         power_armed = i;
         return true;
     }
-    if (wins.remote != null and std.mem.eql(u8, it.verb, "logout")) {
-        wins.leave();
+    if (wins.remote != null and it.armed != null and wins.list.items.len > 0) {
+        for (wins.list.items) |w| w.close();
+        quitting = .{ .item = i, .since = nowNs() };
         return false;
     }
-    var buf: [64]u8 = undefined;
-    const exec = std.fmt.bufPrint(&buf, "/usr/libexec/tamamo-key {s}", .{it.verb}) catch return false;
-    pins.launch(io, .{ .id = "tamamo-key", .path = "", .exec = exec });
+    finishQuit(wins, i);
     return false;
+}
+
+fn finishQuit(wins: *layer.Windows, i: usize) void {
+    const it = power_items[i];
+    quitting = null;
+    if (wins.remote != null and std.mem.eql(u8, it.verb, "logout")) return wins.leave();
+    var buf: [64]u8 = undefined;
+    const exec = std.fmt.bufPrint(&buf, "/usr/libexec/tamamo-key {s}", .{it.verb}) catch return;
+    pins.launch(io, .{ .id = "tamamo-key", .path = "", .exec = exec });
+}
+
+fn stepQuit(wins: *layer.Windows) ?i128 {
+    const q = &(quitting orelse return null);
+    if (wins.list.items.len == 0) {
+        finishQuit(wins, q.item);
+        return null;
+    }
+    if (q.told) return null;
+    const left = q.since + quit_wait - nowNs();
+    if (left > 0) return left;
+    q.told = true;
+    wins.list.items[wins.list.items.len - 1].activate();
+    return null;
+}
+
+fn quitFrame(wins: *layer.Windows) void {
+    const q = quitting orelse return;
+    const it = power_items[q.item];
+    const fonts = noteFonts();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(10), .padding = .{ .x = 16, .y = 12, .w = 16, .h = 12 } });
+    defer box.deinit();
+    dvui.labelNoFmt(@src(), "まだ開いているアプリがあります", .{}, .{ .font = fonts[0], .padding = .{} });
+    var names: std.Io.Writer.Allocating = .init(dvui.currentWindow().arena());
+    for (wins.list.items, 0..) |w, i| {
+        if (i > 0) names.writer.writeAll("、") catch {};
+        names.writer.writeAll(if (w.titleText().len > 0) w.titleText() else w.appIdText()) catch {};
+    }
+    dvui.labelNoFmt(@src(), names.written(), .{}, .{ .font = fonts[1], .expand = .horizontal, .padding = .{}, .margin = .{ .y = 4, .h = 10 } });
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
+    defer line.deinit();
+    const look: dvui.Options = .{ .font = fonts[1], .padding = .{ .x = 14, .y = 6, .w = 14, .h = 6 }, .margin = .{ .x = 8 }, .corners = .all(6) };
+    if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) quitting = null;
+    var buf: [96]u8 = undefined;
+    if (dvui.button(@src(), std.fmt.bufPrint(&buf, "保存せずに{s}", .{it.label}) catch it.label, .{ .draw_focus = false }, look.override(.{ .style = .err }))) finishQuit(wins, q.item);
 }
 
 fn powerFrame(wins: *layer.Windows) bool {
@@ -2051,6 +2109,10 @@ fn currentWant() Want {
         }
         if (password.n > 0) password.clear();
     }
+    if (quitting) |q| if (q.told) {
+        held = null;
+        return .{ .quitting = @min(ask_bar, bar_n - 1) };
+    };
     if (ring_now) |r| {
         held = null;
         return .{ .ring = r };
@@ -2288,6 +2350,7 @@ pub fn main(init: std.process.Init) !void {
             const nend = try p.win.end(.{});
             wait = @min(wait, p.win.waitTime(nend));
         }
+        if (stepQuit(&wins)) |left| wait = @min(wait, @as(u32, @intCast(@divTrunc(left, std.time.ns_per_us) + 1000)));
         if (timer.finished(nowNs())) ringTimer();
         if (timer.nextTick(nowNs())) |left| {
             const until = if (timerHidden(&wins)) timer.ends - nowNs() else left;
@@ -2400,6 +2463,7 @@ pub fn main(init: std.process.Init) !void {
                 },
                 .switcher => switcherFrame(&wins),
                 .asking => askFrame(),
+                .quitting => quitFrame(&wins),
                 .clips => if (!clipsFrame()) {
                     clip_bar = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
