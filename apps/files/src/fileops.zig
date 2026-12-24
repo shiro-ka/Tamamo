@@ -49,8 +49,25 @@ pub fn renameEntry(io: Io, dir: Dir, old: []const u8, new: []const u8) !void {
         const a = try dir.statFile(io, old, .{ .follow_symlinks = false });
         const b = try dir.statFile(io, new, .{ .follow_symlinks = false });
         if (a.inode != b.inode or a.nlink > 1 and a.kind != .directory) return error.AlreadyExists;
-        try dir.rename(old, dir, new, io);
+        try viaPart(io, dir, old, new);
     };
+}
+
+fn viaPart(io: Io, dir: Dir, old: []const u8, new: []const u8) !void {
+    var buf: [Dir.max_name_bytes]u8 = undefined;
+    for (1..100) |k| {
+        const part = try std.fmt.bufPrint(&buf, "{s}.part{d}", .{ transfer.cutName(old, 200), k });
+        transfer.renameNew(io, dir, old, dir, part) catch |err| {
+            if (err == error.PathAlreadyExists) continue;
+            return err;
+        };
+        transfer.renameNew(io, dir, part, dir, new) catch |err| {
+            transfer.renameNew(io, dir, part, dir, old) catch {};
+            return if (err == error.PathAlreadyExists) error.AlreadyExists else err;
+        };
+        return;
+    }
+    return error.AlreadyExists;
 }
 
 pub fn splitExt(name: []const u8, is_dir: bool) struct { []const u8, []const u8 } {
@@ -252,6 +269,18 @@ fn staysInside(top: []const u8, path: []const u8) bool {
     return !std.fs.path.isAbsolute(path) or (isInside(top, path) and !std.mem.eql(u8, top, path));
 }
 
+fn landsInside(gpa: std.mem.Allocator, top: []const u8, full: []const u8) bool {
+    const real_top = realPath(gpa, top) catch return true;
+    defer gpa.free(real_top);
+    var at = std.fs.path.dirname(full);
+    while (at) |dir| : (at = std.fs.path.dirname(dir)) {
+        const real = realPath(gpa, dir) catch continue;
+        defer gpa.free(real);
+        return isInside(real_top, real);
+    }
+    return false;
+}
+
 pub fn listTrash(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, topdir: ?[]const u8) ![]TrashItem {
     var items: std.ArrayList(TrashItem) = .empty;
     errdefer {
@@ -279,7 +308,11 @@ pub fn listTrash(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, topdir: ?[]cons
         errdefer item.deinit(gpa);
         if (info) |d| readInfo(gpa, io, d, entry.name, &item.orig_path, &item.date) catch {};
         if (topdir) |top| {
-            const full = if (staysInside(top, item.orig_path)) try std.fs.path.resolve(gpa, &.{ top, item.orig_path }) else try gpa.dupe(u8, "");
+            var full = if (staysInside(top, item.orig_path)) try std.fs.path.resolve(gpa, &.{ top, item.orig_path }) else try gpa.dupe(u8, "");
+            if (full.len > 0 and !landsInside(gpa, top, full)) {
+                gpa.free(full);
+                full = try gpa.dupe(u8, "");
+            }
             gpa.free(item.orig_path);
             item.orig_path = full;
         }
@@ -524,6 +557,23 @@ test "新しいフォルダと名前の変更" {
     try testing.expectEqualStrings("A", data);
 }
 
+test "大小だけの改名は、別の名前を経由する" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeTestFile(tmp.dir, "a.txt", "x");
+    try writeTestFile(tmp.dir, "a.txt.part1", "mine");
+    try viaPart(testing.io, tmp.dir, "a.txt", "A.txt");
+    try testing.expect(exists(testing.io, tmp.dir, "A.txt"));
+    try testing.expect(!exists(testing.io, tmp.dir, "a.txt"));
+    const mine = try readTestFile(tmp.dir, "a.txt.part1");
+    defer testing.allocator.free(mine);
+    try testing.expectEqualStrings("mine", mine);
+    try writeTestFile(tmp.dir, "a.txt", "y");
+    try testing.expectError(error.AlreadyExists, viaPart(testing.io, tmp.dir, "a.txt", "A.txt"));
+    try testing.expect(exists(testing.io, tmp.dir, "a.txt"));
+    try testing.expect(!exists(testing.io, tmp.dir, "a.txt.part2"));
+}
+
 test "同じ場所に貼るとコピーの名前が付く" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -687,6 +737,60 @@ test "ドライブのゴミ箱は元の場所をドライブからの相対で�
         gpa.free(items);
     }
     try testing.expectEqualStrings("/run/media/u/USB/写真/a.txt", items[0].orig_path);
+}
+
+test "外付けのゴミ箱に書かれた、ディスクの外の場所へは戻さない" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const rel = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/usb", .{&tmp.sub_path});
+    defer gpa.free(rel);
+    try tmp.dir.createDirPath(testing.io, "usb/.Trash-1000/files");
+    try tmp.dir.createDirPath(testing.io, "usb/.Trash-1000/info");
+    try tmp.dir.createDirPath(testing.io, "usb/dir");
+    try tmp.dir.createDirPath(testing.io, "home");
+    const top = try realPath(gpa, rel);
+    defer gpa.free(top);
+    try tmp.dir.symLink(testing.io, "../home", "usb/out", .{});
+    try tmp.dir.symLink(testing.io, "dir", "usb/in", .{});
+    var trash_dir = try tmp.dir.openDir(testing.io, "usb/.Trash-1000", .{});
+    defer trash_dir.close(testing.io);
+    const inside = try std.fmt.allocPrint(gpa, "{s}/dir/f", .{top});
+    defer gpa.free(inside);
+    const cases = [_]struct { []const u8, []const u8, bool }{
+        .{ "a", "../home/a", false },
+        .{ "b", "dir/../../home/b", false },
+        .{ "c", "/etc/c", false },
+        .{ "d", "out/d", false },
+        .{ "e", "out/new/e", false },
+        .{ "f", inside, true },
+        .{ "g", "dir/new/g", true },
+        .{ "h", "in/h", true },
+        .{ "i", "", false },
+    };
+    for (cases) |case| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        try writeTestFile(trash_dir, try std.fmt.bufPrint(&buf, "files/{s}", .{case[0]}), case[0]);
+        const text = try std.fmt.allocPrint(gpa, "[Trash Info]\nPath={s}\nDeletionDate=2026-12-25T00:00:00\n", .{case[1]});
+        defer gpa.free(text);
+        try writeTestFile(trash_dir, try std.fmt.bufPrint(&buf, "info/{s}.trashinfo", .{case[0]}), text);
+    }
+    const items = try listTrash(gpa, testing.io, trash_dir, top);
+    defer {
+        for (items) |item| item.deinit(gpa);
+        gpa.free(items);
+    }
+    try testing.expectEqual(cases.len, items.len);
+    for (items) |item| for (cases) |case| if (std.mem.eql(u8, case[0], item.name)) {
+        try testing.expectEqual(case[2], item.orig_path.len > 0);
+        if (case[2]) try restore(gpa, testing.io, trash_dir, item.name, item.orig_path) else try testing.expectError(error.FileNotFound, restore(gpa, testing.io, trash_dir, item.name, item.orig_path));
+    };
+    try testing.expect(exists(testing.io, tmp.dir, "usb/dir/new/g"));
+    try testing.expect(exists(testing.io, tmp.dir, "usb/dir/h"));
+    var home = try tmp.dir.openDir(testing.io, "home", .{ .iterate = true });
+    defer home.close(testing.io);
+    var it = home.iterate();
+    try testing.expect(try it.next(testing.io) == null);
 }
 
 test "新しいファイル" {
