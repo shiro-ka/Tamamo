@@ -27,6 +27,7 @@ const tab_height = 30;
 const tab_space = 4;
 const tab_most = 240;
 const grab_least = 12;
+const edge_reach = 16;
 const space_count = 9;
 const nudge_px = 40;
 const no_display = 3;
@@ -549,10 +550,7 @@ fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
 
 fn publishTabs(n: *const tree.Tree(*Window).Node) !void {
     switch (n.kind) {
-        .split => |s| {
-            try publishTabs(s.a);
-            try publishTabs(s.b);
-        },
+        .split => |s| for (s.kids.items) |k| try publishTabs(k),
         .leaf => |g| if (g.tabs) {
             try snapshot.print(gpa, "tabs\t{d}\t{d}\t{d}\t{d}", .{ n.rect.x, n.rect.y, n.rect.w, g.active().id });
             for (g.items.items) |w| try snapshot.print(gpa, "\t{d}", .{w.id});
@@ -1500,7 +1498,7 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
             const n = g.win.space.tiles.edge(g.win, g.side) orelse return;
             if (!mayStart(s)) return;
             s.op = .{ .kind = .resize, .win = g.win, .start = g.win.rect, .from = s.pointer, .side = .{ g.side, g.side }, .gap = true, .born = nowNs() };
-            s.op.?.ratio[@backingInt(g.side.axis())] = n.kind.split.ratio;
+            s.op.?.ratio[@backingInt(g.side.axis())] = n.ratio();
             manager.?.manageDirty();
         },
         else => {},
@@ -1826,12 +1824,12 @@ fn startOp(s: *Seat, w: *Window, kind: @FieldType(Op, "kind")) void {
         },
     };
     if (w.isTiled()) for (op.side, &op.ratio) |side, *r| {
-        if (grip(w, side)) |n| r.* = n.kind.split.ratio;
+        if (grip(w, side)) |n| r.* = n.ratio();
     };
     s.op = op;
 }
 
-fn grip(w: *Window, side: Dir) ?*tree.Tree(*Window).Node {
+fn grip(w: *Window, side: Dir) ?tree.Tree(*Window).Edge {
     return w.space.tiles.edge(w, side) orelse w.space.tiles.edge(w, side.opposite());
 }
 
@@ -1853,8 +1851,7 @@ fn runOp(s: *Seat) !void {
             for (op.side, op.ratio, [_]i32{ op.dx, op.dy }) |side, ratio, d| {
                 const start = ratio orelse continue;
                 const n = grip(w, side) orelse continue;
-                const total = if (n.kind.split.axis == .row) n.rect.w else n.rect.h;
-                tree.Tree(*Window).setRatio(n, start + @as(f32, @floatFromInt(d)) / @as(f32, @floatFromInt(@max(1, total))));
+                n.set(start + @as(f32, @floatFromInt(d)) / @as(f32, @floatFromInt(n.length())));
             }
         } else {
             var r = op.start;
@@ -1918,7 +1915,7 @@ fn tapGap(s: *Seat, op: *const Op) void {
     const side = op.side[0];
     const twice = s.tapped.id == w.id and s.tapped.side == side and op.born - s.tapped.at < 400 * std.time.ns_per_ms;
     s.tapped = if (twice) .{} else .{ .id = w.id, .side = side, .at = op.born };
-    if (twice) if (w.space.tiles.edge(w, side)) |n| tree.Tree(*Window).even(n);
+    if (twice) if (w.space.tiles.edge(w, side)) |n| n.even();
 }
 
 fn pulled(w: *const Window) bool {
@@ -1936,14 +1933,20 @@ const Landing = tree.Landing(*Window);
 
 fn landing(w: *Window, o: *Output, x: i32, y: i32) ?Landing {
     const s = o.space();
-    const target = tileAt(s, x, y) orelse return if (s == w.space) null else .{ .near = s.lastTile() };
-    if (target == w) return null;
-    const n = s.tiles.find(target).?;
-    const tabs = n.kind.leaf.tabs;
-    if (y >= target.rect.y) if (dropSide(target.rect, x, y)) |d| return .{ .beside = .{ .target = target, .side = d } };
+    const target = tileAt(s, x, y);
+    const n = if (target) |x_t| s.tiles.find(x_t) else null;
+    const tabs = if (n) |x_n| x_n.kind.leaf.tabs else false;
+    const on_tabs = tabs and y < target.?.rect.y;
+    if (s.tiling and !on_tabs) {
+        if (s.tiles.edgeAt(x, y, edge_reach, w)) |d| return .{ .edge = d };
+        if (s.tiles.gapAt(x, y, gap, edge_reach)) |e| return e.landing(w);
+    }
+    const near = target orelse return if (s == w.space) null else .{ .near = s.lastTile() };
+    if (near == w) return null;
+    if (!on_tabs) if (dropSide(near.rect, x, y)) |d| return .{ .beside = .{ .target = near, .side = d } };
     if (n == s.tiles.find(w)) return null;
-    if (tabs or in_middle == .tabs) return .{ .join = target };
-    return if (s == w.space) .{ .swap = target } else null;
+    if (tabs or in_middle == .tabs) return .{ .join = near };
+    return if (s == w.space) .{ .swap = near } else null;
 }
 
 const Ahead = struct { scale: i32, boxes: [frames.Board.max_boxes]Rect, n: usize };
@@ -2327,27 +2330,24 @@ fn render() void {
 fn layGrips(n: *tree.Tree(*Window).Node, count: *usize) !void {
     if (n.kind != .split) return;
     const k = if (kit) |*k| k else return;
-    const s = n.kind.split;
-    const win, const side = tree.Tree(*Window).besideGap(n);
-    if (count.* == grips.items.len) {
-        const g = try gpa.create(Grip);
-        errdefer gpa.destroy(g);
-        try grips.ensureUnusedCapacity(gpa, 1);
-        g.* = .{ .strip = try .create(k, manager.?), .win = win, .side = side };
-        grips.appendAssumeCapacity(g);
+    const kids = n.kind.split.kids.items;
+    for (0..kids.len - 1) |i| {
+        const e: tree.Tree(*Window).Edge = .{ .split = n, .at = i };
+        const win, const side = e.holder();
+        if (count.* == grips.items.len) {
+            const g = try gpa.create(Grip);
+            errdefer gpa.destroy(g);
+            try grips.ensureUnusedCapacity(gpa, 1);
+            g.* = .{ .strip = try .create(k, manager.?), .win = win, .side = side };
+            grips.appendAssumeCapacity(g);
+        }
+        const g = grips.items[count.*];
+        count.* += 1;
+        g.win = win;
+        g.side = side;
+        g.strip.place(e.place(gap, @max(grab_least, gap + 2 * border)));
     }
-    const g = grips.items[count.*];
-    count.* += 1;
-    g.win = win;
-    g.side = side;
-    const thick = @max(grab_least, gap + 2 * border);
-    const back = @divTrunc(thick - gap, 2);
-    g.strip.place(switch (s.axis) {
-        .row => .{ .x = s.a.rect.x + s.a.rect.w - back, .y = n.rect.y, .w = thick, .h = n.rect.h },
-        .column => .{ .x = n.rect.x, .y = s.a.rect.y + s.a.rect.h - back, .w = n.rect.w, .h = thick },
-    });
-    try layGrips(s.a, count);
-    try layGrips(s.b, count);
+    for (kids) |kid| try layGrips(kid, count);
 }
 
 fn showAhead() !void {
