@@ -3,7 +3,7 @@ const wayland = @import("wayland");
 const tokens = @import("tokens");
 const tree = @import("tree.zig");
 const Server = @import("server.zig").Server;
-const ring = @import("ring.zig");
+const ring = @import("ring");
 const devices = @import("devices.zig");
 const wl = wayland.client.wl;
 const zwlr = wayland.client.zwlr;
@@ -206,7 +206,9 @@ const Seat = struct {
     op: ?Op = null,
     triggers: std.ArrayList(*Trigger) = .empty,
     hold: ?Hold = null,
+    gen: u32 = 0,
     both: bool = false,
+    drags: bool = false,
     armed: bool = false,
     picks: std.ArrayList(*Pick) = .empty,
     quiet: i128 = 0,
@@ -219,8 +221,12 @@ const Trigger = struct {
     obj: union(enum) { button: *river.PointerBindingV1, key: *river.XkbBindingV1 },
     seat: *Seat,
     kind: enum { plain, drag, menu, main },
+    code: u32 = 0,
+    mods: Mods = .{},
     on: bool = false,
 };
+
+const RingView = struct { seq: u32, center: [2]i32, at: ?usize = null, grab: bool, open: bool = true, items: [8]ring.Item };
 
 const Pick = struct {
     obj: *river.XkbBindingV1,
@@ -239,6 +245,7 @@ const Hold = struct {
     center: [2]i32 = .{ 0, 0 },
     at: ?usize = null,
     chose: bool = false,
+    forced: bool = false,
     seen: [2]i32 = .{ 0, 0 },
     layered: bool = false,
     released: bool = false,
@@ -280,7 +287,7 @@ const Action = union(enum) {
 };
 
 const Key = struct { obj: *river.XkbBindingV1, mode: Mode, action: Action, on: bool = false };
-const Button = struct { obj: *river.PointerBindingV1, seat: *Seat, resize: bool };
+const Button = struct { obj: *river.PointerBindingV1, seat: *Seat, resize: bool, on: bool = false };
 
 const super: Mods = .{ .mod4 = true };
 const super_shift: Mods = .{ .mod4 = true, .shift = true };
@@ -369,6 +376,12 @@ var inputs_name: ?u32 = null;
 var config_name: ?u32 = null;
 var typists: ?*zwp.VirtualKeyboardManagerV1 = null;
 var ring_set: ring.Settings = .{};
+var ring_arena: std.heap.ArenaAllocator = undefined;
+var ring_gen: u32 = 0;
+var ring_moves = true;
+var ring_view: ?RingView = null;
+var ring_seq: u32 = 0;
+var ring_rest: i128 = 0;
 var server: Server = undefined;
 var snapshot: std.ArrayList(u8) = .empty;
 
@@ -377,7 +390,9 @@ pub fn main(init: std.process.Init) !u8 {
     io = init.io;
     theme = try tokens.load(Theme, gpa, init.arena.allocator(), io);
     limbo = .init();
-    ring_set = ring.load(init.arena.allocator(), io);
+    ring_arena = .init(gpa);
+    ring_set = ring.load(ring_arena.allocator(), io);
+    ring_moves = ring.moves(ring_arena.allocator(), io, ring_set);
 
     const display = wl.Display.connect(null) catch return no_display;
     display_obj = display;
@@ -422,6 +437,10 @@ fn onCommand(line: []const u8) void {
     var it = std.mem.splitScalar(u8, line, ' ');
     const verb = it.first();
     const id = std.fmt.parseInt(u32, it.next() orelse return, 10) catch return;
+    if (std.mem.eql(u8, verb, "ring") or std.mem.eql(u8, verb, "rest")) {
+        if (verb[1] == 'i') loadRing() else ring_rest = if (id == 0) 0 else nowNs() + 20 * std.time.ns_per_s;
+        return manager.?.manageDirty();
+    }
     const w = for (windows.items) |x| {
         if (x.id == id and !x.fresh) break x;
     } else return;
@@ -455,12 +474,12 @@ fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
 fn publish() !void {
     snapshot.clearRetainingCapacity();
     if (current) |o| try snapshot.print(gpa, "ask\t{d}\t{s}\t{d}\t{d}\n", .{ ask_seq, @tagName(asked_for), o.rect.x + @divTrunc(o.rect.w, 2), o.rect.y + @divTrunc(o.rect.h, 2) });
-    for (seats.items) |x| if (x.hold) |h| if (h.phase == .open or h.phase == .stay) {
-        try snapshot.print(gpa, "ring\t{d}\t{d}\t{d}\t{d}", .{ h.center[0], h.center[1], if (h.at) |i| @as(i32, @intCast(i)) else -1, @intFromBool(h.trigger.kind == .main) });
-        for (0..8) |i| try snapshot.print(gpa, "\t{s}", .{@tagName(itemAt(h, i))});
+    if (ring_view) |v| {
+        const ms: [3]u16 = if (ring_moves) .{ ring_set.appear_ms, ring_set.fade_ms, ring_set.linger_ms } else .{ 0, 0, 0 };
+        try snapshot.print(gpa, "ring\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}", .{ v.seq, v.center[0], v.center[1], if (v.at) |i| @as(i32, @intCast(i)) else -1, @intFromBool(v.grab), @intFromBool(v.open), ms[0], ms[1], ms[2] });
+        for (v.items) |it| try snapshot.print(gpa, "\t{s}", .{@tagName(it)});
         try snapshot.append(gpa, '\n');
-        break;
-    };
+    }
     if (switching.n > 0) {
         try snapshot.print(gpa, "switch\t{d}", .{switching.at});
         for (switching.ids[0..switching.n]) |id| try snapshot.print(gpa, "\t{d}", .{id});
@@ -667,6 +686,7 @@ fn addSeat(obj: *river.SeatV1) !void {
     }
     for ([_]u32{ 0xff1b, 0xff0d }) |sym| try bind(s, .resize, sym, .{}, .{ .mode = .normal });
     try bind(s, .resize, 'r', super, .{ .mode = .normal });
+    try addPicks(s);
     try addTriggers(s);
     for (&s.buttons, [_]u32{ btn_left, btn_right }, [_]bool{ false, true }) |*slot, code, resize| {
         const b = try gpa.create(Button);
@@ -716,6 +736,7 @@ fn pressTrigger(t: *Trigger) void {
     const s = t.seat;
     tap = false;
     if (s.hold) |*h| {
+        if (h.phase == .waiting and t.kind == .main) h.forced = true;
         if (h.phase == .stay) {
             if (t.kind != .main) h.at = null;
             h.phase = .leaving;
@@ -789,12 +810,14 @@ fn wantsTrigger(s: *Seat, t: *Trigger) bool {
     if (t.kind != .plain and fake == null) return false;
     if (t.kind == .drag and s.quiet != 0) return false;
     if (s.hold) |h| return switch (t.kind) {
-        .menu, .main => h.phase == .stay,
+        .menu => h.phase == .stay,
+        .main => h.phase == .stay or (s.both and h.phase == .waiting and h.trigger.kind == .drag),
         .drag => h.phase == .waiting or h.phase == .open,
         .plain => h.phase == .waiting or h.phase == .open or h.phase == .stay,
     };
     if (t.kind == .main and !s.armed) return false;
-    if (t.kind == .menu and !s.both) return false;
+    if (t.kind == .menu and (!s.both or s.drags)) return false;
+    if (ring_rest > nowNs()) return false;
     const w = (if (t.obj == .key) focused() else s.hover) orelse return true;
     if (w.fullscreen) return false;
     for (ring_set.off) |id| if (std.ascii.eqlIgnoreCase(id, w.app_id.items)) return false;
@@ -811,6 +834,9 @@ fn openRing(s: *Seat, h: *Hold) void {
     }
     if (!std.meta.eql(h.center, h.origin.?)) s.obj.pointerWarp(h.center[0], h.center[1]);
     h.seen = h.center;
+    ring_seq +%= 1;
+    ring_view = .{ .seq = ring_seq, .center = h.center, .grab = h.trigger.kind == .main, .items = undefined };
+    for (&ring_view.?.items, 0..) |*it, i| it.* = itemAt(h.*, i);
 }
 
 fn runHold(s: *Seat) void {
@@ -847,7 +873,8 @@ fn runHold(s: *Seat) void {
                 const early = nowNs() - h.since < @as(i128, ring_set.settle_ms) * std.time.ns_per_ms;
                 if (early and !ring.far(s.pointer, h.origin.?, slop * 3)) {
                     h.base = s.pointer;
-                } else if (ring.far(s.pointer, h.base, slop)) openRing(s, h);
+                }
+                if (h.forced or ring.far(s.pointer, h.base, slop)) openRing(s, h);
             }
         },
         .open => {
@@ -867,6 +894,14 @@ fn runHold(s: *Seat) void {
         },
         else => {},
     };
+    if (s.hold) |h| if (ring_view) |*v| if (v.open) switch (h.phase) {
+        .open, .stay => v.at = h.at,
+        .leaving => {
+            v.at = if (h.lost) null else h.at;
+            v.open = false;
+        },
+        else => {},
+    };
     if (s.hold) |*h| if (h.phase == .leaving and !(h.layered and s.layer_focus)) {
         s.obj.pointerWarp(h.origin.?[0], h.origin.?[1]);
         h.phase = if (h.at != null and !h.lost) .acting else .done;
@@ -878,6 +913,15 @@ fn runHold(s: *Seat) void {
     if (s.hold) |h| if (h.phase == .done) {
         s.hold = null;
     };
+    if (s.hold == null and s.gen != ring_gen) resetTriggers(s) catch |err| std.log.err("ring: {}", .{err});
+    for (s.buttons) |b| {
+        const on = for (s.triggers.items) |t| {
+            if (t.obj == .button and t.code == @as(u32, if (b.resize) btn_right else btn_left) and std.meta.eql(t.mods, super)) break false;
+        } else true;
+        if (on == b.on) continue;
+        b.on = on;
+        if (on) b.obj.enable() else b.obj.disable();
+    }
     const staying = if (s.hold) |h| h.phase == .stay else false;
     for (s.picks.items) |k| if (k.on != staying) {
         k.on = staying;
@@ -1037,7 +1081,33 @@ fn modsOf(list: []const ring.Mod) Mods {
     return m;
 }
 
+fn loadRing() void {
+    _ = ring_arena.reset(.free_all);
+    ring_set = ring.load(ring_arena.allocator(), io);
+    ring_moves = ring.moves(ring_arena.allocator(), io, ring_set);
+    ring_gen +%= 1;
+}
+
+fn dropTriggers(s: *Seat) void {
+    for (s.triggers.items) |t| {
+        switch (t.obj) {
+            inline else => |o| o.destroy(),
+        }
+        gpa.destroy(t);
+    }
+    s.triggers.clearRetainingCapacity();
+}
+
+fn resetTriggers(s: *Seat) !void {
+    dropTriggers(s);
+    s.armed = false;
+    try addTriggers(s);
+}
+
 fn addTriggers(s: *Seat) !void {
+    s.gen = ring_gen;
+    s.both = false;
+    s.drags = false;
     if (!ring_set.on) return;
     if (pointers) |v| if (fake == null) {
         fake = v.createVirtualPointer(null) catch null;
@@ -1045,13 +1115,6 @@ fn addTriggers(s: *Seat) !void {
     try addButton(s, btn_right, .{}, .menu);
     try addButton(s, btn_left, .{}, .main);
 
-    for ([_]u32{ 0xff52, 0xff53, 0xff54, 0xff51 }, 0..) |sym, i| try addPick(s, sym, .{ .arrow = i * 2 });
-    for (0..8) |i| {
-        try addPick(s, @intCast('1' + i), .{ .number = i });
-        try addPick(s, @intCast(0xffb1 + i), .{ .number = i });
-    }
-    for ([_]u32{ 0xff0d, 0xff8d, ' ' }) |sym| try addPick(s, sym, .run);
-    try addPick(s, 0xff1b, .cancel);
     for (ring_set.triggers) |x| {
         const mods = modsOf(x.mods);
         if (x.both) s.both = true;
@@ -1064,6 +1127,16 @@ fn addTriggers(s: *Seat) !void {
             try s.triggers.append(gpa, t);
         }
     }
+}
+
+fn addPicks(s: *Seat) !void {
+    for ([_]u32{ 0xff52, 0xff53, 0xff54, 0xff51 }, 0..) |sym, i| try addPick(s, sym, .{ .arrow = i * 2 });
+    for (0..8) |i| {
+        try addPick(s, @intCast('1' + i), .{ .number = i });
+        try addPick(s, @intCast(0xffb1 + i), .{ .number = i });
+    }
+    for ([_]u32{ 0xff0d, 0xff8d, ' ' }) |sym| try addPick(s, sym, .run);
+    try addPick(s, 0xff1b, .cancel);
 }
 
 fn addPick(s: *Seat, sym: u32, what: @FieldType(Pick, "what")) !void {
@@ -1090,7 +1163,8 @@ fn onPick(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, k: *Pick) voi
 fn addButton(s: *Seat, code: u32, mods: Mods, kind: @FieldType(Trigger, "kind")) !void {
     const t = try gpa.create(Trigger);
     errdefer gpa.destroy(t);
-    t.* = .{ .obj = .{ .button = try s.obj.getPointerBinding(code, mods) }, .seat = s, .kind = kind };
+    t.* = .{ .obj = .{ .button = try s.obj.getPointerBinding(code, mods) }, .seat = s, .kind = kind, .code = code, .mods = mods };
+    if (kind == .drag) s.drags = true;
     t.obj.button.setListener(*Trigger, onTriggerButton, t);
     try s.triggers.append(gpa, t);
 }
@@ -1566,12 +1640,7 @@ fn sweep() !void {
             gpa.destroy(k);
         }
         s.picks.deinit(gpa);
-        for (s.triggers.items) |t| {
-            switch (t.obj) {
-                inline else => |o| o.destroy(),
-            }
-            gpa.destroy(t);
-        }
+        dropTriggers(s);
         s.triggers.deinit(gpa);
         if (s.layer) |l| l.destroy();
         s.obj.destroy();
@@ -1593,7 +1662,6 @@ fn manage() !void {
     for (seats.items) |s| {
         if (!s.ready) {
             s.ready = true;
-            for (s.buttons) |b| b.obj.enable();
         }
         if (s.xkb) |x| if (s.watching != (mode == .switching)) {
             s.watching = !s.watching;

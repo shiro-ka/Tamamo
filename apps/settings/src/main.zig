@@ -6,6 +6,7 @@ const screens = @import("screens.zig");
 const sound = @import("sound.zig");
 const network = @import("network.zig");
 const bluetooth = @import("bluetooth.zig");
+const ring = @import("ring.zig");
 
 const sdl = dvui.backend.c;
 
@@ -25,6 +26,7 @@ const Page = enum {
     sound,
     network,
     bluetooth,
+    ring,
     panel,
 
     fn label(self: Page) []const u8 {
@@ -33,6 +35,7 @@ const Page = enum {
             .sound => "音",
             .network => "ネットワーク",
             .bluetooth => "Bluetooth",
+            .ring => "リング",
             .panel => "パネル",
         };
     }
@@ -70,8 +73,8 @@ fn init(win: *dvui.Window) !void {
     run.gpa = std.heap.c_allocator;
     run.io = dvui.io;
     run.window = win;
-    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null });
-    run.show(@intFromEnum(page));
+    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null });
+    run.show(@backingInt(page));
 }
 
 fn openPanelSettings() void {
@@ -95,6 +98,7 @@ fn side() void {
             openPanelSettings();
             continue;
         }
+        ring.leave();
         page = p;
         run.say("");
         run.show(i);
@@ -105,7 +109,7 @@ fn frame() !dvui.App.Result {
     var all = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .background = true, .style = .window });
     defer all.deinit();
     side();
-    var scroll = dvui.scrollArea(@src(), .{}, .{ .id_extra = @intFromEnum(page), .expand = .both, .background = false });
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .id_extra = @backingInt(page), .expand = .both, .background = false });
     defer scroll.deinit();
     var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .all(20) });
     defer body.deinit();
@@ -124,6 +128,7 @@ fn frame() !dvui.App.Result {
         .sound => sound.frame(gpa),
         .network => network.frame(gpa),
         .bluetooth => bluetooth.frame(gpa),
+        .ring => ring.frame(gpa),
         .panel => {},
     }
     return .ok;

@@ -4,6 +4,7 @@
     .fingerprint = 0x48b4187836702aae,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
+        .tamamo_ring = .{ .path = "../../lib/ring" },
         .tamamo_theme = .{ .path = "../../lib/theme" },
         .wayland = .{
             .url = "https://codeberg.org/ifreund/zig-wayland/archive/ac0875ba82c01a04607a1fc9704927ca79dff3b1.tar.gz",

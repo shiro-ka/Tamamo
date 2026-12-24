@@ -163,9 +163,12 @@ const Want = union(enum) {
     ring: RingAt,
 };
 
-const RingAt = struct { bar: usize, x: i32, y: i32, grab: bool };
+const RingAt = struct { seq: i32, bar: usize, x: i32, y: i32, grab: bool };
 
 var ring_now: ?RingAt = null;
+var ring_born: i128 = 0;
+var ring_left: i128 = 0;
+var ring_moving = false;
 var want: Want = .none;
 var shown: Want = .none;
 var popup_win: ?*popup.Popup = null;
@@ -1337,28 +1340,73 @@ fn ringFrame(wins: *layer.Windows, r: RingAt) void {
     const o = bars[r.bar].bounds;
     const mid: dvui.Point = .{ .x = @floatFromInt(r.x - o.x), .y = @floatFromInt(r.y - o.y) };
     const cp: dvui.Point.Physical = .{ .x = rs.r.x + mid.x * rs.s, .y = rs.r.y + mid.y * rs.s };
+    if (now.seq != r.seq) return;
+    if (ring_born == 0) ring_born = nowNs();
+    const came = progress(ring_born, now.appear);
+    const ease = 1 - std.math.pow(f32, 1 - came, 3);
+    ring_moving = came < 1 or ring_left != 0;
+    var rest = ease;
+    var kept = ease;
+    if (ring_left != 0) {
+        rest = ease * (1 - progress(ring_left, now.fade));
+        kept = if (now.at != null) ease * (1 - progress(ring_left + @as(i128, now.linger) * std.time.ns_per_ms, now.fade)) else rest;
+        if (rest <= 0 and kept <= 0) {
+            ring_now = null;
+            return;
+        }
+    }
+    const k = (0.8 + 0.2 * ease) * rs.s;
     const t = dvui.themeGet();
     const text = t.color(.window, .text);
-    disc(cp, 124 * rs.s, t.color(.window, .fill), t.color(.window, .border), rs.s);
+    dvui.alphaSet(rest);
+    disc(cp, 124 * k, t.color(.window, .fill), t.color(.window, .border), rs.s);
     var label: []const u8 = "";
     for (now.items, 0..) |item, i| {
         const look = ringLook(item) orelse continue;
         const angle = @as(f32, @floatFromInt(i)) * std.math.pi / 4.0;
-        const p: dvui.Point.Physical = .{ .x = cp.x + @sin(angle) * 90 * rs.s, .y = cp.y - @cos(angle) * 90 * rs.s };
+        const p: dvui.Point.Physical = .{ .x = cp.x + @sin(angle) * 90 * k, .y = cp.y - @cos(angle) * 90 * k };
         const on = now.at == i;
+        dvui.alphaSet(if (on) kept else rest);
         if (on) {
             label = look.label;
-            disc(p, 27 * rs.s, t.color(.highlight, .fill), null, rs.s);
+            disc(p, 27 * k, t.color(.highlight, .fill), null, rs.s);
         }
-        const size = 22 * rs.s;
+        const size = 22 * k;
         const col = if (on) t.color(.highlight, .text) else text;
         dvui.renderIcon(look.label, look.icon, .{ .r = .{ .x = p.x - size / 2, .y = p.y - size / 2, .w = size, .h = size }, .s = rs.s }, .{}, .{ .fill_color = .{ .color = col }, .stroke_color = .{ .color = col } }) catch {};
     }
+    dvui.alphaSet(rest);
     if (label.len > 0) dvui.labelNoFmt(@src(), label, .{ .align_x = 0.5, .align_y = 0.5 }, .{ .rect = .{ .x = mid.x - 60, .y = mid.y - 16, .w = 120, .h = 32 }, .padding = .{}, .font = t.font_body.withWeight(.bold).withSize(12) });
+    dvui.alphaSet(1);
+}
+
+fn followRing(r: layer.Ring) void {
+    if (r.open) {
+        if (ring_now) |now| if (now.seq == r.seq) return;
+        ring_now = .{ .seq = r.seq, .bar = barAt(r.x, r.y), .x = r.x, .y = r.y, .grab = r.grab };
+        ring_born = 0;
+        ring_left = 0;
+        return;
+    }
+    const now = ring_now orelse return;
+    if (now.seq != r.seq or ring_left != 0) return;
+    const shot = r.at != null and r.items[r.at.?] == .screenshot;
+    if (ring_born == 0 or r.fade == 0 or shot) {
+        ring_now = null;
+        return;
+    }
+    ring_left = nowNs();
+    if (r.grab) if (popup_win) |p| p.surf.releaseKeyboard();
+}
+
+fn progress(since: i128, ms: i32) f32 {
+    if (ms <= 0) return 1;
+    const gone: f32 = @floatFromInt(@divTrunc(nowNs() - since, std.time.ns_per_us));
+    return std.math.clamp(gone / (@as(f32, @floatFromInt(ms)) * 1000), 0, 1);
 }
 
 fn answer(wins: *layer.Windows) void {
-    ring_now = if (wins.ring) |r| .{ .bar = barAt(r.x, r.y), .x = r.x, .y = r.y, .grab = r.grab } else null;
+    if (wins.ring) |r| followRing(r) else ring_now = null;
     if (wins.switcher.n == 0) {
         switch_since = 0;
         switch_bar = null;
@@ -1843,6 +1891,10 @@ pub fn main(init: std.process.Init) !void {
             wait = 0;
         }
 
+        if (ring_moving) {
+            ring_moving = false;
+            wait = @min(wait, 6000);
+        }
         if (rebuild) continue;
         interrupted = try bars[0].p.back.waitEventTimeout(wait);
         wins.pull();

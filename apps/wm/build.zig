@@ -34,6 +34,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{
             .{ .name = "wayland", .module = b.createModule(.{ .root_source_file = scanner.result, .target = target, .optimize = optimize }) },
+            .{ .name = "ring", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_ring", .{}).path("src/ring.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
             .{ .name = "tokens", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_theme", .{}).path("src/tokens.zig") }) },
         },
     });
@@ -41,9 +42,9 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(b.addExecutable(.{ .name = "tamamo-wm", .root_module = mod }));
 
     const test_step = b.step("test", "");
-    for ([_][]const u8{ "src/tree.zig", "src/ring.zig", "src/kde_input.zig" }) |path| {
+    for ([_]std.Build.LazyPath{ b.path("src/tree.zig"), b.path("src/kde_input.zig"), b.dependency("tamamo_ring", .{}).path("src/ring.zig") }) |path| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
-            .root_source_file = b.path(path),
+            .root_source_file = path,
             .target = target,
             .optimize = optimize,
             .link_libc = true,

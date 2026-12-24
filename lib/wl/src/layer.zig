@@ -202,6 +202,12 @@ pub const Surface = struct {
     closed: bool = false,
     wake: ?*const fn () void = null,
 
+    pub fn releaseKeyboard(self: *Surface) void {
+        self.request(4, &.{.{ .u = 0 }});
+        var none_args = [_]Arg{.{ .u = 0 }};
+        _ = wl.marshal(self.surface, 6, null, wl.get_version(self.surface), 0, &none_args);
+    }
+
     fn configure(data: ?*anyopaque, _: *Proxy, serial: u32, w: u32, h: u32) callconv(.c) void {
         const self: *Surface = @ptrCast(@alignCast(data));
         self.serial = serial;
@@ -597,9 +603,9 @@ pub const Windows = struct {
     fn applyRing(self: *Windows, line: []const u8) !void {
         var it = std.mem.splitScalar(u8, line, '\t');
         _ = it.first();
-        var n: [4]i32 = undefined;
+        var n: [9]i32 = undefined;
         for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
-        var r: Ring = .{ .x = n[0], .y = n[1], .at = if (n[2] >= 0 and n[2] < 8) @intCast(n[2]) else null, .grab = n[3] != 0 };
+        var r: Ring = .{ .seq = n[0], .x = n[1], .y = n[2], .at = if (n[3] >= 0 and n[3] < 8) @intCast(n[3]) else null, .grab = n[4] != 0, .open = n[5] != 0, .appear = n[6], .fade = n[7], .linger = n[8] };
         for (&r.items) |*x| x.* = std.meta.stringToEnum(Ring.Item, it.next() orelse return error.Short) orelse .none;
         self.ring = r;
     }
@@ -776,10 +782,15 @@ fn copySlice(dst: []u8, src: []const u8) void {
 pub const Ring = struct {
     pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher };
 
+    seq: i32,
     x: i32,
     y: i32,
     at: ?usize,
     grab: bool,
+    open: bool,
+    appear: i32,
+    fade: i32,
+    linger: i32,
     items: [8]Item = @splat(.none),
 };
 
