@@ -610,6 +610,10 @@ pub const Windows = struct {
         self.command("exit", 0);
     }
 
+    pub fn paste(self: *Windows) void {
+        self.command("paste", 0);
+    }
+
     fn applyTabs(self: *Windows, line: []const u8) !void {
         if (self.tabs_n == max_tabs) return;
         var it = std.mem.splitScalar(u8, line, '\t');
@@ -810,7 +814,7 @@ pub const max_tabs = 16;
 pub const Tabs = struct { x: i32, y: i32, w: u32, at: u32, ids: [32]u32 = undefined, n: usize = 0 };
 
 pub const Ring = struct {
-    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher };
+    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history };
 
     seq: i32,
     x: i32,
@@ -827,7 +831,7 @@ pub const Ring = struct {
 pub const Switcher = struct { ids: [32]u32 = undefined, n: usize = 0, at: usize = 0 };
 
 pub const Ask = struct {
-    pub const Kind = enum { launcher, power };
+    pub const Kind = enum { launcher, power, clipboard };
 
     seq: u32 = 0,
     kind: Kind = .launcher,

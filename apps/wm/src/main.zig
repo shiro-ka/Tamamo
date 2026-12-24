@@ -214,6 +214,7 @@ const Seat = struct {
     armed: bool = false,
     picks: std.ArrayList(*Pick) = .empty,
     quiet: i128 = 0,
+    paste: i128 = 0,
     replayed: i128 = 0,
     wl_seat: ?*wl.Seat = null,
     typist: ?*zwp.VirtualKeyboardV1 = null,
@@ -301,7 +302,7 @@ const super_alt_shift: Mods = .{ .mod4 = true, .mod1 = true, .shift = true };
 const alt: Mods = .{ .mod1 = true };
 const alt_shift: Mods = .{ .mod1 = true, .shift = true };
 
-const Ask = enum { launcher, power };
+const Ask = enum { launcher, power, clipboard };
 
 const Bind = struct { u32, Mods, Action };
 const binds = [_]Bind{
@@ -326,6 +327,7 @@ const binds = [_]Bind{
     .{ 0xffeb, .{}, .tap },
     .{ 0xffec, .{}, .tap },
     .{ '/', super, .{ .ask = .launcher } },
+    .{ 'v', super, .{ .ask = .clipboard } },
     .{ 't', super, .{ .spawn = "tamamo-term" } },
     .{ 'f', super, .{ .spawn = "tamamo-files" } },
     .{ 0xff1b, super, .{ .key = "lock" } },
@@ -443,6 +445,10 @@ fn onCommand(line: []const u8) void {
     const id = std.fmt.parseInt(u32, it.next() orelse return, 10) catch return;
     if (std.mem.eql(u8, verb, "ring") or std.mem.eql(u8, verb, "rest")) {
         if (verb[1] == 'i') loadRing() else ring_rest = if (id == 0) 0 else nowNs() + 20 * std.time.ns_per_s;
+        return manager.?.manageDirty();
+    }
+    if (std.mem.eql(u8, verb, "paste")) {
+        for (seats.items) |s| s.paste = nowNs() + std.time.ns_per_s;
         return manager.?.manageDirty();
     }
     const w = for (windows.items) |x| {
@@ -962,6 +968,11 @@ fn runHold(s: *Seat) void {
 }
 
 fn afterRender() void {
+    for (seats.items) |s| if (s.paste != 0 and (!s.layer_focus or nowNs() > s.paste)) {
+        const fits = nowNs() <= s.paste;
+        s.paste = 0;
+        if (fits) doItem(s, .paste, s.focused) catch |err| std.log.err("paste: {}", .{err});
+    };
     for (seats.items) |s| if (s.hold) |*h| switch (h.phase) {
         .look => {
             h.phase = .ask;
@@ -1030,7 +1041,7 @@ fn onDone(cb: *wl.Callback, _: wl.Callback.Event, s: *Seat) void {
 fn itemAt(h: Hold, i: usize) ring.Item {
     const item = ring_set.items[i];
     return switch (item) {
-        .none, .launcher, .screenshot, .mute => item,
+        .none, .launcher, .screenshot, .mute, .history => item,
         .close => if (h.win == null) .none else item,
         else => if (h.win) |w| if (ring.pressFor(item, w.app_id.items) == null) .none else item else .none,
     };
@@ -1044,6 +1055,7 @@ fn doItem(s: *Seat, item: ring.Item, win: ?*Window) !void {
             manager.?.manageDirty();
         },
         .launcher => ask(.launcher),
+        .history => ask(.clipboard),
         .screenshot => spawn("/usr/libexec/tamamo-key screenshot-area"),
         .mute => spawn("/usr/libexec/tamamo-key volume-mute"),
         .copy, .paste, .cut, .undo => {

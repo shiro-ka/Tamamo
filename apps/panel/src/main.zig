@@ -8,6 +8,7 @@ const popup = @import("popup.zig");
 const tray_mod = @import("tray.zig");
 const widgets = @import("tamamo_widgets");
 const timer_mod = @import("timer.zig");
+const clip = @import("clip.zig");
 const config = @import("config.zig");
 const preview = @import("preview.zig");
 const notify = @import("notify.zig");
@@ -163,6 +164,7 @@ const Want = union(enum) {
     tray_menu: TrayMenu,
     switcher: usize,
     ring: RingAt,
+    clips: usize,
 };
 
 const RingAt = struct { seq: i32, bar: usize, x: i32, y: i32, grab: bool };
@@ -205,6 +207,11 @@ var cards_gen: u64 = 0;
 var cards_dirty = false;
 var notes_win: ?*popup.Popup = null;
 
+var clips: ?*clip.Clips = null;
+var clip_set: widgets.Clipboard = .{};
+var clip_bar: ?usize = null;
+var clip_at: usize = 0;
+var clip_query: [128]u8 = @splat(0);
 var timer: timer_mod.Timer = .{};
 var timer_win: ?*popup.Popup = null;
 var timer_at: [2]i32 = .{ 0, 0 };
@@ -784,6 +791,7 @@ fn sameWant(a: Want, b: Want) bool {
         .history => |l| b == .history and b.history == l,
         .switcher => |l| b == .switcher and b.switcher == l,
         .ring => |r| b == .ring and std.meta.eql(r, b.ring),
+        .clips => |l| b == .clips and b.clips == l,
         .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item == b.tray_menu.item and m.after == b.tray_menu.after,
     };
 }
@@ -850,6 +858,16 @@ fn syncPopup(shell: *layer.Shell) void {
                 .keyboard = if (r.grab) 1 else 0,
                 .click_through = true,
             }, &wakeLoop, true, 107);
+        },
+        .clips => |bi| {
+            clip_query = @splat(0);
+            clip_at = 0;
+            popup_win = popup.Popup.create(gpa, io, shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-clipboard",
+                .output = bars[bi].output,
+                .keyboard = 1,
+            }, &wakeLoop, true, 110);
         },
         .switcher => |bi| {
             popup_win = popup.Popup.create(gpa, io, shell, .{
@@ -1336,6 +1354,7 @@ fn ringLook(item: layer.Ring.Item) ?RingLook {
         .close => .{ .label = "閉じる", .icon = e.cross },
         .mute => .{ .label = "ミュート", .icon = e.sound_mute },
         .launcher => .{ .label = "起動メニュー", .icon = e.grid },
+        .history => .{ .label = "履歴", .icon = e.archive },
     };
 }
 
@@ -1409,7 +1428,14 @@ fn deskArea() [4]i32 {
 fn loadWidgets() void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    timer.set = widgets.load(arena.allocator(), io, home).timer;
+    const all = widgets.load(arena.allocator(), io, home);
+    timer.set = all.timer;
+    clip_set = all.clipboard;
+    if (clips) |k| k.keep = @max(1, clip_set.keep);
+    if (clips) |k| {
+        k.on.store(clip_set.on, .release);
+        if (!clip_set.on) k.forget(null);
+    }
 }
 
 fn saveWidgets() void {
@@ -1466,6 +1492,128 @@ fn ringTimer() void {
     const text = std.fmt.bufPrint(&buf, "notify-send -a タイマー -i alarm-symbolic 時間です {d}分たちました", .{@divTrunc(timer.whole + 30 * std.time.ns_per_s, 60 * std.time.ns_per_s)}) catch return;
     pins.launch(io, .{ .id = "timer", .path = "", .exec = text });
     if (timer.set.sound) pins.launch(io, .{ .id = "timer", .path = "", .exec = "pw-play /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga" });
+}
+
+fn clipRow(it: *const clip.Item, idx: usize, on: bool) enum { none, choose, remove } {
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = it.id, .expand = .horizontal, .background = true, .style = if (on) .highlight else .control, .corners = .all(6), .margin = .{ .y = 2, .h = 2, .w = 4 } });
+    defer row.deinit();
+    if (dvui.buttonIcon(@src(), "消す", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(6), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) return .remove;
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .horizontal, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 10, .y = 8, .w = 6, .h = 8 }, .corners = .all(6) });
+    bw.processEvents();
+    bw.drawBackground();
+    const font = dvui.themeGet().font_body.withSize(14);
+    if (it.text()) |t| {
+        const trimmed = std.mem.trim(u8, t, " \t\r\n");
+        var lines = std.mem.splitScalar(u8, trimmed, '\n');
+        var column = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+        defer column.deinit();
+        var n: usize = 0;
+        while (lines.next()) |line| : (n += 1) {
+            if (n == 3) break;
+            const raw = std.mem.trim(u8, line, " \t\r");
+            const shown_line = if (std.mem.startsWith(u8, raw, "file://")) path: {
+                const copy = dvui.currentWindow().arena().dupe(u8, raw["file://".len..]) catch break :path raw;
+                break :path std.Uri.percentDecodeInPlace(copy);
+            } else raw;
+            var end = @min(shown_line.len, 240);
+            while (end > 0 and end < shown_line.len and shown_line[end] & 0xC0 == 0x80) end -= 1;
+            if (std.unicode.utf8ValidateSlice(shown_line[0..end])) dvui.labelNoFmt(@src(), shown_line[0..end], .{}, .{ .id_extra = n, .padding = .{}, .font = font, .expand = .horizontal, .style = if (on) .highlight else .control });
+        }
+    } else if (it.image()) |bytes| {
+        var name: [32]u8 = undefined;
+        const source: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes, .name = std.fmt.bufPrint(&name, "clip{d}", .{it.id}) catch "clip" } };
+        const real = dvui.imageSize(source) catch dvui.Size{ .w = 1, .h = 1 };
+        const part = @min(1, @min(380 / @max(1, real.w), 90 / @max(1, real.h)));
+        const size: dvui.Size = .{ .w = real.w * part, .h = real.h * part };
+        _ = dvui.image(@src(), .{ .source = source, .shrink = .ratio }, .{ .min_size_content = size, .max_size_content = .size(size) });
+    }
+    const click = bw.clicked();
+    bw.deinit();
+    _ = idx;
+    return if (click) .choose else .none;
+}
+
+fn clipsFrame() bool {
+    const k = clips orelse return false;
+    var keep = true;
+    var chosen: ?u64 = null;
+    var removed: ?u64 = null;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var step: i32 = 0;
+    var enter = false;
+    var delete = false;
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .key or e.evt.key.action == .up) continue;
+        switch (e.evt.key.code) {
+            .up => step -= 1,
+            .down => step += 1,
+            .enter, .kp_enter => enter = true,
+            .delete => delete = true,
+            .escape => keep = false,
+            else => continue,
+        }
+        e.handled = true;
+    }
+    const fonts = noteFonts();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(8), .padding = .all(8), .min_size_content = .{ .w = 460, .h = 480 }, .max_size_content = .{ .w = 460, .h = 480 } });
+    var forget = false;
+    {
+        var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
+        defer head.deinit();
+        forget = dvui.button(@src(), "全部消す", .{ .draw_focus = false }, .{ .font = fonts[1], .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 } });
+        var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = clip_query[0 .. clip_query.len - 1] }, .placeholder = "コピーしたものから探す" }, .{ .expand = .horizontal });
+        if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
+        if (te.text_changed) clip_at = 0;
+        te.deinit();
+    }
+    const q = std.mem.sliceTo(&clip_query, 0);
+    {
+        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+        defer scroll.deinit();
+        k.lock();
+        defer k.unlock();
+        var total: usize = 0;
+        for (k.items.items) |*it| {
+            if (clipFits(it, q)) total += 1;
+        }
+        if (total == 0) dvui.labelNoFmt(@src(), if (q.len > 0) "見つかりません" else "まだ何もコピーしていません", .{}, .{ .gravity_x = 0.5, .margin = .{ .y = 20 } });
+        if (total > 0) clip_at = @intCast(std.math.clamp(@as(i64, @intCast(clip_at)) + step, 0, @as(i64, @intCast(total - 1))));
+        var i: usize = 0;
+        for (k.items.items) |*it| {
+            if (!clipFits(it, q)) continue;
+            const on = i == clip_at;
+            var holder = dvui.box(@src(), .{}, .{ .id_extra = it.id, .expand = .horizontal });
+            switch (clipRow(it, i, on)) {
+                .none => {},
+                .choose => chosen = it.id,
+                .remove => removed = it.id,
+            }
+            if (on and step != 0) dvui.scrollTo(.{ .screen_rect = holder.data().rectScale().r });
+            holder.deinit();
+            if (on and enter) chosen = it.id;
+            if (on and delete) removed = it.id;
+            i += 1;
+        }
+    }
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+    for (dvui.events()) |*e| {
+        if (!e.handled and e.evt == .mouse and e.evt.mouse.action == .press and !inside.contains(e.evt.mouse.p)) keep = false;
+    }
+    if (forget) k.forget(null);
+    if (removed) |id| k.forget(id);
+    if (chosen) |id| {
+        k.choose(id);
+        keep = false;
+    }
+    return keep;
+}
+
+fn clipFits(it: *const clip.Item, q: []const u8) bool {
+    if (q.len == 0) return true;
+    return std.ascii.findIgnoreCase(it.text() orelse return false, q) != null;
 }
 
 fn dropTabs(from: usize) void {
@@ -1583,6 +1731,16 @@ fn answer(wins: *layer.Windows) void {
     } else if (switch_since == 0) switch_since = nowNs();
     if (!wins.ask.waiting) return;
     wins.ask.waiting = false;
+    if (wins.ask.kind == .clipboard) {
+        const shown_now = clip_bar != null;
+        menu = null;
+        tray_menu = null;
+        history = null;
+        launcher = null;
+        if (clips != null and clip_set.on) clip_bar = if (shown_now) null else barAt(wins.ask.x, wins.ask.y);
+        return;
+    }
+    clip_bar = null;
     const wants_power = wins.ask.kind == .power;
     const open = launcher != null and power_view == wants_power;
     menu = null;
@@ -1807,7 +1965,8 @@ fn currentWant() Want {
         }
         return .none;
     }
-    if (launcher != null or menu != null or history != null) held = null;
+    if (launcher != null or menu != null or history != null or clip_bar != null) held = null;
+    if (clip_bar) |l| return .{ .clips = l };
     if (history) |l| return .{ .history = l };
     if (launcher) |l| return .{ .launcher = l };
     if (menu) |m| return .{ .menu = m };
@@ -1882,6 +2041,7 @@ fn destroyAll() void {
     menu = null;
     history = null;
     launcher = null;
+    clip_bar = null;
     tray_menu = null;
     for (bars[0..bar_n]) |b| b.p.destroy(gpa);
     bar_n = 0;
@@ -1917,6 +2077,8 @@ pub fn main(init: std.process.Init) !void {
     set = loaded.?.settings;
     pinned = pins.load(gpa, init.io, home, set.pins);
     loadWidgets();
+    if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.keep), &wakeLoop);
+    if (clips) |k| k.on.store(clip_set.on, .release);
     {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -2125,6 +2287,10 @@ pub fn main(init: std.process.Init) !void {
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
                 .switcher => switcherFrame(&wins),
+                .clips => if (!clipsFrame()) {
+                    clip_bar = null;
+                    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+                },
                 .ring => |r| ringFrame(&wins, r),
                 .none => {},
             }
@@ -2134,6 +2300,7 @@ pub fn main(init: std.process.Init) !void {
                 menu = null;
                 launcher = null;
                 history = null;
+                clip_bar = null;
                 tray_menu = null;
                 for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
             }
@@ -2150,6 +2317,7 @@ pub fn main(init: std.process.Init) !void {
         wins.pull();
         answer(&wins);
         const had = tab_n;
+        if (clips) |k| if (k.takePlaced() and clip_set.paste) wins.paste();
         syncTabs(&shell, &wins);
         const had_timer = timer_win != null;
         syncTimer(&shell, &wins);

@@ -16,6 +16,7 @@ fn store(gpa: std.mem.Allocator) void {
     var now = widgets.load(arena.allocator(), dvui.io, home());
     now.timer.on = set.?.timer.on;
     now.timer.sound = set.?.timer.sound;
+    now.clipboard = set.?.clipboard;
     widgets.save(arena.allocator(), dvui.io, home(), now) catch run.say("設定を保存できませんでした");
 }
 
@@ -28,7 +29,22 @@ pub fn frame(gpa: std.mem.Allocator) void {
     const t = &set.?.timer;
     ui.heading("水槽の前に置くもの", 0);
     if (ui.check("タイマー", 0, &t.on)) store(gpa);
-    if (!t.on) return;
-    ui.note("何もない所を押したまま動かすと、置く場所を変えられます。時間は、ホイールで1分ずつ変わります。", 0);
-    if (ui.check("時間が来たら音を鳴らす", 1, &t.sound)) store(gpa);
+    if (t.on) {
+        ui.note("何もない所を押したまま動かすと、場所を変えられます。時間は、ホイールで1分ずつ変わります。", 0);
+        if (ui.check("時間が来たら音を鳴らす", 1, &t.sound)) store(gpa);
+    }
+
+    const k = &set.?.clipboard;
+    ui.heading("クリップボードの履歴", 1);
+    if (ui.check("コピーしたものを覚えて、Super+V で選ぶ", 2, &k.on)) store(gpa);
+    if (!k.on) return;
+    ui.note("電源を切るかログアウトすると消えます。パスワード管理のアプリが秘密の印を付けたものは、覚えません。", 1);
+    if (ui.check("選んだら、そのまま貼り付ける", 3, &k.paste)) store(gpa);
+    var r = ui.row("覚える数", 4);
+    defer r.deinit();
+    var f: f32 = @floatFromInt(k.keep);
+    if (dvui.sliderEntry(@src(), "{d:0.0}", .{ .value = &f, .min = 10, .max = 200, .interval = 10 }, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
+        k.keep = @intFromFloat(@round(std.math.clamp(f, 10, 200)));
+        store(gpa);
+    }
 }

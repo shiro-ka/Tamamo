@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher };
+pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history };
 pub const Mod = enum { shift, ctrl, alt, super };
 pub const Trigger = struct { both: bool = false, button: ?u32 = null, key: ?u32 = null, mods: []const Mod = &.{} };
 

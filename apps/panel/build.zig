@@ -58,7 +58,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize }) },
         },
     }) })).step);
-    for ([_][]const u8{ "src/notify.zig", "src/tray.zig", "src/watcher.zig", "src/preview.zig" }) |file| {
+    for ([_][]const u8{ "src/notify.zig", "src/tray.zig", "src/watcher.zig", "src/preview.zig", "src/clip.zig" }) |file| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = target,

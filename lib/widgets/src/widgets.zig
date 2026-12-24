@@ -8,8 +8,11 @@ pub const Timer = struct {
     sound: bool = true,
 };
 
+pub const Clipboard = struct { on: bool = true, keep: u16 = 50, paste: bool = true };
+
 pub const Settings = struct {
     timer: Timer = .{},
+    clipboard: Clipboard = .{},
 };
 
 pub fn pathOf(a: std.mem.Allocator, home: []const u8) ![]const u8 {
