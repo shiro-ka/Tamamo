@@ -2,7 +2,7 @@
 
 set -ouex pipefail
 
-cp -avf /ctx-system/. /
+cp -rvf --preserve=mode,links,timestamps /ctx-system/. /
 install -Dm644 /ctx-cosign.pub /etc/pki/containers/tamamo.pub
 
 firefox=()

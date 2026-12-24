@@ -46,6 +46,7 @@ pub fn Field(comptime c: type) type {
                 self.clear();
                 return .changed;
             }
+            if (k.mod & (c.SDL_KMOD_GUI | c.SDL_KMOD_LALT) != 0) return .none;
             const ch: u32 = switch (k.key) {
                 c.SDLK_KP_0 => '0',
                 c.SDLK_KP_1...c.SDLK_KP_9 => '1' + (k.key - c.SDLK_KP_1),

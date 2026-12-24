@@ -72,7 +72,6 @@ case $1 in
         systemctl "$1" ;;
     lock)
         case $XDG_CURRENT_DESKTOP in *KDE*) exec busctl --user call org.freedesktop.ScreenSaver /ScreenSaver org.freedesktop.ScreenSaver Lock ;; esac
-        pidof -q tamamo-lock swaylock && exit 0
         tamamo-lock && exit 0
-        exec swaylock -f -c 0a293d --font "Noto Sans CJK JP" --ring-color 45bcd3 --key-hl-color ffffff --inside-color 10172a --line-uses-inside ;;
+        exec swaylock -f -c 0a293d --font "Noto Sans CJK JP" --ring-color 43bdd3 --key-hl-color ffffff --inside-color 11172b --line-uses-inside ;;
 esac

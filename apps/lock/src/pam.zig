@@ -19,19 +19,25 @@ fn answer(n: c_int, messages: [*]const *const Message, out: *?[*]Response, data:
     const list: [*]Response = @ptrCast(@alignCast(std.c.calloc(count, @sizeOf(Response)) orelse return failed));
     for (0..count) |i| switch (messages[i].style) {
         echo_off => {
-            const copy: [*]u8 = @ptrCast(std.c.malloc(secret.len + 1) orelse return failed);
+            const copy: [*]u8 = @ptrCast(std.c.malloc(secret.len + 1) orelse return drop(list, i, secret.len));
             @memcpy(copy[0..secret.len], secret.*);
             copy[secret.len] = 0;
             list[i].text = copy[0..secret.len :0].ptr;
         },
-        echo_on => {
-            std.c.free(@ptrCast(list));
-            return failed;
-        },
+        echo_on => return drop(list, i, secret.len),
         else => {},
     };
     out.* = list;
     return success;
+}
+
+fn drop(list: [*]Response, n: usize, len: usize) c_int {
+    for (list[0..n]) |r| if (r.text) |t| {
+        std.crypto.secureZero(u8, t[0..len]);
+        std.c.free(@ptrCast(t));
+    };
+    std.c.free(@ptrCast(list));
+    return failed;
 }
 
 pub const Result = enum { ok, wrong, broken };
@@ -51,7 +57,7 @@ pub fn check(user: [*:0]const u8, secret: [:0]const u8) Result {
     _ = end(h, rc);
     return switch (rc) {
         success => .ok,
-        4, 26, 28 => .broken,
-        else => .wrong,
+        7, 10, 11 => .wrong,
+        else => .broken,
     };
 }

@@ -45,9 +45,10 @@ pub fn main(init: std.process.Init) !u8 {
     if (watcher < 0) return 1;
     if (watcher > 0) {
         _ = linux.close(pipe[1]);
-        var byte: [1]u8 = undefined;
-        const rc = linux.read(pipe[0], &byte, 1);
-        return if (linux.errno(rc) == .SUCCESS and rc == 1) 0 else 1;
+        if (heard(pipe[0], patience_ms)) return 0;
+        _ = std.c.kill(-watcher, .KILL);
+        _ = std.c.kill(watcher, .KILL);
+        return 1;
     }
     _ = std.c.setsid();
     _ = linux.close(pipe[0]);
@@ -66,10 +67,9 @@ pub fn main(init: std.process.Init) !u8 {
             std.c._exit(code);
         }
         _ = linux.close(ready[1]);
-        var byte: [1]u8 = undefined;
-        const rc = linux.read(ready[0], &byte, 1);
+        const locked = heard(ready[0], -1);
         _ = linux.close(ready[0]);
-        if (linux.errno(rc) == .SUCCESS and rc == 1 and !told) {
+        if (locked and !told) {
             told = true;
             _ = linux.write(pipe[1], "1", 1);
         }
@@ -84,12 +84,40 @@ pub fn main(init: std.process.Init) !u8 {
         if (!told) return 1;
         fast = if (seconds() - began < 5) fast + 1 else 0;
         if (fast >= 3) {
-            const argv = [_:null]?[*:0]const u8{ "/usr/bin/swaylock", "-c", "0a293d", null };
-            _ = std.c.execve("/usr/bin/swaylock", &argv, std.c.environ);
-            return 1;
+            if (standIn()) return 0;
+            fast = 0;
+            io.sleep(.fromMilliseconds(1000), .awake) catch {};
         }
         io.sleep(.fromMilliseconds(200), .awake) catch {};
     }
+}
+
+const patience_ms = 4000;
+
+fn heard(fd: i32, ms: i32) bool {
+    var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+    while (true) {
+        const rc = linux.poll(&p, 1, ms);
+        if (linux.errno(rc) == .INTR) continue;
+        if (linux.errno(rc) != .SUCCESS or rc == 0) return false;
+        var byte: [1]u8 = undefined;
+        const n = linux.read(fd, &byte, 1);
+        if (linux.errno(n) == .INTR) continue;
+        return linux.errno(n) == .SUCCESS and n == 1;
+    }
+}
+
+fn standIn() bool {
+    const child = std.c.fork();
+    if (child < 0) return false;
+    if (child == 0) {
+        const argv = [_:null]?[*:0]const u8{ "/usr/bin/swaylock", "-c", "0a293d", null };
+        _ = std.c.execve("/usr/bin/swaylock", &argv, std.c.environ);
+        std.c._exit(1);
+    }
+    var status: c_int = 0;
+    while (std.c.waitpid(child, &status, 0) < 0) {}
+    return status == 0;
 }
 
 fn seconds() i64 {
@@ -114,8 +142,8 @@ fn show(ready: i32) !u8 {
     const display = c.SDL_GetPointerProperty(c.SDL_GetGlobalProperties(), c.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return error.NoWayland;
     wake_type = c.SDL_RegisterEvents(1);
     var lock: layer.Lock = undefined;
-    if (!lock.start(display)) return error.NoLock;
-    addScreens(&lock);
+    if (!lock.start(display, &wake)) return error.NoLock;
+    try addScreens(&lock);
     var told = false;
     while (true) {
         if (lock.finished) return refused;
@@ -130,10 +158,7 @@ fn show(ready: i32) !u8 {
             draw();
             _ = try s.win.end(.{});
         }
-        if (now() == .ok) {
-            lock.unlock();
-            return opened;
-        }
+        if (now() == .ok and lock.locked) return if (lock.unlock()) opened else 1;
         var e: c.SDL_Event = undefined;
         if (!c.SDL_WaitEventTimeout(&e, untilNextMinute())) {
             if (now() == .wrong or now() == .broken) state.store(@backingInt(State.typing), .release);
@@ -148,7 +173,7 @@ fn show(ready: i32) !u8 {
         }
         if (changed) {
             dropScreens();
-            addScreens(&lock);
+            try addScreens(&lock);
         }
     }
 }
@@ -198,7 +223,7 @@ fn judge() void {
     wake();
 }
 
-fn addScreens(lock: *layer.Lock) void {
+fn addScreens(lock: *layer.Lock) !void {
     var count: c_int = 0;
     const ids = c.SDL_GetDisplays(&count) orelse return;
     defer c.SDL_free(ids);
@@ -208,6 +233,7 @@ fn addScreens(lock: *layer.Lock) void {
         screens[screen_n] = addScreen(lock, output, i) catch continue;
         screen_n += 1;
     }
+    if (count > 0 and screen_n == 0) return error.NoSurface;
 }
 
 fn addScreen(lock: *layer.Lock, output: *anyopaque, i: usize) !*Screen {
@@ -223,6 +249,7 @@ fn addScreen(lock: *layer.Lock, output: *anyopaque, i: usize) !*Screen {
     errdefer c.SDL_DestroyWindow(s.window);
     const surface = c.SDL_GetPointerProperty(c.SDL_GetWindowProperties(s.window), c.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null) orelse return error.Sdl;
     if (!lock.wrap(surface, output, &s.surf)) return error.NoSurface;
+    errdefer s.surf.destroy();
     if (s.surf.ack()) |size| _ = c.SDL_SetWindowSize(s.window, @intCast(size[0]), @intCast(size[1]));
     s.renderer = c.SDL_CreateRenderer(s.window, null) orelse return error.Sdl;
     const pma = c.SDL_ComposeCustomBlendMode(c.SDL_BLENDFACTOR_ONE, c.SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, c.SDL_BLENDOPERATION_ADD, c.SDL_BLENDFACTOR_ONE, c.SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, c.SDL_BLENDOPERATION_ADD);
@@ -251,7 +278,7 @@ const days = [_][]const u8{ "日", "月", "火", "水", "木", "金", "土" };
 
 fn draw() void {
     const t = dvui.themeGet();
-    var all = dvui.box(@src(), .{}, .{ .expand = .both, .background = true, .color_fill = .{ .color = .{ .r = 0x0a, .g = 0x29, .b = 0x3d } }, .corners = .all(0) });
+    var all = dvui.box(@src(), .{}, .{ .expand = .both, .background = true, .color_fill = .{ .color = tamamo_theme.current.water }, .corners = .all(0) });
     defer all.deinit();
     var column = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
     defer column.deinit();

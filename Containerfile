@@ -51,7 +51,8 @@ RUN set -eu; \
     /opt/zig/zig build -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
     for a in edit files lock monitor panel settings store tank term view; do \
         cd /src/apps/$a; \
-        /opt/zig/zig build -fsys=sdl3 -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \
+        if [ $a = lock ]; then o=ReleaseSafe; else o=ReleaseFast; fi; \
+        /opt/zig/zig build -fsys=sdl3 -Doptimize=$o -Dcpu=x86_64_v3 --prefix /out; \
     done
 
 # Base Image

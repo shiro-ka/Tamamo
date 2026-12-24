@@ -1,14 +1,35 @@
 #!/bin/sh
 key=/usr/libexec/tamamo-key
-while [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
+
+here() {
+    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && kill -0 "$PPID" 2>/dev/null
+}
+
+keep() {
+    short=0
+    while here; do
+        began=$(date +%s)
+        "$@"
+        if [ $(($(date +%s) - began)) -lt 5 ]; then short=$((short + 1)); else short=0; fi
+        [ "$short" -eq 5 ] && notify-send -a Tamamo -u critical "ロックの見張りが動いていません" "放置やスリープのときに、画面がロックされないことがあります"
+        sleep 1
+    done
+}
+
+watch() {
     set -- $(tamamo-settings --idle 2>/dev/null)
     lock=${1:-900}
     off=${2:-930}
     sleep=${3:-0}
-    set --
+    set -- timeout 86400 true
     [ "$lock" -gt 0 ] && set -- "$@" timeout "$lock" "$key lock"
     [ "$off" -gt 0 ] && set -- "$@" timeout "$off" 'wlopm --off "*"' resume "$key wake"
     [ "$sleep" -gt 0 ] && set -- "$@" timeout "$sleep" "$key suspend"
-    swayidle -w "$@" before-sleep "$key lock"
+    swayidle -w "$@"
+}
+
+keep swayidle -w lock "$key lock" before-sleep "$key lock" &
+while here; do
+    watch
     sleep 1
 done
