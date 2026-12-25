@@ -29,6 +29,9 @@ pub const Api = struct {
     flatpak_transaction_add_uninstall: *const fn (*Transaction, [*:0]const u8, ?*?*GError) callconv(.c) c_int,
     flatpak_transaction_run: *const fn (*Transaction, ?*Cancel, ?*?*GError) callconv(.c) c_int,
     flatpak_transaction_operation_get_download_size: *const fn (*Operation) callconv(.c) u64,
+    g_network_address_new: *const fn ([*:0]const u8, u16) callconv(.c) *anyopaque,
+    g_network_monitor_get_default: *const fn () callconv(.c) *anyopaque,
+    g_network_monitor_can_reach: *const fn (*anyopaque, *anyopaque, ?*Cancel, ?*?*GError) callconv(.c) c_int,
     flatpak_transaction_progress_get_progress: *const fn (*Progress) callconv(.c) c_int,
     flatpak_transaction_progress_set_update_frequency: *const fn (*Progress, c_uint) callconv(.c) void,
 
@@ -46,6 +49,7 @@ const libs = [_]struct { name: [:0]const u8, prefix: []const u8 }{
     .{ .name = "libgobject-2.0.so.0", .prefix = "g_object_" },
     .{ .name = "libgobject-2.0.so.0", .prefix = "g_signal_" },
     .{ .name = "libgio-2.0.so.0", .prefix = "g_cancellable_" },
+    .{ .name = "libgio-2.0.so.0", .prefix = "g_network_" },
     .{ .name = "libglib-2.0.so.0", .prefix = "g_" },
 };
 

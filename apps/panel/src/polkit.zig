@@ -74,9 +74,12 @@ pub const Agent = struct {
         return self;
     }
 
-    fn onOwner(_: ?*Msg, data: ?*anyopaque, _: ?*Err) callconv(.c) c_int {
+    fn onOwner(msg: ?*Msg, data: ?*anyopaque, _: ?*Err) callconv(.c) c_int {
         const self: *Agent = @ptrCast(@alignCast(data));
-        self.registered = false;
+        const m = msg orelse return 0;
+        for (0..2) |_| _ = self.readText(m) orelse return 0;
+        const owner = self.readText(m) orelse return 0;
+        if (owner.len > 0) self.registered = false;
         return 0;
     }
 
@@ -364,7 +367,10 @@ pub const Agent = struct {
     fn run(self: *Agent) void {
         while (true) {
             while (self.sd.process(self.bus, null) > 0) {}
-            if (!self.registered) self.registered = self.register();
+            if (!self.registered and self.register()) {
+                self.registered = true;
+                continue;
+            }
             _ = self.sd.flush(self.bus);
             var fds = [3]linux.pollfd{
                 .{ .fd = self.sd.get_fd(self.bus), .events = @intCast(self.sd.get_events(self.bus)), .revents = 0 },

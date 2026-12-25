@@ -139,12 +139,19 @@ pub const Work = struct {
         }
     }
 
+    fn canReach() bool {
+        const at = api.g_network_address_new("dl.flathub.org", 443);
+        defer api.g_object_unref(at);
+        return api.g_network_monitor_can_reach(api.g_network_monitor_get_default(), at, null, null) != 0;
+    }
+
     fn refresh(self: *Work, updates: bool) void {
         const inst = api.flatpak_installation_new_system(null, null) orelse return;
         defer api.g_object_unref(inst);
         const list = api.flatpak_installation_list_installed_refs(inst, null, null) orelse return;
         defer api.g_ptr_array_unref(list);
         var err: ?*fp.GError = null;
+        const reach = !updates or canReach();
         const newer = if (updates) api.flatpak_installation_list_installed_refs_for_update(inst, null, &err) else null;
         defer if (err) |e| api.g_error_free(e);
         defer if (newer) |n| api.g_ptr_array_unref(n);
@@ -191,7 +198,7 @@ pub const Work = struct {
         self.parts = parts;
         if (updates) {
             self.checked = true;
-            self.check_failed = newer == null;
+            self.check_failed = newer == null or !reach;
         }
         self.version += 1;
         self.unlock();
