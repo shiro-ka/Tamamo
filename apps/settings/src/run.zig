@@ -127,7 +127,7 @@ fn loop() void {
 pub const Got = struct { ok: bool, text: []const u8 };
 
 pub fn capture(argv: []const []const u8) Got {
-    const r = std.process.run(gpa, io, .{ .argv = argv, .stdout_limit = .limited(8 << 20) }) catch return .{ .ok = false, .text = "" };
+    const r = std.process.run(gpa, io, .{ .argv = argv, .stdout_limit = .limited(8 << 20), .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } } }) catch return .{ .ok = false, .text = "" };
     gpa.free(r.stderr);
     return .{ .ok = r.term == .exited and r.term.exited == 0, .text = r.stdout };
 }
@@ -239,7 +239,7 @@ fn runStep(a: std.mem.Allocator, s: Step) bool {
         .argv = s.argv,
         .stdin = if (s.input != null) .pipe else .ignore,
         .stdout = if (s.once != null) .pipe else .ignore,
-        .stderr = if (s.once != null) .ignore else .pipe,
+        .stderr = .pipe,
     }) catch |err| {
         say(@errorName(err));
         return false;
@@ -271,6 +271,18 @@ fn runStep(a: std.mem.Allocator, s: Step) bool {
             say(o.otherwise);
             return false;
         };
+    }
+    if (s.once != null) {
+        out.clearRetainingCapacity();
+        out.appendSlice(a, "つながりませんでした。\n") catch {};
+        const start_n = out.items.len;
+        while (out.items.len < 4096) {
+            const rc = linux.read(child.stderr.?.handle, &buf, buf.len);
+            if (linux.errno(rc) == .INTR) continue;
+            if (linux.errno(rc) != .SUCCESS or rc == 0) break;
+            out.appendSlice(a, buf[0..rc]) catch break;
+        }
+        if (std.mem.startsWith(u8, out.items[start_n..], "Error: ")) out.replaceRangeAssumeCapacity(start_n, "Error: ".len, "");
     }
     const term = child.wait(io) catch return false;
     if (term == .exited and term.exited == 0) return true;

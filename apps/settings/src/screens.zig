@@ -68,7 +68,7 @@ var picked: usize = 0;
 var trying_until: i128 = 0;
 var applying: std.atomic.Value(bool) = .init(false);
 var guard: std.atomic.Value(i32) = .init(-1);
-var drag: ?struct { i: usize, dx: f32, dy: f32 } = null;
+var drag: ?struct { i: usize, dx: f32, dy: f32, moved: bool = false } = null;
 var frozen: ?struct { x: f32, y: f32, k: f32 } = null;
 
 fn parse(a: std.mem.Allocator, text: []const u8) ![]Screen {
@@ -151,6 +151,32 @@ fn sameScreen(s: *const Screen, v: Saved) bool {
     return std.mem.eql(u8, s.name, v.name);
 }
 
+fn savedFor(now: []const Screen, all: []const Saved, i: usize) ?Saved {
+    const s = &now[i];
+    for (all) |v| if (sameScreen(s, v) and std.mem.eql(u8, s.name, v.name)) return v;
+    return for (all) |v| {
+        if (!sameScreen(s, v)) continue;
+        const taken = for (now, 0..) |*o, j| {
+            if (j != i and sameScreen(o, v) and std.mem.eql(u8, o.name, v.name)) break true;
+        } else false;
+        if (!taken) break v;
+    } else null;
+}
+
+test "two screens of the same kind keep their own places" {
+    const t = std.testing;
+    const now = [_]Screen{
+        .{ .name = "DP-1", .about = "same", .modes = &.{}, .on = true },
+        .{ .name = "DP-2", .about = "same", .modes = &.{}, .on = true },
+    };
+    const all = [_]Saved{ .{ .name = "DP-1", .about = "same", .x = 0 }, .{ .name = "DP-2", .about = "same", .x = 1920 } };
+    try t.expectEqual(0, savedFor(&now, &all, 0).?.x);
+    try t.expectEqual(1920, savedFor(&now, &all, 1).?.x);
+    const moved = [_]Screen{.{ .name = "HDMI-A-1", .about = "same", .modes = &.{}, .on = true }};
+    try t.expectEqualStrings("DP-1", savedFor(&moved, &all, 0).?.name);
+    try t.expectEqual(null, savedFor(&now, all[0..1], 1));
+}
+
 fn save(a: std.mem.Allocator, io: std.Io) !void {
     var out: std.ArrayList(Saved) = .empty;
     for (screens) |s| {
@@ -209,10 +235,8 @@ pub fn restore(gpa: std.mem.Allocator, io: std.Io) !void {
         const wanted = if (known) own.screens else fromKde(a, io, now) catch &.{};
         var any_on = false;
         var differs = false;
-        for (now) |*s| {
-            const v = for (wanted) |v| {
-                if (sameScreen(s, v)) break v;
-            } else {
+        for (now, 0..) |*s, at| {
+            const v = savedFor(now, wanted, at) orelse {
                 any_on = any_on or s.on;
                 continue;
             };
@@ -368,9 +392,58 @@ fn normalize() void {
     };
 }
 
+fn touches(a: *const Screen, b: *const Screen) bool {
+    const p = a.size();
+    const q = b.size();
+    const across = @min(a.x + p[0], b.x + q[0]) - @max(a.x, b.x);
+    const down = @min(a.y + p[1], b.y + q[1]) - @max(a.y, b.y);
+    return @min(across, down) >= -1 and @min(across, down) <= 1 and @max(across, down) > 1;
+}
+
+fn stray() ?usize {
+    var linked: [max_screens]bool = @splat(false);
+    var first: ?usize = null;
+    for (screens, 0..) |*s, i| if (s.on) {
+        if (first == null) {
+            first = i;
+            linked[i] = true;
+        } else if (overlaps(i, s.x, s.y)) return i;
+    };
+    for (screens) |_| for (screens, 0..) |*s, i| {
+        if (!s.on or linked[i]) continue;
+        for (screens, 0..) |*o, j| if (linked[j] and touches(s, o)) {
+            linked[i] = true;
+        };
+    };
+    for (screens, 0..) |*s, i| if (s.on and !linked[i]) return i;
+    return null;
+}
+
 fn resettle() void {
-    for (1..screens.len) |i| settle(i);
+    for (0..screens.len) |_| settle(stray() orelse break);
+    if (stray() != null) for (1..screens.len) |i| settle(i);
     normalize();
+}
+
+test "screens that already sit together are left alone" {
+    const t = std.testing;
+    var all = [_]Screen{
+        .{ .name = "A", .about = "", .modes = &.{}, .on = true, .w = 1920, .h = 1080 },
+        .{ .name = "B", .about = "", .modes = &.{}, .on = true, .w = 1920, .h = 1080, .x = 1920, .y = 100 },
+        .{ .name = "C", .about = "", .modes = &.{}, .on = true, .w = 1920, .h = 1080, .x = 3840, .y = 40 },
+    };
+    screens = &all;
+    defer screens = &.{};
+    resettle();
+    try t.expectEqual(100, all[1].y);
+    try t.expectEqual(40, all[2].y);
+    all[2].x = 9000;
+    resettle();
+    try t.expectEqual(3840, all[2].x);
+    try t.expectEqual(100, all[1].y);
+    all[2].x = 3000;
+    resettle();
+    try t.expectEqual(null, stray());
 }
 
 fn map() void {
@@ -409,6 +482,9 @@ fn map() void {
             if (!dvui.captured(box.data().id)) continue;
             e.handle(@src(), box.data());
             const s = &screens[d.i];
+            const from = rectOf(s, f);
+            if (!d.moved and @abs(m.p.x - d.dx - from.x) + @abs(m.p.y - d.dy - from.y) < 4 * rs.s) continue;
+            drag.?.moved = true;
             s.x = @intFromFloat(@round((m.p.x - d.dx - f.x) / f.k));
             s.y = @intFromFloat(@round((m.p.y - d.dy - f.y) / f.k));
             edited = true;
@@ -416,8 +492,10 @@ fn map() void {
         } else if (m.action == .release and m.button == .left and drag != null) {
             e.handle(@src(), box.data());
             dvui.captureMouse(null, e.num);
-            settle(drag.?.i);
-            normalize();
+            if (drag.?.moved) {
+                settle(drag.?.i);
+                normalize();
+            }
             drag = null;
             dvui.refresh(null, @src(), box.data().id);
         }
