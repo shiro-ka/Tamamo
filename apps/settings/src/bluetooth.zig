@@ -109,7 +109,7 @@ fn known(a: std.mem.Allocator, d: Device, idx: usize) void {
     if (dvui.button(@src(), if (d.connected) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
         run.act(&.{ "bluetoothctl", if (d.connected) "disconnect" else "connect", d.mac });
     }
-    if (tamamo_theme.pressTwice(@src(), d.mac, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "bluetoothctl", "remove", d.mac });
+    if (tamamo_theme.ui.pressTwice(@src(), d.mac, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "bluetoothctl", "remove", d.mac });
     var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
     defer box.deinit();
     dvui.labelNoFmt(@src(), d.name, .{}, .{ .padding = .{} });

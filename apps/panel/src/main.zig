@@ -1372,7 +1372,7 @@ fn historyFrame() bool {
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer head.deinit();
-        if (tamamo_theme.pressTwice(@src(), "", "全部消す", "もう一度押すと消す", .{ .font = fonts[1], .gravity_x = 1, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 } })) {
+        if (tamamo_theme.ui.pressTwice(@src(), "", "全部消す", "もう一度押すと消す", .{ .font = fonts[1], .gravity_x = 1, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 } })) {
             cc.forget();
             keep = false;
         }
@@ -1715,7 +1715,7 @@ fn clipsFrame() bool {
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer head.deinit();
-        forget = tamamo_theme.pressTwice(@src(), "", "全部消す", "もう一度押すと消す", .{ .font = fonts[1], .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 } });
+        forget = tamamo_theme.ui.pressTwice(@src(), "", "全部消す", "もう一度押すと消す", .{ .font = fonts[1], .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 } });
         var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = clip_query[0 .. clip_query.len - 1] }, .placeholder = "コピーしたものから探す" }, .{ .expand = .horizontal });
         if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
         if (te.text_changed) clip_at = 0;
@@ -2345,7 +2345,7 @@ pub fn main(init: std.process.Init) !void {
     const display = c.SDL_GetPointerProperty(c.SDL_GetGlobalProperties(), c.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return error.NoWayland;
     var shell: layer.Shell = undefined;
     if (!shell.connect(display)) return error.NoLayerShell;
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.start(io);
     wake_type = c.SDL_RegisterEvents(1);
     var wins: layer.Windows = .{ .gpa = gpa };
     wins.wake = &wakeLoop;

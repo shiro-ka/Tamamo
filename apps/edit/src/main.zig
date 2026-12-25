@@ -101,7 +101,7 @@ fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
     win_ptr = win;
     try tamamo_theme.open(win);
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.start(dvui.io);
     try dvui.addFont(mono_family, try readFont(mono_path), gpa);
     if (readFont(symbol_path)) |bytes| {
         try dvui.addFont(symbol_family, bytes, gpa);
@@ -544,7 +544,7 @@ fn indent(out: bool) void {
 fn menu(rect: Physical) void {
     const s = selection();
     const some = s[0] != s[1];
-    const chosen = tamamo_theme.contextMenu(@src(), rect, &.{
+    const chosen = tamamo_theme.ui.contextMenu(@src(), rect, &.{
         .{ .text = "コピー", .on = some },
         .{ .text = "切り取り", .on = some },
         .{ .text = "貼り付け", .on = sdl.SDL_HasClipboardText() },
@@ -972,7 +972,7 @@ fn textArea() !void {
     defer box.deinit();
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);
-    if (focus_text or mode == .edit and !tamamo_theme.menu_open and dvui.focusedWidgetId() != wd.id) {
+    if (focus_text or mode == .edit and !tamamo_theme.ui.menu_open and dvui.focusedWidgetId() != wd.id) {
         focus_text = false;
         dvui.focusWidget(wd.id, null, null);
     }

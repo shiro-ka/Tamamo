@@ -124,7 +124,7 @@ fn save() void {
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
     try tamamo_theme.open(win);
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.start(dvui.io);
     home = try gpa.dupe(u8, std.mem.span(std.c.getenv("HOME") orelse "/"));
     var loaded = config.load(gpa, dvui.io);
     defer loaded.deinit();
@@ -177,7 +177,7 @@ fn colorRow(label: []const u8, idx: usize, custom: *bool, hsv: *dvui.Color.HSV) 
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
-    const closing = tamamo_theme.wantsClose();
+    const closing = tamamo_theme.app.wantsClose();
     var changed = false;
     {
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .style = .window });

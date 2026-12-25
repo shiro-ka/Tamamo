@@ -171,7 +171,7 @@ fn init(win: *dvui.Window) !void {
     const gpa = win.gpa;
     app_win = win;
     try tamamo_theme.open(win);
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.start(dvui.io);
     try dvui.addFont(mono_family, try readFont(gpa, mono_path), gpa);
     try dvui.addFont(bold_family, try readFont(gpa, bold_path), gpa);
     if (readFont(gpa, symbol_path)) |bytes| {
@@ -730,7 +730,7 @@ fn menu(gpa: std.mem.Allocator, rect: dvui.Rect.Physical) void {
     cur.lock.lockUncancelable(dvui.io);
     const some = cur.term.screens.active.selection != null;
     cur.lock.unlock(dvui.io);
-    const items = [_]tamamo_theme.MenuItem{
+    const items = [_]tamamo_theme.ui.MenuItem{
         .{ .text = "リンクを開く" },
         .{ .text = "リンクをコピー" },
         .{ .text = "コピー", .on = some },
@@ -739,7 +739,7 @@ fn menu(gpa: std.mem.Allocator, rect: dvui.Rect.Physical) void {
         .{ .text = "新しいタブ" },
     };
     const skip: usize = if (link_len > 0) 0 else 2;
-    const chosen = tamamo_theme.contextMenu(@src(), rect, items[skip..]) orelse return;
+    const chosen = tamamo_theme.ui.contextMenu(@src(), rect, items[skip..]) orelse return;
     switch (chosen + skip) {
         0 => _ = openLink(link_buf[0..link_len]),
         1 => _ = sdl.SDL_SetClipboardText(&link_buf),
@@ -806,7 +806,7 @@ fn frame() !dvui.App.Result {
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);
     term_id = wd.id;
-    if (!finding and !tamamo_theme.menu_open and dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
+    if (!finding and !tamamo_theme.ui.menu_open and dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
     const focused = dvui.focusedWidgetId() == wd.id and sdl.SDL_GetKeyboardFocus() != null;
 
     const mono: dvui.Font = .find(.{ .family = mono_family, .size = font_size });

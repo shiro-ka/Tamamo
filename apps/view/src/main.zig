@@ -115,7 +115,7 @@ fn takeDrop() void {
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
     try tamamo_theme.open(win);
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.start(dvui.io);
     eng = .{ .gpa = std.heap.c_allocator, .win = win };
     try eng.start();
     _ = sdl.SDL_AddEventWatch(watchDrop, null);
@@ -421,7 +421,7 @@ fn updateSelection() void {
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
-    const closing = tamamo_theme.wantsClose();
+    const closing = tamamo_theme.app.wantsClose();
     takeDrop();
     sync();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window });

@@ -69,7 +69,7 @@ var stale = true;
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
     try tamamo_theme.open(win);
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.start(dvui.io);
     arena = .init(gpa);
     watch = .{ .gpa = std.heap.c_allocator, .win = win };
     try watch.start();
@@ -194,8 +194,8 @@ var search_asked = false;
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
-    const closing = tamamo_theme.wantsClose();
-    search_asked = tamamo_theme.takeCtrl(.f);
+    const closing = tamamo_theme.app.wantsClose();
+    search_asked = tamamo_theme.app.takeCtrl(.f);
     try sync();
     follow();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(8) });

@@ -64,7 +64,7 @@ var first = true;
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
     try tamamo_theme.open(win);
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.start(dvui.io);
     detail_arena = .init(gpa);
     snap = .init(gpa);
     back = .{ .gpa = std.heap.c_allocator, .io = dvui.io, .win = win };
@@ -160,8 +160,8 @@ var search_asked = false;
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
-    const closing = tamamo_theme.wantsClose();
-    search_asked = tamamo_theme.takeCtrl(.f);
+    const closing = tamamo_theme.app.wantsClose();
+    search_asked = tamamo_theme.app.takeCtrl(.f);
     sync();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(8) });
     defer all.deinit();
@@ -416,7 +416,7 @@ fn showDetail(id: []const u8) void {
         } else if (s.on) {
             if (tab(@src(), "開く", true)) launch(id);
             if (s.update and tab(@src(), "更新", false)) back.add(.update, id, s.ref);
-            if (tamamo_theme.pressTwice(@src(), id, "消す", "もう一度押すと消す", .{ .gravity_y = 0.5, .margin = .{ .x = 2, .w = 2 } })) back.add(.uninstall, id, s.ref);
+            if (tamamo_theme.ui.pressTwice(@src(), id, "消す", "もう一度押すと消す", .{ .gravity_y = 0.5, .margin = .{ .x = 2, .w = 2 } })) back.add(.uninstall, id, s.ref);
         } else if (app) |x| {
             if (tab(@src(), "入れる", true)) back.add(.install, id, x.ref);
             back.lock();

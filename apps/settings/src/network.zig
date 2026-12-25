@@ -222,7 +222,7 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
                 asking_n = s.ssid.len;
             }
         }
-        if (saved) |uuid| if (tamamo_theme.pressTwice(@src(), uuid, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
+        if (saved) |uuid| if (tamamo_theme.ui.pressTwice(@src(), uuid, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
         var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
         defer box.deinit();
         dvui.labelNoFmt(@src(), s.ssid, .{}, .{ .padding = .{} });

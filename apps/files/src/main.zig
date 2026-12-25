@@ -248,8 +248,8 @@ fn init(win: *dvui.Window) !void {
     app_win = win;
     _ = sdl.SDL_AddEventWatch(sdlWatch, null);
     try tamamo_theme.open(win);
-    tamamo_theme.before_exit = &stopJob;
-    tamamo_theme.exitWithDisplay();
+    tamamo_theme.app.before_exit = &stopJob;
+    tamamo_theme.app.start(dvui.io);
 
     const home = std.mem.span(std.c.getenv("HOME") orelse "/");
     home_path = try gpa.dupe(u8, home);
@@ -2897,7 +2897,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     {
         const ctx = dvui.context(@src(), .{ .rect = scroll.data().borderRectScale().r }, .{});
         defer ctx.deinit();
-        const left = tamamo_theme.lostFocus();
+        const left = tamamo_theme.app.lostFocus();
         if (ctx.activePoint()) |cp| {
             var menu = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(cp) }, .{});
             defer menu.deinit();
@@ -2952,9 +2952,9 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
-    const closing = mode == .browse and tamamo_theme.takeCtrl(.q);
-    const tab_closing = mode == .browse and filter_on and tamamo_theme.takeCtrl(.w);
-    const tab_opening = mode == .browse and filter_on and tamamo_theme.takeCtrl(.t);
+    const closing = mode == .browse and tamamo_theme.app.takeCtrl(.q);
+    const tab_closing = mode == .browse and filter_on and tamamo_theme.app.takeCtrl(.w);
+    const tab_opening = mode == .browse and filter_on and tamamo_theme.app.takeCtrl(.t);
     const gpa = dvui.currentWindow().gpa;
     const font = dvui.themeGet().font_body;
     const small = font.withSize(tamamo_theme.current.font_size - 2);
