@@ -1,32 +1,8 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
-
-    const dvui_dep = b.dependency("dvui", .{ .target = target, .optimize = optimize, .backend = .sdl3 });
-    const dvui_mod = dvui_dep.module("dvui_sdl3");
-    @import("tamamo_dvui").patch(b, dvui_dep, dvui_mod);
-    const entry_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_entry", .{}).path("src/entry.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    const config_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_config", .{}).path("src/config.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    const theme_mod = b.createModule(.{
-        .root_source_file = b.dependency("tamamo_theme", .{}).path("src/theme.zig"),
-        .imports = &.{ .{ .name = "dvui", .module = dvui_mod }, .{ .name = "tamamo_config", .module = config_mod } },
-    });
-    const mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .strip = optimize != .debug,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "dvui", .module = dvui_mod },
-            .{ .name = "tamamo_theme", .module = theme_mod },
-            .{ .name = "tamamo_entry", .module = entry_mod },
-        },
-    });
-    b.installArtifact(b.addExecutable(.{ .name = "tamamo-monitor", .root_module = mod }));
-
-    const test_step = b.step("test", "");
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
+    const kit = @import("tamamo").open(b);
+    const uses = &.{ "dvui", "tamamo_theme", "tamamo_entry" };
+    _ = kit.program("tamamo-monitor", "src/main.zig", uses);
+    kit.tests(&.{"src/main.zig"}, uses);
 }

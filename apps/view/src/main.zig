@@ -30,11 +30,7 @@ pub fn main(main_init: std.process.Init) !u8 {
     _ = args.next();
     if (args.next()) |a| start_at = try main_init.arena.allocator().dupe(u8, a);
     lib.load() catch return 1;
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-view");
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
-    return dvui.App.main(main_init);
+    return tamamo_theme.app.main(main_init, "tamamo-view");
 }
 pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };

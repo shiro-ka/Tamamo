@@ -1,5 +1,5 @@
 const std = @import("std");
-pub const clusters = @import("clusters");
+pub const clusters = @import("tamamo_clusters");
 
 extern "c" fn wcwidth(c: i32) c_int;
 extern "c" fn setlocale(category: c_int, locale: ?[*:0]const u8) ?[*:0]u8;

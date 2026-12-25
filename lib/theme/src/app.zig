@@ -1,6 +1,29 @@
 const std = @import("std");
 const dvui = @import("dvui");
 
+const sdl = dvui.backend.c;
+
+pub fn main(init: std.process.Init, id: [:0]const u8) !u8 {
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, id);
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    const session = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
+    if (std.mem.indexOf(u8, session, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
+    return dvui.App.main(init);
+}
+
+pub fn launch(argv: []const []const u8) !void {
+    reap(try std.process.spawn(dvui.io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }));
+}
+
+pub fn reap(child: std.process.Child) void {
+    (std.Thread.spawn(.{}, waitFor, .{child}) catch return).detach();
+}
+
+fn waitFor(child: std.process.Child) void {
+    var c = child;
+    _ = c.wait(dvui.io) catch {};
+}
+
 pub fn takeCtrl(code: dvui.enums.Key) bool {
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .key) continue;
@@ -18,9 +41,12 @@ pub fn wantsClose() bool {
 
 var had_focus = false;
 
+pub fn focused() bool {
+    return sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0;
+}
+
 pub fn lostFocus() bool {
-    const sdl = dvui.backend.c;
-    const has = sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0;
+    const has = focused();
     defer had_focus = has;
     return had_focus and !has;
 }
@@ -33,7 +59,6 @@ pub fn start(io: std.Io) void {
 }
 
 fn watchDisplay() void {
-    const sdl = dvui.backend.c;
     const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;
     const lib = std.c.dlopen("libwayland-client.so.0", .{ .NOW = true }) orelse return;
     const getFd: *const fn (*anyopaque) callconv(.c) c_int = @ptrCast(@alignCast(std.c.dlsym(lib, "wl_display_get_fd") orelse return));

@@ -47,7 +47,7 @@ RUN set -eu; \
             n=$((n + 1)); \
         done; \
     done; \
-    for a in lib/dvui lib/theme apps/wm; do \
+    for a in lib apps/wm; do \
         cd /src/$a; \
         /opt/zig/zig build test --summary failures; \
     done; \

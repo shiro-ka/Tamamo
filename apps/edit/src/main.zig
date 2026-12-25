@@ -33,12 +33,8 @@ pub fn main(main_init: std.process.Init) !u8 {
     _ = args.next();
     if (args.next()) |a| start_at = try main_init.arena.allocator().dupe(u8, a);
     cells.start();
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-edit");
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
-    return dvui.App.main(main_init);
+    return tamamo_theme.app.main(main_init, "tamamo-edit");
 }
 pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
@@ -928,13 +924,7 @@ fn openFind() void {
 }
 
 fn newWindow() void {
-    const child = std.process.spawn(dvui.io, .{ .argv = &.{"/proc/self/exe"}, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
-    (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
-}
-
-fn reap(child: std.process.Child) void {
-    var c = child;
-    _ = c.wait(dvui.io) catch {};
+    tamamo_theme.app.launch(&.{"/proc/self/exe"}) catch {};
 }
 
 const Field = struct { changed: bool, entered: bool };

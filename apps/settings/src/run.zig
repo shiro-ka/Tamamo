@@ -1,5 +1,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const tamamo_theme = @import("tamamo_theme");
 const linux = std.os.linux;
 
 pub var gpa: std.mem.Allocator = undefined;
@@ -143,13 +144,7 @@ const Job = struct {
 };
 
 pub fn launch(argv: []const []const u8) void {
-    const child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch |err| return say(@errorName(err));
-    (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
-}
-
-pub fn reap(child: std.process.Child) void {
-    var c = child;
-    _ = c.wait(io) catch {};
+    tamamo_theme.app.launch(argv) catch |err| say(@errorName(err));
 }
 
 pub fn act(argv: []const []const u8) void {

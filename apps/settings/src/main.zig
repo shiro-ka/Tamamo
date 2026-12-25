@@ -9,8 +9,6 @@ const bluetooth = @import("bluetooth.zig");
 const ring = @import("ring.zig");
 const desk = @import("desk.zig");
 
-const sdl = dvui.backend.c;
-
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 860, .h = 680 },
@@ -77,11 +75,7 @@ pub fn main(main_init: std.process.Init) !u8 {
         }
         if (std.meta.stringToEnum(Page, arg)) |p| page = p;
     }
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-settings");
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
-    return dvui.App.main(main_init);
+    return tamamo_theme.app.main(main_init, "tamamo-settings");
 }
 pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
@@ -129,7 +123,7 @@ fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
     const closing = tamamo_theme.app.wantsClose();
     screens.tick();
-    run.focus(sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0);
+    run.focus(tamamo_theme.app.focused());
     var all = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .background = true, .style = .window });
     defer all.deinit();
     side();

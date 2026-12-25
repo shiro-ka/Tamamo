@@ -4,11 +4,7 @@
     .fingerprint = 0x48b4187836702aae,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
-        .tamamo_link = .{ .path = "../../lib/link" },
-        .tamamo_desktop = .{ .path = "../../lib/desktop" },
-        .tamamo_ring = .{ .path = "../../lib/ring" },
-        .tamamo_config = .{ .path = "../../lib/config" },
-        .tamamo_theme = .{ .path = "../../lib/theme" },
+        .tamamo = .{ .path = "../../lib" },
         .wayland = .{
             .url = "https://codeberg.org/ifreund/zig-wayland/archive/ac0875ba82c01a04607a1fc9704927ca79dff3b1.tar.gz",
             .hash = "wayland-0.8.0-dev-lQa1kuf8AQCeoam8G-XPyaIYvIOk3_wgsspwi4nT_L5q",

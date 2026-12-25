@@ -3,15 +3,6 @@
     .version = "0.0.0",
     .fingerprint = 0xa91dab3b84d85656,
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{
-        .dvui = .{
-            .url = "git+https://github.com/david-vanderson/dvui#63b0daab77ffc1b2f4bbb8588af6d363d7228c37",
-            .hash = "dvui-0.6.0-dev-AQFJmeIeBAGCBIqjnkJa-dJVdXPaM_DIxXtTLgfVaEdN",
-        },
-        .tamamo_dvui = .{ .path = "../../lib/dvui" },
-        .tamamo_entry = .{ .path = "../../lib/entry" },
-        .tamamo_config = .{ .path = "../../lib/config" },
-        .tamamo_theme = .{ .path = "../../lib/theme" },
-    },
+    .dependencies = .{ .tamamo = .{ .path = "../../lib" } },
     .paths = .{ "build.zig", "build.zig.zon", "src" },
 }

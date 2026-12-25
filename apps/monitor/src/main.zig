@@ -8,7 +8,6 @@ const names = @import("names.zig");
 const proc = @import("proc.zig");
 const linux = std.os.linux;
 
-const sdl = dvui.backend.c;
 const entypo = dvui.entypo;
 const Physical = dvui.Rect.Physical;
 const Item = watching.Item;
@@ -26,11 +25,7 @@ pub const dvui_app: dvui.App = .{
 };
 
 pub fn main(main_init: std.process.Init) !u8 {
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-monitor");
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
-    return dvui.App.main(main_init);
+    return tamamo_theme.app.main(main_init, "tamamo-monitor");
 }
 pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
@@ -194,7 +189,7 @@ fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
     const closing = tamamo_theme.app.wantsClose();
     search_asked = tamamo_theme.app.takeCtrl(.f);
-    watch.look(sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0);
+    watch.look(tamamo_theme.app.focused());
     try sync();
     follow();
     var all = ui.page(@src());

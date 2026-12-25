@@ -23,10 +23,6 @@ pub const dvui_app: dvui.App = .{
 };
 
 pub fn main(main_init: std.process.Init) !u8 {
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-term");
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const session = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, session, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
     const args = try main_init.minimal.args.toSlice(main_init.arena.allocator());
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -38,7 +34,7 @@ pub fn main(main_init: std.process.Init) !u8 {
             workdir = args[i];
         }
     }
-    return dvui.App.main(main_init);
+    return tamamo_theme.app.main(main_init, "tamamo-term");
 }
 pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
@@ -521,18 +517,7 @@ fn currentDir(gpa: std.mem.Allocator) ?[:0]u8 {
 fn openWindow(gpa: std.mem.Allocator) void {
     const cwd = currentDir(gpa) orelse return;
     defer gpa.free(cwd);
-    const child = std.process.spawn(dvui.io, .{
-        .argv = &.{ "/proc/self/exe", "--workdir", cwd },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }) catch return;
-    (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
-}
-
-fn reap(child: std.process.Child) void {
-    var c = child;
-    _ = c.wait(dvui.io) catch {};
+    tamamo_theme.app.launch(&.{ "/proc/self/exe", "--workdir", cwd }) catch {};
 }
 
 fn withShift(base: u8) u8 {
@@ -804,13 +789,7 @@ fn openUrl(gpa: std.mem.Allocator, at: vt.Coordinate) bool {
 }
 
 fn openLink(link: []const u8) bool {
-    const child = std.process.spawn(dvui.io, .{
-        .argv = &.{ "xdg-open", link },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }) catch return false;
-    (std.Thread.spawn(.{}, reap, .{child}) catch return true).detach();
+    tamamo_theme.app.launch(&.{ "xdg-open", link }) catch return false;
     return true;
 }
 

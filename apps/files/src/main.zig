@@ -27,11 +27,7 @@ pub fn main(main_init: std.process.Init) !u8 {
     defer args.deinit();
     _ = args.next();
     if (args.next()) |a| start_at = try main_init.arena.allocator().dupe(u8, a);
-    _ = dvui.backend.c.SDL_SetHint(dvui.backend.c.SDL_HINT_APP_ID, "tamamo-files");
-    _ = dvui.backend.c.SDL_SetHint(dvui.backend.c.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = dvui.backend.c.SDL_SetHint(dvui.backend.c.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
-    return dvui.App.main(main_init);
+    return tamamo_theme.app.main(main_init, "tamamo-files");
 }
 pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
@@ -1371,20 +1367,13 @@ fn spawnDetached(argv: []const []const u8) !void {
 }
 
 fn spawnIn(argv: []const []const u8, cwd: ?[]const u8) !void {
-    const child = try std.process.spawn(dvui.io, .{
+    tamamo_theme.app.reap(try std.process.spawn(dvui.io, .{
         .argv = argv,
         .cwd = if (cwd) |c| .{ .path = c } else .inherit,
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
-    });
-    const thread = try std.Thread.spawn(.{}, reap, .{child});
-    thread.detach();
-}
-
-fn reap(child: std.process.Child) void {
-    var c = child;
-    _ = c.wait(dvui.io) catch {};
+    }));
 }
 
 fn errorText(err: anyerror) []const u8 {

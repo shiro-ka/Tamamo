@@ -3,7 +3,7 @@ const wayland = @import("wayland");
 const wl = wayland.client.wl;
 const wp = wayland.client.wp;
 const river = wayland.client.river;
-const tokens = @import("tokens");
+const tokens = @import("tamamo_tokens");
 const Kit = @import("frame.zig").Kit;
 const linux = std.os.linux;
 

@@ -2,10 +2,7 @@ const std = @import("std");
 const Scanner = @import("wayland").Scanner;
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
-    const link_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_link", .{}).path("src/link.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    const config_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_config", .{}).path("src/config.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const kit = @import("tamamo").open(b);
 
     const scanner = Scanner.create(b, .{
         .wayland_xml = b.path("protocol/wayland.xml"),
@@ -39,33 +36,10 @@ pub fn build(b: *std.Build) void {
     scanner.generate("river_xkb_bindings_v1", 3);
     scanner.generate("river_layer_shell_v1", 1);
 
-    const mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .strip = optimize != .debug,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "wayland", .module = b.createModule(.{ .root_source_file = scanner.result, .target = target, .optimize = optimize }) },
-            .{ .name = "tamamo_link", .module = link_mod },
-            .{ .name = "tamamo_desktop", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
-            .{ .name = "ring", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_ring", .{}).path("src/ring.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "tamamo_config", .module = config_mod }, .{ .name = "tamamo_link", .module = link_mod } } }) },
-            .{ .name = "tokens", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_theme", .{}).path("src/tokens.zig") }) },
-        },
-    });
+    const uses = &.{ "tamamo_link", "tamamo_desktop", "tamamo_ring", "tamamo_tokens" };
+    const mod = kit.program("tamamo-wm", "src/main.zig", uses);
+    mod.addImport("wayland", kit.module(scanner.result, &.{}));
     mod.linkSystemLibrary("wayland-client", .{});
-    b.installArtifact(b.addExecutable(.{ .name = "tamamo-wm", .root_module = mod }));
-
-    const test_step = b.step("test", "");
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
-    for ([_]std.Build.LazyPath{ b.path("src/tree.zig"), b.path("src/kde_input.zig"), b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), b.dependency("tamamo_ring", .{}).path("src/ring.zig"), b.dependency("tamamo_config", .{}).path("src/config.zig"), b.dependency("tamamo_link", .{}).path("src/link.zig") }) |path| {
-        const t = b.addTest(.{ .root_module = b.createModule(.{
-            .root_source_file = path,
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-            .imports = &.{ .{ .name = "tamamo_config", .module = config_mod }, .{ .name = "tamamo_link", .module = link_mod } },
-        }) });
-        test_step.dependOn(&b.addRunArtifact(t).step);
-    }
+    kit.check(mod);
+    kit.tests(&.{ "src/tree.zig", "src/kde_input.zig" }, uses);
 }

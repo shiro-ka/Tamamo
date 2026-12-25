@@ -317,7 +317,7 @@ fn startGuard() void {
     guard.store(child.stdin.?.handle, .release);
     var quiet = child;
     quiet.stdin = null;
-    (std.Thread.spawn(.{}, run.reap, .{quiet}) catch return).detach();
+    tamamo_theme.app.reap(quiet);
 }
 
 fn tellGuard(word: u8) void {

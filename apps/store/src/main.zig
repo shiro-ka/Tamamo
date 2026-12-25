@@ -23,12 +23,8 @@ pub const dvui_app: dvui.App = .{
 
 pub fn main(main_init: std.process.Init) !u8 {
     fp.load() catch return 1;
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-store");
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
-    return dvui.App.main(main_init);
+    return tamamo_theme.app.main(main_init, "tamamo-store");
 }
 pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
@@ -518,13 +514,7 @@ fn showDetail(ref: []const u8) void {
 }
 
 fn launch(ref: []const u8) void {
-    const child = std.process.spawn(dvui.io, .{ .argv = &.{ "setsid", "-f", "flatpak", "run", ref }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
-    (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
-}
-
-fn reap(child: std.process.Child) void {
-    var c = child;
-    _ = c.wait(dvui.io) catch {};
+    tamamo_theme.app.launch(&.{ "setsid", "-f", "flatpak", "run", ref }) catch {};
 }
 
 test {
