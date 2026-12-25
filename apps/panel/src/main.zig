@@ -9,6 +9,7 @@ const popup = @import("tamamo_popup");
 const tray_mod = @import("tray.zig");
 const desktop = @import("tamamo_desktop");
 const timer_mod = @import("timer.zig");
+const ring = @import("tamamo_ring");
 const clip = @import("clip.zig");
 const polkit = @import("polkit.zig");
 const secrets = @import("tamamo_secret");
@@ -827,9 +828,59 @@ fn sameWant(a: Want, b: Want) bool {
     };
 }
 
+var motion_ms: i32 = 0;
+var popup_soft = false;
+var leaving: [4]?*popup.Popup = @splat(null);
+
+fn openPopup(shell: *layer.Shell, opts: layer.SurfaceOptions, id: usize) ?*popup.Popup {
+    var o = opts;
+    o.see_through = popup_soft;
+    const p = popup.Popup.create(gpa, io, shell, o, &wakeLoop, true, id) orelse return null;
+    if (!popup_soft) return p;
+    p.enter(nowNs(), switch (want) {
+        .asking, .quitting, .switcher, .clips => .{ 0, 12 },
+        .menu => |m| if (m.at != null) .{ 0, -8 } else fromPanel(),
+        else => fromPanel(),
+    });
+    return p;
+}
+
+fn fromPanel() [2]i32 {
+    return switch (set.side) {
+        .right => .{ 12, 0 },
+        .left => .{ -12, 0 },
+        .top => .{ 0, -12 },
+        .bottom => .{ 0, 12 },
+    };
+}
+
+fn letGo(p: *popup.Popup) void {
+    const free = for (&leaving) |*x| {
+        if (x.* == null) break x;
+    } else return p.destroy(gpa);
+    free.* = p;
+    p.leave(nowNs());
+}
+
+fn stepMotion() bool {
+    const now = nowNs();
+    var on = false;
+    for ([_]?*popup.Popup{ popup_win, notes_win }) |x| if (x) |p| if (p.step(now, motion_ms)) {
+        on = true;
+    };
+    for (&leaving) |*x| if (x.*) |p| if (p.step(now, @divTrunc(motion_ms * 2, 3))) {
+        on = true;
+    } else {
+        p.destroy(gpa);
+        x.* = null;
+    };
+    return on;
+}
+
 fn syncPopup(shell: *layer.Shell) void {
     if (sameWant(want, shown) or nowNs() < popup_after) return;
-    if (popup_win) |p| p.destroy(gpa);
+    popup_soft = motion_ms > 0 and shell.fades != null and std.meta.activeTag(want) != std.meta.activeTag(shown) and want != .ring;
+    if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else p.destroy(gpa);
     popup_win = null;
     const had_shots = shown == .tooltip and shown.tooltip.shot_n > 0;
     shown = want;
@@ -854,7 +905,7 @@ fn syncPopup(shell: *layer.Shell) void {
                 anchor = A.left | (if (set.side == .bottom) A.bottom else A.top);
                 margin = if (set.side == .bottom) .{ 0, 0, away, left } else .{ away, 0, 0, left };
             }
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-tooltip",
                 .output = bars[t.bar].output,
@@ -863,35 +914,35 @@ fn syncPopup(shell: *layer.Shell) void {
                 .height = t.h,
                 .click_through = t.shot_n == 0,
                 .margin = margin,
-            }, &wakeLoop, true, 100);
+            }, 100);
         },
         .menu => |m| {
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-menu",
                 .output = m.output orelse bars[m.bar].output,
                 .keyboard = 1,
-            }, &wakeLoop, true, 101);
+            }, 101);
         },
         .tray_menu => |m| {
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-traymenu",
                 .output = bars[m.bar].output,
                 .keyboard = 1,
-            }, &wakeLoop, true, 103);
+            }, 103);
         },
         .ring => |r| {
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-ring",
                 .output = bars[@min(r.bar, bar_n - 1)].output,
                 .keyboard = if (r.grab) 1 else 0,
                 .click_through = true,
-            }, &wakeLoop, true, 107);
+            }, 107);
         },
         .quitting => |bi| {
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-quit",
                 .output = bars[bi].output,
@@ -899,50 +950,50 @@ fn syncPopup(shell: *layer.Shell) void {
                 .width = 480,
                 .height = 142,
                 .margin = .{ 0, 0, if (set.side == .bottom) edge() + 24 else 24, 0 },
-            }, &wakeLoop, true, 112);
+            }, 112);
         },
         .asking => |x| {
             password.clear();
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-password",
                 .output = bars[x.bar].output,
                 .keyboard = 1,
-            }, &wakeLoop, true, 111);
+            }, 111);
         },
         .clips => |bi| {
             clip_query = @splat(0);
             clip_at = 0;
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-clipboard",
                 .output = bars[bi].output,
                 .keyboard = 1,
-            }, &wakeLoop, true, 110);
+            }, 110);
         },
         .switcher => |bi| {
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-switcher",
                 .output = bars[@min(bi, bar_n - 1)].output,
                 .click_through = true,
-            }, &wakeLoop, true, 106);
+            }, 106);
         },
         .history => |bi| {
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-history",
                 .output = bars[bi].output,
                 .keyboard = 1,
-            }, &wakeLoop, true, 105);
+            }, 105);
         },
         .arranging => |bi| {
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-arrange",
                 .output = bars[bi].output,
                 .keyboard = 1,
-            }, &wakeLoop, true, 113);
+            }, 113);
         },
         .launcher => |bi| {
             query_buf = @splat(0);
@@ -950,12 +1001,12 @@ fn syncPopup(shell: *layer.Shell) void {
             if (apps != null and stamp != apps_stamp) finder = .init(gpa, io);
             if (apps == null or stamp != apps_stamp) apps = pins.listApps(gpa, io, home);
             apps_stamp = stamp;
-            popup_win = popup.Popup.create(gpa, io, shell, .{
+            popup_win = openPopup(shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-launcher",
                 .output = bars[bi].output,
                 .keyboard = 1,
-            }, &wakeLoop, true, 102);
+            }, 102);
         },
     }
     if (popup_win != null or want == .none) return;
@@ -1016,7 +1067,8 @@ fn layoutCards() void {
 fn syncNotes(shell: *layer.Shell) void {
     if (!cards_dirty or nowNs() < cards_after) return;
     cards_dirty = false;
-    if (notes_win) |p| p.destroy(gpa);
+    const soft = motion_ms > 0 and shell.fades != null and (notes_win == null or card_n == 0);
+    if (notes_win) |p| if (soft) letGo(p) else p.destroy(gpa);
     notes_win = null;
     notes_inside = false;
     if (card_n == 0) return;
@@ -1039,8 +1091,12 @@ fn syncNotes(shell: *layer.Shell) void {
         .width = card_w,
         .height = @intFromFloat(@ceil(h)),
         .margin = .{ near(.top), near(.right), near(.bottom), near(.left) },
+        .see_through = soft,
     }, &wakeLoop, true, 104);
-    if (notes_win != null) return;
+    if (notes_win) |p| {
+        if (soft) p.enter(nowNs(), .{ if (on_left) -20 else 20, 0 });
+        return;
+    }
     cards_dirty = true;
     cards_after = nowNs() + again_ns;
 }
@@ -1604,6 +1660,12 @@ fn loadWidgets() void {
     const all = desktop.load(arena.allocator(), io);
     timer.set = all.timer;
     clip_set = all.clipboard;
+    const moves = switch (all.windows.motion) {
+        .desktop => ring.desktopMoves(arena.allocator(), io),
+        .on => true,
+        .off => false,
+    };
+    motion_ms = if (moves) @min(all.windows.glide_ms, 1000) else 0;
     if (notes_set.corner != all.notifications.corner) cards_dirty = true;
     notes_set = all.notifications;
     if (center) |n| {
@@ -2402,6 +2464,10 @@ fn createBars(shell: *layer.Shell) void {
 }
 
 fn destroyAll() void {
+    for (&leaving) |*x| {
+        if (x.*) |p| p.destroy(gpa);
+        x.* = null;
+    }
     if (timer_ghost) |p| p.destroy(gpa);
     timer_ghost = null;
     timer.grab = null;
@@ -2724,6 +2790,7 @@ pub fn main(init: std.process.Init) !void {
             wait = 0;
         }
 
+        if (stepMotion()) wait = @min(wait, 6000);
         if (ring_moving) {
             ring_moving = false;
             wait = @min(wait, 6000);
