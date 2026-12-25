@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("c");
 const tokens = @import("tamamo_tokens");
+const config = @import("tamamo_config");
 const gltf = @import("gltf.zig");
 const layer = @import("tamamo_wl");
 const visible = @import("visible.zig");
@@ -543,8 +544,10 @@ pub fn main(init: std.process.Init) !void {
         f.pickTarget(rnd);
     }
 
-    const theme = try tokens.load(tokens.Tokens(tokens.Rgba), gpa, init.arena.allocator(), init.io);
-    const water = [3]f32{ unit(theme.water.r), unit(theme.water.g), unit(theme.water.b) };
+    var water = try waterColor(gpa, init.io);
+    const watcher = config.Watcher.start(gpa, init.io, &.{"theme.zon"}, &struct {
+        fn wake() void {}
+    }.wake);
     const cam = [3]f32{ 0.0, 0.5, 9.0 };
 
     const frame_ns: u64 = 1_000_000_000 / fps;
@@ -562,6 +565,9 @@ pub fn main(init: std.process.Init) !void {
     printWalls(&walls);
 
     while (flags.running) {
+        if (watcher) |w| if (w.take()) {
+            water = waterColor(gpa, init.io) catch water;
+        };
         var e: c.SDL_Event = undefined;
         if (flags.paused) {
             const wait_start = c.SDL_GetTicksNS();
@@ -712,6 +718,13 @@ const Shown = struct {
     rects: [max_passes]visible.Rect = undefined,
     len: usize = 0,
 };
+
+fn waterColor(gpa: std.mem.Allocator, io: std.Io) ![3]f32 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const w = (try tokens.load(tokens.Tokens(tokens.Rgba), gpa, arena.allocator(), io)).water;
+    return .{ unit(w.r), unit(w.g), unit(w.b) };
+}
 
 fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
     var total: i64 = 0;

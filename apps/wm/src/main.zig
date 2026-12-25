@@ -420,7 +420,8 @@ const arrows = [_]struct { [2]u32, Dir }{
 
 var gpa: std.mem.Allocator = undefined;
 var io: std.Io = undefined;
-var theme: Theme = undefined;
+var focus_color: tokens.Rgba = .{ .r = 0, .g = 0, .b = 0 };
+var border_color: tokens.Rgba = .{ .r = 0, .g = 0, .b = 0 };
 
 var manager: ?*river.WindowManagerV1 = null;
 var bindings: ?*river.XkbBindingsV1 = null;
@@ -474,7 +475,6 @@ var snapshot: std.ArrayList(u8) = .empty;
 pub fn main(init: std.process.Init) !u8 {
     gpa = init.gpa;
     io = init.io;
-    theme = try tokens.load(Theme, gpa, init.arena.allocator(), io);
     limbo = .init();
     ring_arena = .init(gpa);
     ring_set = ring.load(ring_arena.allocator(), io);
@@ -1689,6 +1689,10 @@ fn sendTo(w: *Window, s: *Space) !void {
 fn loadLook() void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
+    if (tokens.load(Theme, gpa, arena.allocator(), io)) |t| {
+        focus_color = t.accent;
+        border_color = blend(t.line_strong, t.bg);
+    } else |err| std.log.err("テーマを読めません: {}", .{err});
     const look = desktop.load(arena.allocator(), io).windows;
     gap = @min(look.gap, 64);
     border = @min(look.border, 16);
@@ -2604,9 +2608,9 @@ fn showAhead() !void {
         return;
     };
     if (board == null) board = try .create(k, manager.?);
-    var fill = theme.accent;
+    var fill = focus_color;
     fill.a = 90;
-    try board.?.update(.{ .radius = radius, .border = @max(1, border), .color = theme.accent, .fill = fill, .scale = a.scale }, a.boxes[0..a.n]);
+    try board.?.update(.{ .radius = radius, .border = @max(1, border), .color = focus_color, .fill = fill, .scale = a.scale }, a.boxes[0..a.n]);
 }
 
 fn held(w: *const Window) bool {
@@ -2647,7 +2651,7 @@ fn show(o: *Output, w: *Window) void {
     if (w.fullscreen) return dropFrame(w);
     const clip = w.isTiled() and (w.w > r.w or w.h > r.h);
     w.obj.setContentClipBox(0, 0, if (clip) r.w else 0, if (clip) r.h else 0);
-    const c = if (w == focused()) theme.accent else blend(theme.line_strong, theme.bg);
+    const c = if (w == focused()) focus_color else border_color;
     if (kit) |*k| if (edge > 0) {
         if (w.frame == null) w.frame = frames.Frame.create(k, w.obj) catch null;
         if (w.frame) |*f| {

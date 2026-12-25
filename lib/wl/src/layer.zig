@@ -757,6 +757,10 @@ pub const Windows = struct {
         self.command("exit", 0);
     }
 
+    pub fn reload(self: *Windows) void {
+        self.send("look 0\n");
+    }
+
     pub fn paste(self: *Windows) void {
         self.command("paste", 0);
     }

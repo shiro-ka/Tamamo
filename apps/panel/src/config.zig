@@ -59,7 +59,7 @@ pub fn save(gpa: std.mem.Allocator, io: std.Io, s: Settings) !void {
 }
 
 pub fn watch(gpa: std.mem.Allocator, io: std.Io, wake: *const fn () void) ?*Watcher {
-    return Watcher.start(gpa, io, &.{ file, "desktop.zon" }, wake);
+    return Watcher.start(gpa, io, &.{ file, "desktop.zon", "theme.zon" }, wake);
 }
 
 pub fn render(gpa: std.mem.Allocator, s: Settings) ?[]u8 {

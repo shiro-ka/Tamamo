@@ -67,14 +67,27 @@ var turn: u32 = 0;
 var watcher: ?*config.Watcher = null;
 var watching: *dvui.Window = undefined;
 
-pub fn reread(gpa: std.mem.Allocator, io: std.Io) !void {
+fn same(a: Tokens, b: Tokens) bool {
+    inline for (@typeInfo(Tokens).@"struct".field_names) |name| {
+        const x = @field(a, name);
+        const y = @field(b, name);
+        if (@TypeOf(x) == []const u8) {
+            if (!std.mem.eql(u8, x, y)) return false;
+        } else if (!std.meta.eql(x, y)) return false;
+    }
+    return true;
+}
+
+pub fn reread(gpa: std.mem.Allocator, io: std.Io) !bool {
     const t = try load(gpa, io);
+    if (turn > 0 and same(current, t)) return false;
     if (!std.mem.eql(u8, font_from, t.font_path)) {
         font_bytes = try mapFile(t.font_path);
         font_from = t.font_path;
     }
     current = t;
     turn +%= 1;
+    return true;
 }
 
 fn wear(win: *dvui.Window) !void {
@@ -87,7 +100,7 @@ fn wear(win: *dvui.Window) !void {
 pub fn apply(win: *dvui.Window, io: std.Io) !void {
     if (turn == 0) {
         keepEnviron(io);
-        try reread(win.gpa, io);
+        _ = try reread(win.gpa, io);
     }
     try wear(win);
 }
@@ -106,7 +119,7 @@ pub fn follow() bool {
     const w = watcher orelse return false;
     if (!w.take()) return false;
     const win = dvui.currentWindow();
-    reread(win.gpa, dvui.io) catch return false;
+    if (!(reread(win.gpa, dvui.io) catch false)) return false;
     wear(win) catch return false;
     return true;
 }

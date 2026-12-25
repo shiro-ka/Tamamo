@@ -2420,7 +2420,9 @@ pub fn main(init: std.process.Init) !void {
             if (loaded) |*old| old.deinit();
             loaded = next;
             set = next.settings;
-            if (!same) {
+            const dressed = tamamo_theme.reread(gpa, io) catch false;
+            if (dressed) wins.reload();
+            if (!same or dressed) {
                 rebuild = true;
                 continue;
             }
