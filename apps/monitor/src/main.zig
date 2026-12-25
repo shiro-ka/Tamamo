@@ -1,6 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
+const ui = tamamo_theme.ui;
 const watching = @import("watch.zig");
 const groups = @import("groups.zig");
 const names = @import("names.zig");
@@ -187,11 +188,6 @@ fn share(cpu: f32) f32 {
     return cpu / @as(f32, @floatFromInt(@max(1, now.core_n))) * 100;
 }
 
-fn small() dvui.Font {
-    const f = dvui.themeGet().font_body;
-    return f.withSize(@max(9, f.size - 2));
-}
-
 var search_asked = false;
 
 fn frame() !dvui.App.Result {
@@ -201,7 +197,7 @@ fn frame() !dvui.App.Result {
     watch.look(sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0);
     try sync();
     follow();
-    var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(8) });
+    var all = ui.page(@src());
     defer all.deinit();
     cards();
     tools();
@@ -223,7 +219,7 @@ fn frame() !dvui.App.Result {
 }
 
 fn cards() void {
-    var row = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal, .min_size_content = .{ .h = 116 } });
+    var row = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal, .min_size_content = .{ .h = @round(7.25 * dvui.themeGet().font_body.size) } });
     defer row.deinit();
     var a: [64]u8 = undefined;
     var b: [64]u8 = undefined;
@@ -247,7 +243,7 @@ fn cards() void {
 }
 
 fn card(idx: usize, title: []const u8, value: []const u8, note: []const u8, graphs: []const *const [watching.history]f32, top: f32) void {
-    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = idx, .expand = .both, .background = true, .style = .content, .corners = .all(8), .padding = .all(10), .margin = .all(3) });
+    var box = dvui.box(@src(), .{ .dir = .vertical }, ui.card(.{ .id_extra = idx, .expand = .both, .padding = .all(theme.space.card + 2), .margin = .all(theme.space.gap + 1) }));
     defer box.deinit();
     const rs = box.data().borderRectScale();
     var most = top;
@@ -260,9 +256,9 @@ fn card(idx: usize, title: []const u8, value: []const u8, note: []const u8, grap
     const old = dvui.clip(rs.r);
     for (graphs, 0..) |g, i| graph(rs, g, most, if (i == 0) theme.accent else theme.text, i == 0);
     dvui.clipSet(old);
-    dvui.labelNoFmt(@src(), title, .{}, .{ .font = small(), .padding = .{} });
+    dvui.labelNoFmt(@src(), title, .{}, .{ .font = ui.small(), .padding = .{} });
     dvui.labelNoFmt(@src(), value, .{}, .{ .font = dvui.themeGet().font_heading, .padding = .{ .y = 2 } });
-    dvui.labelNoFmt(@src(), note, .{}, .{ .font = small(), .padding = .{ .y = 2 } });
+    dvui.labelNoFmt(@src(), note, .{}, .{ .font = ui.small(), .padding = .{ .y = 2 } });
 }
 
 fn graph(rs: dvui.RectScale, g: *const [watching.history]f32, most: f32, col: dvui.Color, fill: bool) void {
@@ -285,18 +281,14 @@ fn graph(rs: dvui.RectScale, g: *const [watching.history]f32, most: f32, col: dv
     path.build().stroke(.{ .thickness = @max(1, rs.s), .color = .{ .color = col.opacity(if (fill) 0.8 else 0.35) }, .join = .strip });
 }
 
-fn button(src: std.builtin.SourceLocation, text: []const u8, on: bool) bool {
-    return dvui.button(src, text, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (on) .highlight else .control, .margin = .{ .x = 2, .w = 2 } });
-}
-
 fn tools() void {
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 2, .y = 6, .w = 2, .h = 4 } });
     defer row.deinit();
-    if (button(@src(), "自分のもの", !everyone)) {
+    if (ui.choice(@src(), "自分のもの", !everyone)) {
         everyone = false;
         stale = true;
     }
-    if (button(@src(), "すべて", everyone)) {
+    if (ui.choice(@src(), "すべて", everyone)) {
         everyone = true;
         stale = true;
     }
@@ -316,7 +308,7 @@ fn tools() void {
         }
         te.deinit();
     }
-    if (message.len > 0) dvui.labelNoFmt(@src(), message, .{}, .{ .gravity_y = 0.5, .font = small() });
+    if (message.len > 0) dvui.labelNoFmt(@src(), message, .{}, .{ .gravity_y = 0.5, .font = ui.small() });
 }
 
 fn slow() void {
@@ -327,7 +319,7 @@ fn slow() void {
     dvui.labelNoFmt(@src(), text, .{}, .{ .margin = .all(4) });
     var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer group.deinit();
-    if (tamamo_theme.ui.pressTwice(@src(), "", "強制終了", "もう一度押すと強制終了", .{ .gravity_y = 0.5 })) {
+    if (ui.pressTwice(@src(), "", "強制終了", "もう一度押すと強制終了", .{ .gravity_y = 0.5 })) {
         for (asked.items) |t| _ = signal(t, .KILL);
     }
     if (dvui.button(@src(), "待つ", .{ .draw_focus = false }, .{ .gravity_y = 0.5 })) forget();
@@ -348,7 +340,7 @@ const num_w = 92;
 fn head(src: std.builtin.SourceLocation, text: []const u8, s: Sort, opts: dvui.Options) void {
     const mark = if (sort != s) "" else if (up) " ▲" else " ▼";
     const label = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}{s}", .{ text, mark }) catch text;
-    if (!dvui.button(src, label, .{ .draw_focus = false }, opts.override(.{ .font = small(), .background = false, .margin = .{}, .padding = .{ .x = 6, .y = 4, .w = 6, .h = 4 } }))) return;
+    if (!dvui.button(src, label, .{ .draw_focus = false }, opts.override(.{ .font = ui.small(), .background = false, .margin = .{}, .padding = .{ .x = 6, .y = 4, .w = 6, .h = 4 } }))) return;
     if (sort == s) up = !up else {
         sort = s;
         up = s == .name;
@@ -366,12 +358,12 @@ fn header() void {
 }
 
 fn table() !void {
-    const row_h: f32 = @ceil(dvui.themeGet().font_body.lineHeight() + 8);
+    const row_h: f32 = @ceil(dvui.themeGet().font_body.lineHeight() + theme.space.card);
     const id = dvui.parentGet().extendId(@src(), 0);
     var si: dvui.ScrollInfo = dvui.dataGet(null, id, "scroll", dvui.ScrollInfo) orelse .{ .vertical = .given };
     si.virtual_size.h = row_h * @as(f32, @floatFromInt(rows.items.len));
     defer dvui.dataSet(null, id, "scroll", si);
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si }, .{ .expand = .both, .background = true, .style = .content, .corners = .all(8) });
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si }, ui.card(.{ .expand = .both }));
     defer scroll.deinit();
     const was_in = mouse_in;
     mouse_in = scroll.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt);
@@ -393,7 +385,7 @@ fn drawRow(r: Row, i: usize, h: f32, w: f32) void {
         .rect = .{ .x = 0, .y = @as(f32, @floatFromInt(i)) * h, .w = w, .h = h },
         .background = on,
         .style = if (on) .highlight else .content,
-        .corners = .all(4),
+        .corners = .all(theme.radius.part),
         .padding = .{ .x = if (r.member == null) 4 else 34, .w = 14 },
     });
     defer row.deinit();
@@ -421,7 +413,7 @@ fn drawRow(r: Row, i: usize, h: f32, w: f32) void {
     else
         labelOf(g);
     const room = @max(40, w - 2 * num_w - 60);
-    dvui.labelNoFmt(@src(), text, .{}, .{ .gravity_y = 0.5, .padding = .{}, .max_size_content = .{ .w = room, .h = 100 }, .font = if (r.member != null) small() else null });
+    dvui.labelNoFmt(@src(), text, .{}, .{ .gravity_y = 0.5, .padding = .{}, .max_size_content = .{ .w = room, .h = 100 }, .font = if (r.member != null) ui.small() else null });
     if (dvui.clickedEx(row.data(), .{ .hover_cursor = .arrow })) |_| {
         picked = g.key;
         picked_pid = if (r.member == null) null else it.pid;
