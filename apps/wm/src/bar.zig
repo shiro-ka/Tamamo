@@ -47,7 +47,8 @@ pub const Look = struct {
     }
 };
 
-pub fn buttonAt(look: Look, x: i32) ?Button {
+pub fn buttonAt(look: Look, x: i32, y: i32) ?Button {
+    if (y < 0 or y >= height) return null;
     var right = look.w;
     for (look.buttons()) |b| {
         const button = b orelse continue;

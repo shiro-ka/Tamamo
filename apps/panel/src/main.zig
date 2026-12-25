@@ -153,7 +153,7 @@ fn nowNs() i128 {
     _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
 }
-const Menu = struct { bar: usize, key: Key, y: f32, at: ?[2]f32 = null };
+const Menu = struct { bar: usize, key: Key, y: f32, at: ?[2]f32 = null, one: ?u32 = null, output: ?*anyopaque = null };
 const TrayMenu = struct { bar: usize, item: tray_mod.Address, y: f32, after: u64 };
 const Want = union(enum) {
     none,
@@ -868,7 +868,7 @@ fn syncPopup(shell: *layer.Shell) void {
             popup_win = popup.Popup.create(gpa, io, shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-menu",
-                .output = bars[m.bar].output,
+                .output = m.output orelse bars[m.bar].output,
                 .keyboard = 1,
             }, &wakeLoop, true, 101);
         },
@@ -1964,19 +1964,31 @@ fn progress(since: i128, ms: i32) f32 {
     return std.math.clamp(gone / (@as(f32, @floatFromInt(ms)) * 1000), 0, 1);
 }
 
+fn displayAt(x: i32, y: i32) ?struct { c.SDL_Rect, ?*anyopaque } {
+    var count: c_int = 0;
+    const ids = c.SDL_GetDisplays(&count) orelse return null;
+    defer c.SDL_free(ids);
+    for (ids[0..@intCast(count)]) |id| {
+        var r: c.SDL_Rect = undefined;
+        if (!c.SDL_GetDisplayBounds(id, &r) or x < r.x or x >= r.x + r.w or y < r.y or y >= r.y + r.h) continue;
+        return .{ r, c.SDL_GetPointerProperty(c.SDL_GetDisplayProperties(id), c.SDL_PROP_DISPLAY_WAYLAND_WL_OUTPUT_POINTER, null) orelse return null };
+    }
+    return null;
+}
+
 fn openBarMenu(wins: *layer.Windows) void {
     const m = wins.menu;
     wins.menu.waiting = false;
-    const bi = barAt(m.x, m.y);
+    const bi = barOf(wins.withId(m.id) orelse return);
     var buf: [64]Group = undefined;
     for (buildGroups(wins, bi, &buf)) |*g| for (g.wins[0..g.n]) |w| if (w.id == m.id) {
-        const o = bars[bi].bounds;
+        const o, const output = displayAt(m.x, m.y) orelse .{ bars[bi].bounds, bars[bi].output };
         launcher = null;
         tray_menu = null;
         history = null;
         arranging = null;
         clip_bar = null;
-        menu = .{ .bar = bi, .key = .of(g.key()), .y = 0, .at = .{ @floatFromInt(m.x - o.x), @floatFromInt(m.y - o.y) } };
+        menu = .{ .bar = bi, .key = .of(g.key()), .y = 0, .at = .{ @floatFromInt(m.x - o.x), @floatFromInt(m.y - o.y) }, .one = m.id, .output = output };
         return;
     };
 }
@@ -2229,15 +2241,15 @@ fn placeAt(at: [2]f32, opts: dvui.Options) dvui.Options {
     return o;
 }
 
-fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32, at: ?[2]f32) bool {
+fn menuFrame(wins: *layer.Windows, m: *const Menu) bool {
     var keep = true;
     var buf: [64]Group = undefined;
-    const groups = buildGroups(wins, bi, &buf);
-    const g = findGroup(groups, key) orelse return false;
+    const groups = buildGroups(wins, m.bar, &buf);
+    const g = findGroup(groups, &m.key) orelse return false;
 
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, menuLook(y, at, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, menuLook(m.y, m.at, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
 
     var idx: usize = 0;
     if (g.n > 1) {
@@ -2264,8 +2276,8 @@ fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32, at: ?[2]f
         idx += 1;
     }
     if (g.n > 0) {
-        if (menuItem(if (g.n > 1) "すべて閉じる" else "閉じる", idx)) {
-            for (g.wins[0..g.n]) |w| w.close();
+        if (menuItem(if (g.n > 1 and m.one == null) "すべて閉じる" else "閉じる", idx)) {
+            for (g.wins[0..g.n]) |w| if (m.one == null or m.one == w.id) w.close();
             keep = false;
         }
     }
@@ -2275,7 +2287,7 @@ fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32, at: ?[2]f
     for (dvui.events()) |*e| {
         if (e.handled) continue;
         switch (e.evt) {
-            .mouse => |m| if (m.action == .press and !inside.contains(m.p)) {
+            .mouse => |me| if (me.action == .press and !inside.contains(me.p)) {
                 keep = false;
             },
             .key => |k| if (k.action == .down and k.code == .escape) {
@@ -2654,7 +2666,7 @@ pub fn main(init: std.process.Init) !void {
             };
             switch (shown) {
                 .tooltip => |*t| tooltipFrame(t, &wins),
-                .menu => |m| if (!menuFrame(&wins, m.bar, &m.key, m.y, m.at)) {
+                .menu => |*m| if (!menuFrame(&wins, m)) {
                     menu = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
