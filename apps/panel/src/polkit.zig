@@ -52,6 +52,7 @@ pub const Agent = struct {
     helper: i32 = -1,
     child: i32 = 0,
     wants: bool = false,
+    registered: bool = false,
     tries: u32 = 0,
     line: [1024]u8 = undefined,
     line_n: usize = 0,
@@ -66,10 +67,17 @@ pub const Agent = struct {
         _ = linux.mlock(&self.secret, self.secret.len);
         if (std.c.pipe(&self.pipe) != 0) return null;
         if (sd.add_object(self.bus, null, agent_path, &onCall, self) < 0) return null;
-        if (!self.register()) return null;
+        _ = sd.add_match(self.bus, null, "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.PolicyKit1'", &onOwner, self);
+        self.registered = self.register();
         const t = std.Thread.spawn(.{}, run, .{self}) catch return null;
         t.detach();
         return self;
+    }
+
+    fn onOwner(_: ?*Msg, data: ?*anyopaque, _: ?*Err) callconv(.c) c_int {
+        const self: *Agent = @ptrCast(@alignCast(data));
+        self.registered = false;
+        return 0;
     }
 
     fn register(self: *Agent) bool {
@@ -93,7 +101,7 @@ pub const Agent = struct {
         defer sd.error_free(&err);
         var r: ?*Msg = null;
         defer _ = sd.unref(r);
-        if (sd.call(self.bus, c, 0, &err, &r) >= 0) return true;
+        if (sd.call(self.bus, c, 3 * std.time.us_per_s, &err, &r) >= 0) return true;
         std.debug.print("polkit: {s}\n", .{err.message orelse "?"});
         return false;
     }
@@ -356,13 +364,14 @@ pub const Agent = struct {
     fn run(self: *Agent) void {
         while (true) {
             while (self.sd.process(self.bus, null) > 0) {}
+            if (!self.registered) self.registered = self.register();
             _ = self.sd.flush(self.bus);
             var fds = [3]linux.pollfd{
                 .{ .fd = self.sd.get_fd(self.bus), .events = @intCast(self.sd.get_events(self.bus)), .revents = 0 },
                 .{ .fd = self.pipe[0], .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = self.helper, .events = linux.POLL.IN, .revents = 0 },
             };
-            _ = linux.poll(&fds, 3, -1);
+            _ = linux.poll(&fds, 3, if (self.registered) -1 else 3000);
             if (fds[0].revents & (linux.POLL.HUP | linux.POLL.ERR) != 0) return;
             if (fds[1].revents != 0) {
                 var b: [16]u8 = undefined;

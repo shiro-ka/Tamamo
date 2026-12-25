@@ -207,6 +207,8 @@ pub const Finder = struct {
     }
 
     fn load(self: *Finder, path: []const u8) ?Icon {
+        const st = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return null;
+        if (st.kind != .file) return null;
         const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(4 << 20)) catch return null;
         if (std.mem.endsWith(u8, path, ".svg")) {
             defer self.gpa.free(bytes);
@@ -217,6 +219,7 @@ pub const Finder = struct {
     }
 
     fn desktopIcon(self: *Finder, app_id: []const u8, out: []u8) ?[]const u8 {
+        if (std.mem.indexOfScalar(u8, app_id, '/') != null) return null;
         const dirs = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications" };
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
         for (dirs) |dir| {

@@ -29,10 +29,12 @@ const Wl = struct {
     marshal: *const fn (*Proxy, u32, ?*const Interface, u32, u32, [*]Arg) callconv(.c) ?*Proxy,
     add_listener: *const fn (*Proxy, *const anyopaque, ?*anyopaque) callconv(.c) c_int,
     get_version: *const fn (*Proxy) callconv(.c) u32,
+    destroy: *const fn (*Proxy) callconv(.c) void,
     roundtrip: *const fn (*Proxy) callconv(.c) c_int,
     registry_interface: *const Interface,
     compositor_interface: *const Interface,
     region_interface: *const Interface,
+    callback_interface: *const Interface,
 };
 
 var wl: Wl = undefined;
@@ -43,10 +45,12 @@ fn load() bool {
         .{ "marshal", "wl_proxy_marshal_array_flags" },
         .{ "add_listener", "wl_proxy_add_listener" },
         .{ "get_version", "wl_proxy_get_version" },
+        .{ "destroy", "wl_proxy_destroy" },
         .{ "roundtrip", "wl_display_roundtrip" },
         .{ "registry_interface", "wl_registry_interface" },
         .{ "compositor_interface", "wl_compositor_interface" },
         .{ "region_interface", "wl_region_interface" },
+        .{ "callback_interface", "wl_callback_interface" },
     }) |pair| {
         const p = std.c.dlsym(lib, pair[1]) orelse return false;
         @field(wl, pair[0]) = @ptrCast(@alignCast(p));
@@ -334,6 +338,23 @@ pub const Surface = struct {
     pending: bool = false,
     closed: bool = false,
     wake: ?*const fn () void = null,
+    frame: ?*Proxy = null,
+
+    pub fn askFrame(self: *Surface) void {
+        if (self.frame) |old| wl.destroy(old);
+        var args = [_]Arg{.{ .n = 0 }};
+        const p = wl.marshal(self.surface, 3, wl.callback_interface, wl.get_version(self.surface), 0, &args) orelse return;
+        self.frame = p;
+        _ = wl.add_listener(p, &frame_listener, self);
+    }
+
+    fn frameDone(data: ?*anyopaque, p: *Proxy, _: u32) callconv(.c) void {
+        const self: *Surface = @ptrCast(@alignCast(data));
+        wl.destroy(p);
+        self.frame = null;
+    }
+
+    const frame_listener = [_]*const anyopaque{@ptrCast(&frameDone)};
 
     pub fn place(self: *Surface, left: i32, top: i32, w: u32, h: u32) void {
         self.request(3, &.{ .{ .i = top }, .{ .i = 0 }, .{ .i = 0 }, .{ .i = left } });
@@ -371,6 +392,8 @@ pub const Surface = struct {
     }
 
     pub fn destroy(self: *Surface) void {
+        if (self.frame) |p| wl.destroy(p);
+        self.frame = null;
         var args = [_]Arg{.{ .u = 0 }};
         _ = wl.marshal(self.proxy, 7, null, self.version, 1, &args);
     }
@@ -615,6 +638,7 @@ pub const Windows = struct {
     tabs: [max_tabs]Tabs = undefined,
     tabs_n: usize = 0,
     corner: f32 = 6,
+    online: bool = false,
     ask_seen: bool = false,
 
     fn notify(self: *Windows) void {
@@ -735,7 +759,8 @@ pub const Windows = struct {
         defer r.unlock();
         for (self.list.items) |w| w.seen = false;
         self.switcher.n = 0;
-        if (r.latest.items.len == 0) self.ask_seen = false;
+        self.online = r.latest.items.len > 0;
+        if (!self.online) self.ask_seen = false;
         self.ring = null;
         self.tabs_n = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');

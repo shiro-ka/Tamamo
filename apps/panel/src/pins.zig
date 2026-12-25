@@ -104,6 +104,7 @@ fn defaultApp(arena: std.mem.Allocator, io: std.Io, home: []const u8, mime: []co
 }
 
 pub fn resolve(gpa: std.mem.Allocator, io: std.Io, home: []const u8, id: []const u8) ?Pin {
+    if (std.mem.indexOfScalar(u8, id, '/') != null) return null;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     for (desktop_dirs) |dir| {
         const path = if (dir[0] == '/')

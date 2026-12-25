@@ -131,7 +131,10 @@ pub const Item = struct {
     }
 
     fn free(self: *Item, gpa: std.mem.Allocator) void {
-        for (self.parts[0..self.n]) |p| gpa.free(p.bytes);
+        for (self.parts[0..self.n]) |p| {
+            std.crypto.secureZero(u8, @constCast(p.bytes));
+            gpa.free(p.bytes);
+        }
     }
 };
 

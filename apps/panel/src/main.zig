@@ -156,7 +156,7 @@ fn nowNs() i128 {
     return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
 }
 const Menu = struct { bar: usize, key: Key, y: f32 };
-const TrayMenu = struct { bar: usize, item: usize, y: f32, after: u64 };
+const TrayMenu = struct { bar: usize, item: tray_mod.Address, y: f32, after: u64 };
 const Want = union(enum) {
     none,
     tooltip: Tooltip,
@@ -212,6 +212,9 @@ var cards: [notify.max_notes]Card = undefined;
 var card_n: usize = 0;
 var cards_gen: u64 = 0;
 var cards_dirty = false;
+var cards_after: i128 = 0;
+var popup_after: i128 = 0;
+const again_ns = 300 * std.time.ns_per_ms;
 var notes_win: ?*popup.Popup = null;
 
 const quit_wait = 2500 * std.time.ns_per_ms;
@@ -333,7 +336,9 @@ const Group = struct {
     }
 
     fn key(self: *const Group) []const u8 {
-        return if (self.pin) |p| p.id else self.app_id;
+        if (self.pin) |p| return p.id;
+        if (self.app_id.len == 0 and self.n > 0) return self.wins[0].uuidText();
+        return self.app_id;
     }
 
     fn activeIndex(self: *const Group) ?usize {
@@ -435,7 +440,7 @@ fn groupButton(g: *const Group) ButtonResult {
     if (icon) |ic| {
         const source: dvui.ImageSource = switch (ic) {
             .image => |bytes| .{ .imageFile = .{ .bytes = bytes, .name = "icon" } },
-            .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height } },
+            .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height, .invalidation = .bytes } },
         };
         _ = dvui.image(@src(), .{ .source = source, .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
     } else {
@@ -679,7 +684,7 @@ fn trayButtons(b: *Bar, bi: usize) bool {
     for (tray_items[0..tray_n], 0..) |*it, i| {
         if (it.passive) continue;
         var bw: dvui.ButtonWidget = undefined;
-        const open = if (tray_menu) |m| m.bar == bi and m.item == i else false;
+        const open = if (tray_menu) |m| m.bar == bi and m.item.eql(&it.address()) else false;
         bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 1, .h = 1 } else .{ .x = 1, .w = 1 }, .padding = .all(6) });
         var right = false;
         var middle = false;
@@ -716,24 +721,24 @@ fn trayButtons(b: *Bar, bi: usize) bool {
             menu = null;
             launcher = null;
             if (it.item_is_menu and has_menu) {
-                tray_menu = .{ .bar = bi, .item = i, .y = y, .after = t.menu_generation };
-                t.openMenu(i);
+                tray_menu = .{ .bar = bi, .item = it.address(), .y = y, .after = t.menu_generation };
+                t.openMenu(it.address());
             } else {
                 tray_menu = null;
-                t.activate(i, gx, gy);
+                t.activate(it.address(), gx, gy);
             }
         }
         if (right) {
             menu = null;
             launcher = null;
             if (has_menu) {
-                tray_menu = .{ .bar = bi, .item = i, .y = y, .after = t.menu_generation };
-                t.openMenu(i);
+                tray_menu = .{ .bar = bi, .item = it.address(), .y = y, .after = t.menu_generation };
+                t.openMenu(it.address());
             } else {
-                t.context(i, gx, gy);
+                t.context(it.address(), gx, gy);
             }
         }
-        if (middle) t.secondary(i, gx, gy);
+        if (middle) t.secondary(it.address(), gx, gy);
         if (r.hovered) {
             var key_buf: [128]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buf, "tray:{s}", .{it.key()}) catch "tray";
@@ -812,12 +817,12 @@ fn sameWant(a: Want, b: Want) bool {
         .clips => |l| b == .clips and b.clips == l,
         .asking => |x| b == .asking and std.meta.eql(x, b.asking),
         .quitting => |l| b == .quitting and b.quitting == l,
-        .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item == b.tray_menu.item and m.after == b.tray_menu.after,
+        .tray_menu => |m| b == .tray_menu and m.bar == b.tray_menu.bar and m.item.eql(&b.tray_menu.item) and m.after == b.tray_menu.after,
     };
 }
 
 fn syncPopup(shell: *layer.Shell) void {
-    if (sameWant(want, shown)) return;
+    if (sameWant(want, shown) or nowNs() < popup_after) return;
     if (popup_win) |p| p.destroy(gpa);
     popup_win = null;
     const had_shots = shown == .tooltip and shown.tooltip.shot_n > 0;
@@ -874,7 +879,7 @@ fn syncPopup(shell: *layer.Shell) void {
             popup_win = popup.Popup.create(gpa, io, shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-ring",
-                .output = bars[r.bar].output,
+                .output = bars[@min(r.bar, bar_n - 1)].output,
                 .keyboard = if (r.grab) 1 else 0,
                 .click_through = true,
             }, &wakeLoop, true, 107);
@@ -913,7 +918,7 @@ fn syncPopup(shell: *layer.Shell) void {
             popup_win = popup.Popup.create(gpa, io, shell, .{
                 .layer = .overlay,
                 .namespace = "tamamo-panel-switcher",
-                .output = bars[bi].output,
+                .output = bars[@min(bi, bar_n - 1)].output,
                 .click_through = true,
             }, &wakeLoop, true, 106);
         },
@@ -946,6 +951,9 @@ fn syncPopup(shell: *layer.Shell) void {
             }, &wakeLoop, true, 102);
         },
     }
+    if (popup_win != null or want == .none) return;
+    shown = .none;
+    popup_after = nowNs() + again_ns;
 }
 
 fn wrapBody(card: *Card, font: dvui.Font, width: f32) void {
@@ -995,7 +1003,7 @@ fn layoutCards() void {
 }
 
 fn syncNotes(shell: *layer.Shell) void {
-    if (!cards_dirty) return;
+    if (!cards_dirty or nowNs() < cards_after) return;
     cards_dirty = false;
     if (notes_win) |p| p.destroy(gpa);
     notes_win = null;
@@ -1021,11 +1029,17 @@ fn syncNotes(shell: *layer.Shell) void {
         .height = @intFromFloat(@ceil(h)),
         .margin = .{ near(.top), near(.right), near(.bottom), near(.left) },
     }, &wakeLoop, true, 104);
+    if (notes_win != null) return;
+    cards_dirty = true;
+    cards_after = nowNs() + again_ns;
 }
 
 fn noteIcon(n: *const notify.Note) ?icons.Icon {
     const raw = n.icon.get();
-    const name = if (std.mem.startsWith(u8, raw, "file://")) raw[7..] else raw;
+    const name = if (std.mem.startsWith(u8, raw, "file://")) path: {
+        const copy = dvui.currentWindow().arena().dupe(u8, raw["file://".len..]) catch break :path "";
+        break :path std.Uri.percentDecodeInPlace(copy);
+    } else raw;
     if (name.len > 0) if (finder.find(name, n.desktop.get())) |ic| return ic;
     if (n.desktop.len > 0) if (finder.find(n.desktop.get(), n.desktop.get())) |ic| return ic;
     if (n.app.len > 0) if (finder.find(n.app.get(), n.app.get())) |ic| return ic;
@@ -1245,7 +1259,7 @@ fn menuItem(label: []const u8, idx: usize) bool {
 fn iconSource(ic: icons.Icon) dvui.ImageSource {
     return switch (ic) {
         .image => |bytes| .{ .imageFile = .{ .bytes = bytes, .name = "icon" } },
-        .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height } },
+        .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height, .invalidation = .bytes } },
     };
 }
 
@@ -1977,6 +1991,10 @@ fn choosePower(wins: *layer.Windows, i: usize) bool {
         power_armed = i;
         return true;
     }
+    if (wins.remote != null and it.armed != null and !wins.online) {
+        warn("ウィンドウの一覧を読めないので、始められませんでした", "少し待ってから、もう一度選んでください");
+        return false;
+    }
     if (wins.remote != null and it.armed != null and wins.list.items.len > 0) {
         for (wins.list.items) |w| w.close();
         quitting = .{ .item = i, .since = nowNs() };
@@ -1984,6 +2002,16 @@ fn choosePower(wins: *layer.Windows, i: usize) bool {
     }
     finishQuit(wins, i);
     return false;
+}
+
+fn warn(title: []const u8, body: []const u8) void {
+    const child = std.process.spawn(io, .{ .argv = &.{ "notify-send", "-a", "Tamamo", "-u", "critical", title, body }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
+    (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
+}
+
+fn reap(child: std.process.Child) void {
+    var own = child;
+    _ = own.wait(io) catch {};
 }
 
 fn finishQuit(wins: *layer.Windows, i: usize) void {
@@ -1997,6 +2025,11 @@ fn finishQuit(wins: *layer.Windows, i: usize) void {
 
 fn stepQuit(wins: *layer.Windows) ?i128 {
     const q = &(quitting orelse return null);
+    if (wins.remote != null and !wins.online) {
+        quitting = null;
+        warn("途中でやめました", "開いているアプリが残っているか分からなくなりました。もう一度選んでください");
+        return null;
+    }
     if (wins.list.items.len == 0) {
         finishQuit(wins, q.item);
         return null;
@@ -2236,8 +2269,15 @@ fn currentWant() Want {
     if (tray_menu) |m| {
         if (tray) |t| {
             t.lock();
-            const ready = t.menu_generation > m.after and t.menu_item == m.item;
+            const ready = t.menu_generation > m.after and t.menu_item.eql(&m.item);
+            const here = for (t.items[0..t.item_n]) |*it| {
+                if (it.address().eql(&m.item)) break true;
+            } else false;
             t.unlock();
+            if (!here) {
+                tray_menu = null;
+                return .none;
+            }
             held = null;
             if (ready) return .{ .tray_menu = m };
         }
@@ -2323,6 +2363,9 @@ fn destroyAll() void {
     launcher = null;
     clip_bar = null;
     tray_menu = null;
+    ring_now = null;
+    switch_bar = null;
+    switch_since = 0;
     for (bars[0..bar_n]) |b| b.p.destroy(gpa);
     bar_n = 0;
 }
@@ -2334,6 +2377,7 @@ fn isDisplayEvent(t: u32) bool {
 pub fn main(init: std.process.Init) !void {
     gpa = init.gpa;
     io = init.io;
+    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
     _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (!c.SDL_Init(c.SDL_INIT_VIDEO)) {
@@ -2410,6 +2454,8 @@ pub fn main(init: std.process.Init) !void {
                 }
             };
         }
+
+        if (rebuild) continue;
 
         if (watcher) |w| if (w.take()) {
             loadWidgets();
@@ -2529,7 +2575,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (cards_dirty) {
             syncNotes(&shell);
-            wait = 0;
+            wait = if (cards_dirty) @min(wait, @as(u32, again_ns / std.time.ns_per_us)) else 0;
         }
         if (center) |cc| if (cc.generation != cards_gen) {
             wait = 0;
@@ -2540,6 +2586,7 @@ pub fn main(init: std.process.Init) !void {
         }
         want = currentWant();
         syncPopup(&shell);
+        if (popup_win == null and want != .none) wait = @min(wait, @as(u32, again_ns / std.time.ns_per_us));
         if (held != null and !tip_inside and tip_left_ns != 0) {
             const rest = tip_grace_ns - (nowNs() - tip_left_ns);
             wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(rest, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32)))));
@@ -2550,6 +2597,7 @@ pub fn main(init: std.process.Init) !void {
             if (p.surf.ack()) |size| _ = c.SDL_SetWindowSize(p.window, @intCast(size[0]), @intCast(size[1]));
             try p.win.begin(nstime);
             for (events[0..n]) |*e| {
+                if (shown == .asking and (e.type == c.SDL_EVENT_KEY_DOWN or e.type == c.SDL_EVENT_KEY_UP or e.type == c.SDL_EVENT_TEXT_INPUT)) continue;
                 if (c.SDL_GetWindowFromEvent(e) == p.window) _ = try p.back.addEvent(&p.win, e.*);
             }
             if (shown == .asking) for (events[0..n]) |*e| {
@@ -2611,6 +2659,7 @@ pub fn main(init: std.process.Init) !void {
         interrupted = try bars[0].p.back.waitEventTimeout(wait);
         wins.pull();
         answer(&wins);
+        if (c.SDL_HasEvents(c.SDL_EVENT_DISPLAY_FIRST, c.SDL_EVENT_DISPLAY_LAST)) continue;
         const had = tab_n;
         if (clips) |k| if (k.takePlaced() and clip_set.paste_on_pick) wins.paste();
         syncTabs(&shell, &wins);

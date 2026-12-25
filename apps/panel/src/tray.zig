@@ -83,6 +83,7 @@ pub fn Text(comptime n: usize) type {
 
         pub fn set(self: *@This(), s: []const u8) void {
             self.len = @min(s.len, n);
+            while (self.len > 0 and self.len < s.len and s[self.len] & 0xc0 == 0x80) self.len -= 1;
             @memcpy(self.buf[0..self.len], s[0..self.len]);
             self.buf[self.len] = 0;
         }
@@ -113,6 +114,20 @@ pub const Item = struct {
     pub fn key(self: *const Item) []const u8 {
         return self.service.get();
     }
+
+    pub fn address(self: *const Item) Address {
+        return .{ .service = self.service, .path = self.path, .menu = self.menu };
+    }
+};
+
+pub const Address = struct {
+    service: Text(96) = .{},
+    path: Text(128) = .{},
+    menu: Text(128) = .{},
+
+    pub fn eql(a: *const Address, b: *const Address) bool {
+        return std.mem.eql(u8, a.service.get(), b.service.get()) and std.mem.eql(u8, a.path.get(), b.path.get());
+    }
 };
 
 pub const MenuEntry = struct {
@@ -124,16 +139,17 @@ pub const MenuEntry = struct {
     toggle: ?bool = null,
 };
 
-const Point = struct { item: usize, x: i32, y: i32 };
+const Point = struct { item: Address, x: i32, y: i32 };
 const Request = union(enum) {
     activate: Point,
     secondary: Point,
     context: Point,
-    menu: usize,
-    menu_click: struct { item: usize, id: i32 },
+    menu: Address,
+    menu_click: struct { item: Address, id: i32 },
 };
 
 pub const max_items = 32;
+const max_side = 1024;
 pub const max_entries = 64;
 
 pub const Tray = struct {
@@ -151,7 +167,7 @@ pub const Tray = struct {
     requests: [16]Request = undefined,
     request_n: usize = 0,
     menu_generation: u64 = 0,
-    menu_item: usize = 0,
+    menu_item: Address = .{},
     entries: [max_entries]MenuEntry = undefined,
     entry_n: usize = 0,
 
@@ -194,23 +210,23 @@ pub const Tray = struct {
         self.poke();
     }
 
-    pub fn activate(self: *Tray, item: usize, x: i32, y: i32) void {
+    pub fn activate(self: *Tray, item: Address, x: i32, y: i32) void {
         self.push(.{ .activate = .{ .item = item, .x = x, .y = y } });
     }
 
-    pub fn secondary(self: *Tray, item: usize, x: i32, y: i32) void {
+    pub fn secondary(self: *Tray, item: Address, x: i32, y: i32) void {
         self.push(.{ .secondary = .{ .item = item, .x = x, .y = y } });
     }
 
-    pub fn context(self: *Tray, item: usize, x: i32, y: i32) void {
+    pub fn context(self: *Tray, item: Address, x: i32, y: i32) void {
         self.push(.{ .context = .{ .item = item, .x = x, .y = y } });
     }
 
-    pub fn openMenu(self: *Tray, item: usize) void {
+    pub fn openMenu(self: *Tray, item: Address) void {
         self.push(.{ .menu = item });
     }
 
-    pub fn clickMenu(self: *Tray, item: usize, id: i32) void {
+    pub fn clickMenu(self: *Tray, item: Address, id: i32) void {
         self.push(.{ .menu_click = .{ .item = item, .id = id } });
     }
 
@@ -260,28 +276,31 @@ pub const Tray = struct {
         const n = self.request_n;
         @memcpy(list[0..n], self.requests[0..n]);
         self.request_n = 0;
-        var targets: [max_items]struct { service: Text(96), path: Text(128), menu: Text(128) } = undefined;
-        for (self.items[0..self.item_n], 0..) |it, i| targets[i] = .{ .service = it.service, .path = it.path, .menu = it.menu };
-        const item_n = self.item_n;
         self.unlock();
         for (list[0..n]) |r| switch (r) {
             .activate, .secondary, .context => |a| {
-                if (a.item >= item_n) continue;
-                const t = &targets[a.item];
                 const method: [*:0]const u8 = switch (r) {
                     .activate => "Activate",
                     .secondary => "SecondaryActivate",
                     else => "ContextMenu",
                 };
-                self.sendXY(t.service.z(), t.path.z(), method, a.x, a.y);
+                self.sendXY(a.item.service.z(), a.item.path.z(), method, a.x, a.y);
             },
-            .menu => |i| {
-                if (i >= item_n or targets[i].menu.len == 0) continue;
-                self.fetchMenu(i, targets[i].service.z(), targets[i].menu.z());
+            .menu => |item| {
+                if (item.menu.len == 0) continue;
+                var entries: [max_entries]MenuEntry = undefined;
+                const got = self.fetchMenu(item.service.z(), item.menu.z(), &entries);
+                self.lock();
+                @memcpy(self.entries[0..got], entries[0..got]);
+                self.entry_n = got;
+                self.menu_item = item;
+                self.menu_generation += 1;
+                self.unlock();
+                self.wake();
             },
             .menu_click => |m| {
-                if (m.item >= item_n or targets[m.item].menu.len == 0) continue;
-                self.menuEvent(targets[m.item].service.z(), targets[m.item].menu.z(), m.id);
+                if (m.item.menu.len == 0) continue;
+                self.menuEvent(m.item.service.z(), m.item.menu.z(), m.id);
             },
         };
     }
@@ -422,12 +441,14 @@ pub const Tray = struct {
             var size: usize = 0;
             _ = self.sd.read_array(r, 'y', &ptr, &size);
             _ = self.sd.exit(r);
-            if (w <= 0 or h <= 0 or ptr == null or size < @as(usize, @intCast(w * h * 4))) continue;
+            if (w <= 0 or h <= 0 or w > max_side or h > max_side or ptr == null) continue;
+            const dots = @as(usize, @intCast(w)) * @as(usize, @intCast(h));
+            if (size < dots * 4) continue;
             const better = best_w == 0 or (best_w < 48 and w > best_w) or (w >= 48 and w < best_w);
             if (!better) continue;
-            const rgba = self.gpa.alloc(u8, @intCast(w * h * 4)) catch continue;
+            const rgba = self.gpa.alloc(u8, dots * 4) catch continue;
             const src = ptr.?;
-            for (0..@intCast(w * h)) |i| {
+            for (0..dots) |i| {
                 const a = src[i * 4];
                 const red = src[i * 4 + 1];
                 const g = src[i * 4 + 2];
@@ -445,7 +466,7 @@ pub const Tray = struct {
         }
     }
 
-    fn fetchMenu(self: *Tray, item: usize, service: [*:0]const u8, path: [*:0]const u8) void {
+    fn fetchMenu(self: *Tray, service: [*:0]const u8, path: [*:0]const u8, entries: *[max_entries]MenuEntry) usize {
         {
             var m: ?*Msg = null;
             if (self.sd.new_method_call(self.bus, &m, service, path, "com.canonical.dbusmenu", "AboutToShow") >= 0) {
@@ -460,7 +481,7 @@ pub const Tray = struct {
             }
         }
         var m: ?*Msg = null;
-        if (self.sd.new_method_call(self.bus, &m, service, path, "com.canonical.dbusmenu", "GetLayout") < 0) return;
+        if (self.sd.new_method_call(self.bus, &m, service, path, "com.canonical.dbusmenu", "GetLayout") < 0) return 0;
         defer _ = self.sd.unref(m);
         const parent: i32 = 0;
         const depth: i32 = -1;
@@ -471,27 +492,20 @@ pub const Tray = struct {
         var err: Err = .{};
         defer self.sd.error_free(&err);
         var reply: ?*Msg = null;
-        if (self.sd.call(self.bus, m.?, 2 * std.time.us_per_s, &err, &reply) < 0) return;
+        if (self.sd.call(self.bus, m.?, 2 * std.time.us_per_s, &err, &reply) < 0) return 0;
         defer _ = self.sd.unref(reply);
         const r = reply.?;
         var revision: u32 = 0;
         _ = self.sd.read_basic(r, 'u', &revision);
-        var entries: [max_entries]MenuEntry = undefined;
         var n: usize = 0;
         if (self.sd.enter(r, 'r', "ia{sv}av") > 0) {
             var id: i32 = 0;
             _ = self.sd.read_basic(r, 'i', &id);
             _ = self.sd.skip(r, "a{sv}");
-            self.readChildren(r, &entries, &n, 0);
+            self.readChildren(r, entries, &n, 0);
             _ = self.sd.exit(r);
         }
-        self.lock();
-        @memcpy(self.entries[0..n], entries[0..n]);
-        self.entry_n = n;
-        self.menu_item = item;
-        self.menu_generation += 1;
-        self.unlock();
-        self.wake();
+        return n;
     }
 
     fn readChildren(self: *Tray, r: *Msg, out: *[max_entries]MenuEntry, n: *usize, depth: u8) void {

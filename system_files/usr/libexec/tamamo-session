@@ -4,9 +4,17 @@ vars="XCURSOR_THEME XCURSOR_SIZE QT_QPA_PLATFORMTHEME WAYLAND_DISPLAY DISPLAY XD
 systemctl --user import-environment $vars
 dbus-update-activation-environment $vars
 systemctl --user start tamamo-session.target
+
+keep() {
+    while kill -0 "$PPID" 2>/dev/null; do
+        "$@"
+        sleep 1
+    done
+}
+
 [ -x /usr/libexec/pam_kwallet_init ] && /usr/libexec/pam_kwallet_init &
-tamamo-tank &
-until tamamo-panel; do sleep 1; done &
+keep tamamo-tank &
+keep tamamo-panel &
 /usr/libexec/ibus-ui-gtk3 --enable-wayland-im --exec-daemon --daemon-args "--xim --panel disable" &
 /usr/libexec/tamamo-idle &
 systemd-inhibit --what=handle-power-key --who=Tamamo --why=Tamamo tail --pid=$$ -f /dev/null &
