@@ -229,7 +229,7 @@ fn frame() !dvui.App.Result {
         if (check("ホバーでウィンドウの中身を出す", 35, &s.preview)) changed = true;
         if (s.preview and slider("中身の大きさ", 36, "{d:.0} px", &preview_size, 120, 480, 10)) changed = true;
 
-        if (dvui.button(@src(), "すべて既定に戻す", .{}, .{ .margin = .{ .y = 24 } })) {
+        if (tamamo_theme.ui.pressTwice(@src(), "", "すべて最初の値に戻す", "もう一度押すと戻す", .{ .margin = .{ .y = 24 } })) {
             s = .{};
             fromSettings();
             changed = true;

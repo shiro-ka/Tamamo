@@ -34,9 +34,11 @@ pub const Note = struct {
     image: [image_px * image_px * 4]u8 = undefined,
     image_w: u32 = 0,
     image_h: u32 = 0,
+    transient: bool = false,
 };
 
 pub const Past = struct {
+    id: u32,
     app: Text(64),
     icon: Text(128),
     desktop: Text(96),
@@ -124,14 +126,20 @@ pub const Center = struct {
     }
 
     fn remember(self: *Center, n: *const Note) void {
-        if (n.tag.len > 0) return;
+        if (n.tag.len > 0 or n.transient) return;
+        const known = for (self.past[0..self.past_n], 0..) |*p, i| {
+            if (p.id == n.id) break i;
+        } else null;
+        if (known) |i| {
+            std.mem.copyForwards(Past, self.past[i .. self.past_n - 1], self.past[i + 1 .. self.past_n]);
+            self.past_n -= 1;
+        } else self.unseen += 1;
         if (self.past_n == max_past) {
             std.mem.copyForwards(Past, self.past[0 .. max_past - 1], self.past[1..]);
             self.past_n -= 1;
         }
-        self.past[self.past_n] = .{ .app = n.app, .icon = n.icon, .desktop = n.desktop, .summary = n.summary, .body = n.body, .at = time(null) };
+        self.past[self.past_n] = .{ .id = n.id, .app = n.app, .icon = n.icon, .desktop = n.desktop, .summary = n.summary, .body = n.body, .at = time(null) };
         self.past_n += 1;
-        self.unseen += 1;
     }
 
     pub fn forget(self: *Center) void {
@@ -317,6 +325,10 @@ pub const Center = struct {
                         var v: i32 = 0;
                         _ = sd.read_basic(m, 'i', &v);
                         note.value = @intCast(std.math.clamp(v, 0, 100));
+                    } else if (std.mem.eql(u8, sig, "b") and std.mem.eql(u8, key, "transient")) {
+                        var on: i32 = 0;
+                        _ = sd.read_basic(m, 'b', &on);
+                        note.transient = on != 0;
                     } else if (std.mem.eql(u8, sig, "s") and std.mem.eql(u8, key, "x-canonical-private-synchronous")) {
                         note.tag.set(self.readText(m) orelse "");
                     } else if (std.mem.eql(u8, sig, "s") and std.mem.eql(u8, key, "desktop-entry")) {
@@ -338,16 +350,21 @@ pub const Center = struct {
 
         self.lock();
         defer self.unlock();
-        self.remember(&note);
         for (self.notes[0..self.note_n]) |*old| if ((replaces != 0 and old.id == replaces) or (note.tag.len > 0 and std.mem.eql(u8, old.tag.get(), note.tag.get()))) {
             note.id = old.id;
+            self.remember(&note);
             old.* = note;
             self.generation += 1;
             return note.id;
         };
-        self.next_id +%= 1;
-        if (self.next_id == 0) self.next_id = 1;
-        note.id = self.next_id;
+        if (replaces != 0 and replaces <= self.next_id) {
+            note.id = replaces;
+        } else {
+            self.next_id +%= 1;
+            if (self.next_id == 0) self.next_id = 1;
+            note.id = self.next_id;
+        }
+        self.remember(&note);
         if (!self.show.load(.acquire) and !note.critical and note.tag.len == 0) {
             self.queue(.{ .closed = .{ .id = note.id, .reason = .expired } });
             return note.id;
@@ -398,6 +415,16 @@ test "画像を縮めて持つ" {
     try std.testing.expectEqual(@as(u32, 0), bad.image_w);
 }
 
+fn tagName(inside: []const u8) ?[]const u8 {
+    const text = if (std.mem.startsWith(u8, inside, "/")) inside[1..] else inside;
+    var n: usize = 0;
+    while (n < text.len and std.ascii.isAlphabetic(text[n])) n += 1;
+    if (n < text.len and text[n] != ' ' and text[n] != '/') return null;
+    return for ([_][]const u8{ "b", "i", "u", "a", "img", "br" }) |known| {
+        if (std.ascii.eqlIgnoreCase(text[0..n], known)) break known;
+    } else null;
+}
+
 fn setPlain(out: anytype, raw: []const u8, markup: bool) void {
     var n: usize = 0;
     var i: usize = 0;
@@ -407,10 +434,11 @@ fn setPlain(out: anytype, raw: []const u8, markup: bool) void {
         i += piece.len;
         if (markup and piece[0] == '<') {
             if (std.mem.indexOfScalarPos(u8, raw, i, '>')) |end| {
-                const tag = raw[i..end];
-                i = end + 1;
-                if (!std.mem.startsWith(u8, tag, "br")) continue;
-                piece = "\n";
+                if (tagName(raw[i..end])) |tag| {
+                    i = end + 1;
+                    if (!std.mem.eql(u8, tag, "br")) continue;
+                    piece = "\n";
+                }
             }
         } else if (markup and piece[0] == '&') {
             for ([_][2][]const u8{ .{ "amp;", "&" }, .{ "lt;", "<" }, .{ "gt;", ">" }, .{ "quot;", "\"" }, .{ "apos;", "'" }, .{ "#39;", "'" } }) |e| {
@@ -451,6 +479,8 @@ test "飾りの記号を外す" {
     var t: Text(64) = .{};
     setPlain(&t, "<b>太字</b> &amp; <i>斜め</i><br/>次\n", true);
     try std.testing.expectEqualStrings("太字 & 斜め\n次", t.get());
+    setPlain(&t, "Foo <foo@example.com> <a@b.jp> <a href=\"x\">y</a>", true);
+    try std.testing.expectEqualStrings("Foo <foo@example.com> <a@b.jp> y", t.get());
     setPlain(&t, "1 < 2 & 3", true);
     try std.testing.expectEqualStrings("1 < 2 & 3", t.get());
     setPlain(&t, "<b>", false);
@@ -461,4 +491,23 @@ test "入りきらない文字は途中で切らない" {
     var t: Text(8) = .{};
     setPlain(&t, "あいう", false);
     try std.testing.expectEqualStrings("あい", t.get());
+}
+
+test "差し替えた通知は、過ぎた通知の中でも1つ" {
+    const c = try std.testing.allocator.create(Center);
+    defer std.testing.allocator.destroy(c);
+    c.past_n = 0;
+    c.unseen = 0;
+    var n: Note = .{ .id = 1 };
+    c.remember(&n);
+    n.id = 2;
+    c.remember(&n);
+    n.id = 1;
+    for (0..40) |_| c.remember(&n);
+    try std.testing.expectEqual(2, c.past_n);
+    try std.testing.expectEqual(2, c.unseen);
+    try std.testing.expectEqual(1, c.past[1].id);
+    n = .{ .id = 3, .transient = true };
+    c.remember(&n);
+    try std.testing.expectEqual(2, c.past_n);
 }
