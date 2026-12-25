@@ -599,7 +599,7 @@ test "folders that cannot be written to move as a whole" {
     try testing.expect(!fileops.exists(io, p.here.dir, "w"));
     try expectText(p.far, "w/a/ro/z", "z");
     try testing.expectEqual(@as(linux.mode_t, 0o555), try modeOf(p.far, "w"));
-    try testing.expectError(error.AccessDenied, moveInto(testing.allocator, io, p.far, "w/a", p.far, true, .{}));
+    if (linux.getuid() != 0) try testing.expectError(error.AccessDenied, moveInto(testing.allocator, io, p.far, "w/a", p.far, true, .{}));
     _ = chmodAt(p.far, "w", 0o755);
     _ = chmodAt(p.far, "w/a", 0o555);
     testing.allocator.free(try moveInto(testing.allocator, io, p.far, "w/a", p.far, true, .{}));
