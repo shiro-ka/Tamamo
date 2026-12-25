@@ -10,7 +10,7 @@ miss() {
 
 commands=(
     7z awk bluetoothctl brightnessctl busctl cut dbus-update-activation-environment env ffmpegthumbnailer
-    flatpak gio grep grim gzip loginctl nmcli notify-send pactl pkill playerctl pw-dump pw-play rfkill river
+    flatpak gio grep grim gsettings gzip kreadconfig6 kwriteconfig6 loginctl nmcli notify-send pactl pkill playerctl pw-dump pw-play rfkill river
     rpm-ostree setsid sh slurp swayidle swaylock systemctl systemd-inhibit tail tamamo tar unar wl-copy
     wlopm wlr-randr wpctl xdg-open xdg-user-dir
 )
@@ -20,6 +20,7 @@ done
 
 files=(
     /usr/libexec/ibus-ui-gtk3
+    /usr/share/fonts/font-aq/FontAqUI-Regular.ttf
     /usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc
     /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga
 )

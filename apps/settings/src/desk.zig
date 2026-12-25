@@ -5,6 +5,7 @@ const config = @import("tamamo_config");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 const link = @import("tamamo_link");
+const tamamo_theme = @import("tamamo_theme");
 
 var set: ?desktop.Settings = null;
 var base: desktop.Settings = .{};
@@ -83,7 +84,28 @@ pub fn notesFrame(gpa: std.mem.Allocator) void {
     }
 }
 
+var letters: ?u16 = null;
+var letters_at: i128 = 0;
+const letters_wait = 400 * std.time.ns_per_ms;
+
+fn lettersRow(gpa: std.mem.Allocator) void {
+    ui.heading("文字", 0);
+    var now: u16 = letters orelse @intFromFloat(@round(tamamo_theme.current.font_size));
+    if (size("文字の大きさ", 22, &now, 12, 24)) {
+        letters = now;
+        letters_at = run.nowNs() + letters_wait;
+    }
+    ui.note("Tamamo のアプリとパネルは、すぐに変わります。KDE のアプリと Floorp は、開き直すと変わります。", 8);
+    const picked = letters orelse return;
+    if (run.nowNs() < letters_at) return dvui.timer(dvui.parentGet().data().id, 100_000);
+    letters = null;
+    tamamo_theme.setFontSize(gpa, dvui.io, @intCast(picked)) catch return run.say("設定を保存できませんでした");
+    var buf: [8]u8 = undefined;
+    run.launch(&.{ "/usr/libexec/tamamo-font", std.fmt.bufPrint(&buf, "{d}", .{picked}) catch return });
+}
+
 pub fn frame(gpa: std.mem.Allocator) void {
+    lettersRow(gpa);
     load(gpa);
     ui.heading("ウィンドウ", 2);
     const w = &set.?.windows;

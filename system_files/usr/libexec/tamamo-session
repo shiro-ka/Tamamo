@@ -4,6 +4,7 @@ vars="XCURSOR_THEME XCURSOR_SIZE QT_QPA_PLATFORMTHEME WAYLAND_DISPLAY DISPLAY XD
 systemctl --user import-environment $vars
 dbus-update-activation-environment $vars
 systemctl --user start tamamo-session.target
+case $(gsettings get org.gnome.desktop.interface font-name) in "'Noto Sans"*" 10'") gsettings reset org.gnome.desktop.interface font-name ;; esac
 
 keep() {
     while kill -0 "$PPID" 2>/dev/null; do

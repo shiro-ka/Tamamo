@@ -1,0 +1,17 @@
+#!/bin/sh
+points=$(awk -v size="$1" 'BEGIN { print int(size * 20 / 17 + 0.5) / 2 }')
+small=$(awk -v points="$points" 'BEGIN { print points - 2 }')
+
+kde() {
+    now=$(kreadconfig6 --file kdeglobals --group "$1" --key "$2")
+    [ -n "$now" ] && kwriteconfig6 --file kdeglobals --group "$1" --key "$2" "$(printf '%s\n' "$now" | awk -F, -v OFS=, -v points="$3" '{ $2 = points; print }')"
+}
+
+kde General font "$points"
+kde General menuFont "$points"
+kde General toolBarFont "$points"
+kde General smallestReadableFont "$small"
+kde WM activeFont "$points"
+dbus-send --session --type=signal /KDEPlatformTheme org.kde.KDEPlatformTheme.refreshFonts
+name=$(gsettings get org.gnome.desktop.interface font-name | tr -d "'")
+gsettings set org.gnome.desktop.interface font-name "${name% *} $points"

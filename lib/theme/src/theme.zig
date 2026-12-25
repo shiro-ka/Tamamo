@@ -16,6 +16,21 @@ fn load(gpa: std.mem.Allocator, io: std.Io) !Tokens {
     return tokens.load(Tokens, gpa, arena.allocator(), io);
 }
 
+pub fn setFontSize(gpa: std.mem.Allocator, io: std.Io, size: u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    const file = try config.path(a, "theme.zon");
+    const old = cwd.readFileAlloc(io, file, a, .limited(1 << 16)) catch |err| if (err == error.FileNotFound) "" else return err;
+    try cwd.createDirPath(io, std.fs.path.dirname(file).?);
+    var to = try cwd.createFileAtomic(io, file, .{ .replace = true });
+    defer to.deinit(io);
+    try to.file.writeStreamingAll(io, try tokens.withFontSize(a, old, size));
+    try to.file.sync(io);
+    try to.replace(io);
+}
+
 pub fn build(t: Tokens) dvui.Theme {
     const body: dvui.Font = .find(.{ .family = t.font_family, .size = t.font_size });
     const press = t.tint.lerp(t.text, 0.08);

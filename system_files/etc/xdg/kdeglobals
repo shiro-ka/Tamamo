@@ -1,5 +1,12 @@
 [General]
 ColorScheme=BreezeDark
+font=Font Aq UI,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Font Aq UI,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Font Aq UI,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Font Aq UI,8,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
+[WM]
+activeFont=Font Aq UI,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
 
 [Icons]
 Theme=breeze-dark

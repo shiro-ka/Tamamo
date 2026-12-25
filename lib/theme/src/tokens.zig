@@ -93,6 +93,35 @@ pub fn load(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocator, 
     return readUserFile(T, gpa, arena, io) orelse try parse(T, gpa, arena, default_source, "default.zon");
 }
 
+pub fn withFontSize(a: std.mem.Allocator, text: []const u8, size: u8) ![]const u8 {
+    const key = ".font_size";
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, key)) |at| : (from = at + key.len) {
+        const line = if (std.mem.lastIndexOfScalar(u8, text[0..at], '\n')) |n| n + 1 else 0;
+        if (std.mem.indexOf(u8, text[line..at], "//") != null) continue;
+        const end = std.mem.indexOfAnyPos(u8, text, at, ",}\n") orelse text.len;
+        return std.fmt.allocPrint(a, "{s}{s} = {d}{s}", .{ text[0..at], key, size, text[end..] });
+    }
+    const open = std.mem.indexOf(u8, text, ".{") orelse return std.fmt.allocPrint(a, ".{{ {s} = {d} }}\n", .{ key, size });
+    return std.fmt.allocPrint(a, "{s}\n    {s} = {d},{s}", .{ text[0 .. open + 2], key, size, text[open + 2 ..] });
+}
+
+test "only the size of the letters is rewritten" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings(".{ .font_size = 20 }\n", try withFontSize(a, "", 20));
+    for ([_][]const u8{ "", ".{}", ".{ .corner = 3 }", ".{ .font_size = 14, .corner = 3 }", ".{\n    // .font_size = 9,\n    .corner = 3,\n}", ".{ .corner = 3, .font_size = 14.5 }" }) |before| {
+        const text = try withFontSize(a, before, 21);
+        var theme = try parse(Sample, t.allocator, a, default_source, "default.zon");
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        try std.zon.parse.updateFromSlice(Sample, &theme, .{ .diagnostics = &diagnostics, .gpa = t.allocator, .arena = a, .source = try a.dupeSentinel(u8, text, 0), .ignore_unknown_fields = true });
+        try t.expectEqual(21, theme.font_size);
+        if (std.mem.indexOf(u8, before, "corner") != null) try t.expectEqual(3, theme.corner.?);
+    }
+}
+
 const Sample = Tokens(Rgba);
 
 fn over(top: Rgba, under: Rgba) [3]f64 {
