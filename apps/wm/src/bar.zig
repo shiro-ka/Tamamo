@@ -1,0 +1,336 @@
+const std = @import("std");
+const wayland = @import("wayland");
+const wl = wayland.client.wl;
+const wp = wayland.client.wp;
+const river = wayland.client.river;
+const tokens = @import("tokens");
+const Kit = @import("frame.zig").Kit;
+const linux = std.os.linux;
+
+pub const height = 28;
+const button_w = 32;
+const mark = 9;
+
+pub const Button = enum { close, maximize, minimize };
+
+pub const Colors = struct {
+    on: tokens.Rgba,
+    on_text: tokens.Rgba,
+    off: tokens.Rgba,
+    off_text: tokens.Rgba,
+    accent: tokens.Rgba,
+    danger: tokens.Rgba,
+};
+
+pub const Look = struct {
+    w: i32,
+    scale: i32,
+    radius: i32,
+    focused: bool,
+    maximized: bool,
+    can_maximize: bool,
+    can_minimize: bool,
+    hover: ?Button = null,
+    down: bool = false,
+    colors: Colors,
+    size: f32,
+    generation: u32,
+
+    fn buttons(self: Look) [3]?Button {
+        return .{ .close, if (self.can_maximize) .maximize else null, if (self.can_minimize) .minimize else null };
+    }
+
+    fn buttonsWidth(self: Look) i32 {
+        var n: i32 = 0;
+        for (self.buttons()) |b| n += @intFromBool(b != null);
+        return n * button_w;
+    }
+};
+
+pub fn buttonAt(look: Look, x: i32) ?Button {
+    var right = look.w;
+    for (look.buttons()) |b| {
+        const button = b orelse continue;
+        if (x < right and x >= right - button_w) return button;
+        right -= button_w;
+    }
+    return null;
+}
+
+const Lib = struct {
+    surface: *const fn ([*]u8, c_int, c_int, c_int, c_int) callconv(.c) ?*anyopaque,
+    surface_flush: *const fn (*anyopaque) callconv(.c) void,
+    surface_destroy: *const fn (*anyopaque) callconv(.c) void,
+    create: *const fn (*anyopaque) callconv(.c) ?*anyopaque,
+    destroy: *const fn (*anyopaque) callconv(.c) void,
+    scale: *const fn (*anyopaque, f64, f64) callconv(.c) void,
+    source: *const fn (*anyopaque, f64, f64, f64, f64) callconv(.c) void,
+    arc: *const fn (*anyopaque, f64, f64, f64, f64, f64) callconv(.c) void,
+    move_to: *const fn (*anyopaque, f64, f64) callconv(.c) void,
+    line_to: *const fn (*anyopaque, f64, f64) callconv(.c) void,
+    rectangle: *const fn (*anyopaque, f64, f64, f64, f64) callconv(.c) void,
+    close_path: *const fn (*anyopaque) callconv(.c) void,
+    line_width: *const fn (*anyopaque, f64) callconv(.c) void,
+    line_cap: *const fn (*anyopaque, c_int) callconv(.c) void,
+    fill: *const fn (*anyopaque) callconv(.c) void,
+    stroke: *const fn (*anyopaque) callconv(.c) void,
+    clip: *const fn (*anyopaque) callconv(.c) void,
+    layout: *const fn (*anyopaque) callconv(.c) ?*anyopaque,
+    layout_show: *const fn (*anyopaque, *anyopaque) callconv(.c) void,
+    layout_text: *const fn (*anyopaque, [*]const u8, c_int) callconv(.c) void,
+    layout_font: *const fn (*anyopaque, *anyopaque) callconv(.c) void,
+    layout_width: *const fn (*anyopaque, c_int) callconv(.c) void,
+    layout_ellipsize: *const fn (*anyopaque, c_int) callconv(.c) void,
+    layout_single: *const fn (*anyopaque, c_int) callconv(.c) void,
+    layout_size: *const fn (*anyopaque, ?*c_int, ?*c_int) callconv(.c) void,
+    font: *const fn () callconv(.c) ?*anyopaque,
+    font_family: *const fn (*anyopaque, [*:0]const u8) callconv(.c) void,
+    font_size: *const fn (*anyopaque, f64) callconv(.c) void,
+    font_free: *const fn (*anyopaque) callconv(.c) void,
+    unref: *const fn (*anyopaque) callconv(.c) void,
+};
+
+var lib: ?Lib = null;
+var tried = false;
+var family_buf: [128:0]u8 = @splat(0);
+
+pub fn setFamily(name: []const u8) void {
+    const n = @min(name.len, family_buf.len);
+    @memcpy(family_buf[0..n], name[0..n]);
+    family_buf[n] = 0;
+}
+
+pub fn ready() bool {
+    return load() != null;
+}
+
+fn load() ?*const Lib {
+    if (tried) return if (lib) |*l| l else null;
+    tried = true;
+    const cairo = std.c.dlopen("libcairo.so.2", .{ .NOW = true }) orelse return null;
+    const pango = std.c.dlopen("libpangocairo-1.0.so.0", .{ .NOW = true }) orelse return null;
+    var l: Lib = undefined;
+    inline for (.{
+        .{ "surface", "cairo_image_surface_create_for_data" },
+        .{ "surface_flush", "cairo_surface_flush" },
+        .{ "surface_destroy", "cairo_surface_destroy" },
+        .{ "create", "cairo_create" },
+        .{ "destroy", "cairo_destroy" },
+        .{ "scale", "cairo_scale" },
+        .{ "source", "cairo_set_source_rgba" },
+        .{ "arc", "cairo_arc" },
+        .{ "move_to", "cairo_move_to" },
+        .{ "line_to", "cairo_line_to" },
+        .{ "rectangle", "cairo_rectangle" },
+        .{ "close_path", "cairo_close_path" },
+        .{ "line_width", "cairo_set_line_width" },
+        .{ "line_cap", "cairo_set_line_cap" },
+        .{ "fill", "cairo_fill" },
+        .{ "stroke", "cairo_stroke" },
+        .{ "clip", "cairo_clip" },
+    }) |t| @field(l, t[0]) = @ptrCast(@alignCast(std.c.dlsym(cairo, t[1]) orelse return null));
+    inline for (.{
+        .{ "layout", "pango_cairo_create_layout" },
+        .{ "layout_show", "pango_cairo_show_layout" },
+        .{ "layout_text", "pango_layout_set_text" },
+        .{ "layout_font", "pango_layout_set_font_description" },
+        .{ "layout_width", "pango_layout_set_width" },
+        .{ "layout_ellipsize", "pango_layout_set_ellipsize" },
+        .{ "layout_single", "pango_layout_set_single_paragraph_mode" },
+        .{ "layout_size", "pango_layout_get_pixel_size" },
+        .{ "font", "pango_font_description_new" },
+        .{ "font_family", "pango_font_description_set_family" },
+        .{ "font_size", "pango_font_description_set_absolute_size" },
+        .{ "font_free", "pango_font_description_free" },
+        .{ "unref", "g_object_unref" },
+    }) |t| @field(l, t[0]) = @ptrCast(@alignCast(std.c.dlsym(pango, t[1]) orelse return null));
+    lib = l;
+    return &lib.?;
+}
+
+fn ink(l: *const Lib, c: *anyopaque, color: tokens.Rgba) void {
+    l.source(c, part(color.r), part(color.g), part(color.b), part(color.a));
+}
+
+fn part(v: u8) f64 {
+    return @as(f64, @floatFromInt(v)) / 255;
+}
+
+fn mix(a: tokens.Rgba, b: tokens.Rgba, t: f32) tokens.Rgba {
+    const one = struct {
+        fn one(x: u8, y: u8, k: f32) u8 {
+            return @intFromFloat(@round(@as(f32, @floatFromInt(x)) * (1 - k) + @as(f32, @floatFromInt(y)) * k));
+        }
+    }.one;
+    return .{ .r = one(a.r, b.r, t), .g = one(a.g, b.g, t), .b = one(a.b, b.b, t) };
+}
+
+fn paint(data: []u8, look: Look, title: []const u8) !void {
+    const l = load() orelse return error.NoCairo;
+    const s = look.scale;
+    const surface = l.surface(data.ptr, 0, look.w * s, height * s, look.w * s * 4) orelse return error.NoCairo;
+    defer l.surface_destroy(surface);
+    const c = l.create(surface) orelse return error.NoCairo;
+    defer l.destroy(c);
+    l.scale(c, @floatFromInt(s), @floatFromInt(s));
+    const w: f64 = @floatFromInt(look.w);
+    const h: f64 = height;
+    const r: f64 = @floatFromInt(look.radius);
+    const pi = std.math.pi;
+    if (r > 0) {
+        l.arc(c, r, r, r, pi, 1.5 * pi);
+        l.arc(c, w - r, r, r, 1.5 * pi, 2 * pi);
+        l.line_to(c, w, h);
+        l.line_to(c, 0, h);
+        l.close_path(c);
+        l.clip(c);
+    }
+    const fill = if (look.focused) look.colors.on else look.colors.off;
+    const text = if (look.focused) look.colors.on_text else look.colors.off_text;
+    ink(l, c, fill);
+    l.rectangle(c, 0, 0, w, h);
+    l.fill(c);
+
+    var right = w;
+    for (look.buttons()) |b| {
+        const button = b orelse continue;
+        const x = right - button_w;
+        right = x;
+        if (look.hover == button) {
+            ink(l, c, mix(fill, if (button == .close) look.colors.danger else look.colors.accent, if (look.down) 0.55 else 0.35));
+            l.rectangle(c, x, 0, button_w, h);
+            l.fill(c);
+        }
+        ink(l, c, text);
+        l.line_width(c, 1.4);
+        l.line_cap(c, 1);
+        const cx = x + @as(f64, button_w) / 2;
+        const cy = h / 2;
+        const m: f64 = @as(f64, mark) / 2;
+        switch (button) {
+            .close => {
+                l.move_to(c, cx - m, cy - m);
+                l.line_to(c, cx + m, cy + m);
+                l.move_to(c, cx + m, cy - m);
+                l.line_to(c, cx - m, cy + m);
+            },
+            .maximize => if (look.maximized) {
+                l.rectangle(c, cx - m, cy - m + 2, mark - 2, mark - 2);
+                l.move_to(c, cx - m + 2.5, cy - m);
+                l.line_to(c, cx + m, cy - m);
+                l.line_to(c, cx + m, cy + m - 2.5);
+            } else l.rectangle(c, cx - m, cy - m, mark, mark),
+            .minimize => {
+                l.move_to(c, cx - m, cy + m - 1);
+                l.line_to(c, cx + m, cy + m - 1);
+            },
+        }
+        l.stroke(c);
+    }
+
+    const room = right - 12 - 6;
+    if (room < 20 or title.len == 0) return l.surface_flush(surface);
+    const layout = l.layout(c) orelse return;
+    defer l.unref(layout);
+    const font = l.font() orelse return;
+    defer l.font_free(font);
+    l.font_family(font, &family_buf);
+    l.font_size(font, look.size * 1024);
+    l.layout_font(layout, font);
+    l.layout_single(layout, 1);
+    l.layout_width(layout, @intFromFloat(room * 1024));
+    l.layout_ellipsize(layout, 3);
+    l.layout_text(layout, title.ptr, @intCast(title.len));
+    var th: c_int = 0;
+    l.layout_size(layout, null, &th);
+    ink(l, c, text);
+    l.move_to(c, 12, @round((h - @as(f64, @floatFromInt(th))) / 2));
+    l.layout_show(c, layout);
+    l.surface_flush(surface);
+}
+
+pub const Bar = struct {
+    kit: *Kit,
+    root: *wl.Surface,
+    deco: *river.DecorationV1,
+    view: *wp.Viewport,
+    buffer: ?*wl.Buffer = null,
+    look: ?Look = null,
+    words: u64 = 0,
+
+    pub fn create(kit: *Kit, window: *river.WindowV1) !Bar {
+        const root = try kit.compositor.createSurface();
+        return .{ .kit = kit, .root = root, .deco = try window.getDecorationAbove(root), .view = try kit.views.getViewport(root) };
+    }
+
+    pub fn destroy(self: *Bar) void {
+        self.view.destroy();
+        self.deco.destroy();
+        self.root.destroy();
+        if (self.buffer) |b| b.destroy();
+    }
+
+    pub fn update(self: *Bar, look: Look, title: []const u8) !void {
+        const words = std.hash.Wyhash.hash(0, title);
+        if (self.look) |old| if (std.meta.eql(old, look) and words == self.words) return;
+        if (look.w < 1) return;
+        const stride: usize = @intCast(look.w * look.scale * 4);
+        const size = stride * @as(usize, @intCast(height * look.scale));
+        const rc = linux.memfd_create("tamamo-bar", linux.MFD.CLOEXEC);
+        if (linux.errno(rc) != .SUCCESS) return error.OutOfMemory;
+        const fd: i32 = @intCast(rc);
+        defer _ = linux.close(fd);
+        if (linux.errno(linux.ftruncate(fd, @intCast(size))) != .SUCCESS) return error.OutOfMemory;
+        const map = try std.posix.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+        defer std.posix.munmap(map);
+        try paint(map[0..size], look, if (std.unicode.utf8ValidateSlice(title)) title else "");
+        const pool = try self.kit.shm.createPool(fd, @intCast(size));
+        defer pool.destroy();
+        const buffer = try pool.createBuffer(0, look.w * look.scale, height * look.scale, @intCast(stride), .argb8888);
+        self.root.attach(buffer, 0, 0);
+        self.root.damageBuffer(0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
+        self.view.setDestination(look.w, height);
+        self.deco.setOffset(0, -height);
+        self.deco.syncNextCommit();
+        self.root.commit();
+        if (self.buffer) |b| b.destroy();
+        self.buffer = buffer;
+        self.look = look;
+        self.words = words;
+    }
+};
+
+const sample: Look = .{
+    .w = 200,
+    .scale = 1,
+    .radius = 5,
+    .focused = true,
+    .maximized = false,
+    .can_maximize = true,
+    .can_minimize = true,
+    .size = 14,
+    .generation = 0,
+    .colors = .{
+        .on = .{ .r = 10, .g = 20, .b = 30 },
+        .on_text = .{ .r = 255, .g = 255, .b = 255 },
+        .off = .{ .r = 0, .g = 0, .b = 0 },
+        .off_text = .{ .r = 200, .g = 200, .b = 200 },
+        .accent = .{ .r = 0, .g = 0, .b = 255 },
+        .danger = .{ .r = 255, .g = 0, .b = 0 },
+    },
+};
+
+test "buttons sit at the end of the bar" {
+    const t = std.testing;
+    try t.expectEqual(.close, buttonAt(sample, 199));
+    try t.expectEqual(.close, buttonAt(sample, 168));
+    try t.expectEqual(.maximize, buttonAt(sample, 167));
+    try t.expectEqual(.minimize, buttonAt(sample, 105));
+    try t.expectEqual(null, buttonAt(sample, 103));
+    try t.expectEqual(null, buttonAt(sample, 200));
+    var only = sample;
+    only.can_maximize = false;
+    only.can_minimize = false;
+    try t.expectEqual(.close, buttonAt(only, 170));
+    try t.expectEqual(null, buttonAt(only, 160));
+}

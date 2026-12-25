@@ -22,6 +22,7 @@ pub const Windows = struct {
     radius: u16 = 7,
     border: u16 = 2,
     gap: u16 = 8,
+    title_bar: bool = true,
     drop_center: DropCenter = .tabs,
     drag_gaps: bool = true,
     motion: Motion = .desktop,

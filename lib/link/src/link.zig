@@ -68,6 +68,8 @@ pub const Ask = struct {
     y: i32 = 0,
 };
 
+pub const Menu = struct { seq: u32 = 0, id: u32 = 0, x: i32 = 0, y: i32 = 0 };
+
 pub const Ring = struct {
     seq: u32,
     x: i32,
@@ -114,6 +116,7 @@ pub const Window = struct {
 
 pub const State = union(enum) {
     ask: Ask,
+    menu: Menu,
     ring: Ring,
     corner: u16,
     tabs: Tabs,
@@ -124,6 +127,7 @@ pub const State = union(enum) {
         try w.writeAll(@tagName(self));
         switch (self) {
             .ask => |a| try w.print("\t{d}\t{s}\t{d}\t{d}", .{ a.seq, @tagName(a.kind), a.x, a.y }),
+            .menu => |m| try w.print("\t{d}\t{d}\t{d}\t{d}", .{ m.seq, m.id, m.x, m.y }),
             .ring => |r| {
                 try w.print("\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}", .{ r.seq, r.x, r.y, if (r.at) |i| @as(i32, @intCast(i)) else -1, @intFromBool(r.grab), @intFromBool(r.open), r.appear, r.fade, r.linger });
                 for (r.items) |it| try w.print("\t{s}", .{@tagName(it)});
@@ -146,6 +150,7 @@ pub const State = union(enum) {
         var words: Words = .{ .it = std.mem.splitScalar(u8, line, '\t') };
         return switch (std.meta.stringToEnum(std.meta.Tag(State), try words.next()) orelse return error.Unknown) {
             .ask => .{ .ask = .{ .seq = try words.int(u32), .kind = try words.choice(Ask.Kind), .x = try words.int(i32), .y = try words.int(i32) } },
+            .menu => .{ .menu = .{ .seq = try words.int(u32), .id = try words.int(u32), .x = try words.int(i32), .y = try words.int(i32) } },
             .ring => {
                 var r: Ring = .{ .seq = try words.int(u32), .x = try words.int(i32), .y = try words.int(i32), .at = null, .grab = false, .open = false, .appear = 0, .fade = 0, .linger = 0 };
                 const at = try words.int(i32);
@@ -283,6 +288,7 @@ test "states are read as they were written" {
         .{ .ask = .{ .seq = 3, .kind = .power, .x = -5, .y = 900 } },
         .{ .ring = .{ .seq = 9, .x = 10, .y = -20, .at = 6, .grab = true, .open = false, .appear = 80, .fade = 120, .linger = 65535, .items = .{ .copy, .none, .move, .clipboard, .cut, .mute, .undo, .launcher } } },
         .{ .ring = .{ .seq = 10, .x = 0, .y = 0, .at = null, .grab = false, .open = true, .appear = 0, .fade = 0, .linger = 0 } },
+        .{ .menu = .{ .seq = 4, .id = 12, .x = -30, .y = 24 } },
         .{ .corner = 7 },
         .{ .tabs = .{ .x = 8, .y = 8, .w = 604, .active = 2, .ids = ids } },
         .{ .switcher = .{ .at = 1, .ids = ids } },

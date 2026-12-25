@@ -642,6 +642,9 @@ pub const Windows = struct {
     corner: f32 = 6,
     online: bool = false,
     ask_seen: bool = false,
+    menu: link.Menu = .{},
+    menu_waiting: bool = false,
+    menu_seen: bool = false,
 
     fn notify(self: *Windows) void {
         self.changed = true;
@@ -752,7 +755,10 @@ pub const Windows = struct {
         for (self.list.items) |w| w.seen = false;
         self.switcher = .{};
         self.online = r.latest.items.len > 0;
-        if (!self.online) self.ask_seen = false;
+        if (!self.online) {
+            self.ask_seen = false;
+            self.menu_seen = false;
+        }
         self.ring = null;
         self.tabs_n = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
@@ -783,6 +789,12 @@ pub const Windows = struct {
                 self.ask_seen = true;
                 self.ask = a;
                 self.ask_waiting = fresh or self.ask_waiting;
+            },
+            .menu => |m| {
+                const fresh = self.menu_seen and m.seq != self.menu.seq;
+                self.menu_seen = true;
+                self.menu = m;
+                self.menu_waiting = fresh or self.menu_waiting;
             },
             .corner => |v| self.corner = @floatFromInt(v),
             .tabs => |t| if (self.tabs_n < max_tabs) {
