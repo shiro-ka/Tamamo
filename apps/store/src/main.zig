@@ -23,6 +23,7 @@ pub const dvui_app: dvui.App = .{
 pub fn main(main_init: std.process.Init) !u8 {
     fp.load() catch return 1;
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-store");
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
     if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
@@ -32,7 +33,7 @@ pub const panic = dvui.App.panic;
 pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
 
 const Page = enum { find, installed };
-const Status = struct { on: bool = false, update: bool = false, busy: bool = false, waiting: bool = false, ref: []const u8 = "", size: u64 = 0 };
+const Status = struct { on: bool = false, update: bool = false, busy: bool = false, waiting: bool = false, size: u64 = 0 };
 
 var gpa: std.mem.Allocator = undefined;
 var back: work.Work = undefined;
@@ -50,15 +51,18 @@ var snap: std.heap.ArenaAllocator = undefined;
 var snap_for: u64 = 0;
 var apps: []App = &.{};
 var by_id: std.StringHashMapUnmanaged(usize) = .empty;
+var by_ref: std.StringHashMapUnmanaged(usize) = .empty;
 var phase: work.Phase = .loading;
 var updates: usize = 0;
 var parts: usize = 0;
 var checked = false;
+var check_failed = false;
+var asking_close = false;
+var leaving = false;
+var size_for: u64 = 0;
 var current: ?work.Job = null;
 var waiting: []work.Job = &.{};
-var failure: []const u8 = "";
-var failed_id: []const u8 = "";
-var finished: ?work.Job = null;
+var failures: []work.Failure = &.{};
 var first = true;
 
 fn init(win: *dvui.Window) !void {
@@ -85,9 +89,9 @@ fn sync() void {
     updates = back.updates;
     parts = back.parts;
     checked = back.checked;
-    finished = back.finished;
-    failure = a.dupe(u8, back.failure.items) catch "";
-    failed_id = back.failed_id;
+    check_failed = back.check_failed;
+    failures = a.dupe(work.Failure, back.failures.items) catch &.{};
+    for (failures) |*f| f.text = a.dupe(u8, f.text) catch "";
     installed = &.{};
     const copy = a.alloc(work.Installed, back.installed.len) catch return;
     for (back.installed, copy) |f, *t| {
@@ -101,22 +105,44 @@ fn sync() void {
     if (apps.ptr != back.apps.ptr) {
         apps = back.apps;
         found_for = null;
-        for (apps, 0..) |x, i| by_id.put(gpa, x.id, i) catch return;
+        for (apps, 0..) |x, i| {
+            by_ref.put(gpa, x.ref, i) catch return;
+            const slot = by_id.getOrPut(gpa, x.id) catch return;
+            if (!slot.found_existing or std.mem.eql(u8, branchOf(x.ref), "stable")) slot.value_ptr.* = i;
+        }
     }
 }
 
-fn statusOf(id: []const u8) Status {
+fn part(ref: []const u8, i: usize) []const u8 {
+    var it = std.mem.splitScalar(u8, ref, '/');
+    for (0..i) |_| _ = it.next();
+    return it.next() orelse "";
+}
+
+fn idOf(ref: []const u8) []const u8 {
+    return part(ref, 1);
+}
+
+fn branchOf(ref: []const u8) []const u8 {
+    return part(ref, 3);
+}
+
+fn infoOf(ref: []const u8) ?*const App {
+    const i = by_ref.get(ref) orelse by_id.get(idOf(ref)) orelse return null;
+    return &apps[i];
+}
+
+fn statusOf(ref: []const u8) Status {
     var s: Status = .{};
-    for (installed) |x| if (std.mem.eql(u8, x.id, id)) {
+    for (installed) |x| if (std.mem.eql(u8, x.ref, ref)) {
         s.on = true;
         s.update = x.update;
-        s.ref = x.ref;
         s.size = x.size;
     };
-    if (current) |j| if (std.mem.eql(u8, j.id, id)) {
+    if (current) |j| if (std.mem.eql(u8, j.ref, ref)) {
         s.busy = true;
     };
-    for (waiting) |j| if (std.mem.eql(u8, j.id, id)) {
+    for (waiting) |j| if (std.mem.eql(u8, j.ref, ref)) {
         s.waiting = true;
     };
     return s;
@@ -160,14 +186,33 @@ var search_asked = false;
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
-    const closing = tamamo_theme.app.wantsClose();
+    var closing = tamamo_theme.app.wantsClose();
+    for (dvui.events()) |*e| {
+        const leave = switch (e.evt) {
+            .window => |w| w.action == .close,
+            .app => |x| x.action == .quit,
+            else => false,
+        };
+        if (!leave) continue;
+        e.handled = true;
+        closing = true;
+    }
     search_asked = tamamo_theme.app.takeCtrl(.f);
     sync();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(8) });
     defer all.deinit();
+    const working = current != null or waiting.len > 0;
+    if (closing and working) {
+        asking_close = true;
+        closing = false;
+    }
+    if (leaving and current == null) closing = true;
+    if (!working) asking_close = false;
     top();
+    closeBar();
     progress();
-    if (detail) |id| showDetail(id) else switch (page) {
+    failed();
+    if (detail) |ref| showDetail(ref) else switch (page) {
         .find => findPage(),
         .installed => installedPage(),
     }
@@ -213,10 +258,25 @@ fn top() void {
     te.deinit();
 }
 
-fn nameOf(id: []const u8) []const u8 {
-    if (by_id.get(id)) |i| return apps[i].name;
-    for (installed) |x| if (std.mem.eql(u8, x.id, id)) return x.name;
-    return if (id.len == 0) "すべて" else id;
+fn nameOf(ref: []const u8) []const u8 {
+    if (infoOf(ref)) |x| return x.name;
+    for (installed) |x| if (std.mem.eql(u8, x.ref, ref)) return x.name;
+    return if (ref.len == 0) "すべて" else idOf(ref);
+}
+
+fn closeBar() void {
+    if (!asking_close) return;
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .all(6) });
+    defer row.deinit();
+    dvui.labelNoFmt(@src(), if (leaving) "やめています" else "作業中です。閉じると途中で止まります", .{}, .{ .margin = .all(4) });
+    if (leaving) return;
+    var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+    defer group.deinit();
+    if (tab(@src(), "やめて閉じる", false)) {
+        leaving = true;
+        back.stopAll();
+    }
+    if (tab(@src(), "続ける", true)) asking_close = false;
 }
 
 fn progress() void {
@@ -232,16 +292,20 @@ fn progress() void {
         const a = dvui.currentWindow().arena();
         const more = if (waiting.len > 0) std.fmt.allocPrint(a, "・あと {d} 件", .{waiting.len}) catch "" else "";
         if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5 })) back.stop();
-        dvui.labelNoFmt(@src(), std.fmt.allocPrint(a, "{s} {s}{s}", .{ nameOf(j.id), what, more }) catch "", .{}, .{ .gravity_y = 0.5 });
+        dvui.labelNoFmt(@src(), std.fmt.allocPrint(a, "{s} {s}{s}", .{ nameOf(j.ref), what, more }) catch "", .{}, .{ .gravity_y = 0.5 });
         dvui.progress(@src(), .{ .percent = @as(f32, @floatFromInt(total % 100)) / 100 }, .{ .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 80, .h = 8 }, .margin = .{ .x = 10, .w = 10 } });
-        return;
     }
-    if (failure.len > 0) {
+}
+
+fn failed() void {
+    for (failures, 0..) |f, i| {
+        const failure = f.text;
         const stopped = std.ascii.findIgnoreCase(failure, "cancel") != null or std.mem.indexOf(u8, failure, "キャンセル") != null;
         const style: dvui.Theme.Style.Name = if (stopped) .content else .err;
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = style, .corners = .all(8), .padding = .all(8), .margin = .all(3) });
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = true, .style = style, .corners = .all(8), .padding = .all(8), .margin = .all(3) });
         defer row.deinit();
-        const text = if (stopped) "やめました" else std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}: {s}", .{ nameOf(failed_id), failure }) catch failure;
+        if (dvui.buttonIcon(@src(), "閉じる", entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(4), .margin = .{}, .style = style })) back.forget(i);
+        const text = if (stopped) std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}: やめました", .{nameOf(f.ref)}) catch "やめました" else std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}: {s}", .{ nameOf(f.ref), failure }) catch failure;
         var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .style = style });
         tl.addText(text, .{});
         tl.deinit();
@@ -273,12 +337,15 @@ fn picture(id: []const u8, name: []const u8, px: f32) void {
 
 const row_h = 72;
 
-fn entry(id: []const u8, name: []const u8, line: []const u8, i: usize, w: f32) void {
+fn entry(ref: []const u8, name: []const u8, about: []const u8, i: usize, w: f32) void {
     var hot = false;
-    const s = statusOf(id);
+    const s = statusOf(ref);
+    const id = idOf(ref);
+    const branch = branchOf(ref);
+    const line = if (std.mem.eql(u8, branch, "stable")) about else std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}・{s}", .{ branch, about }) catch about;
     var row: dvui.ButtonWidget = undefined;
     row.init(@src(), .{ .draw_focus = false }, .{
-        .id_extra = @truncate(std.hash.Wyhash.hash(0, id)),
+        .id_extra = @truncate(std.hash.Wyhash.hash(0, ref)),
         .rect = .{ .x = 0, .y = @as(f32, @floatFromInt(i)) * row_h, .w = w, .h = row_h },
         .background = false,
         .style = .content,
@@ -303,18 +370,16 @@ fn entry(id: []const u8, name: []const u8, line: []const u8, i: usize, w: f32) v
     }
     const click = row.clicked();
     row.deinit();
-    if (click) show(id);
+    if (click) show(ref);
 }
 
-fn show(id: []const u8) void {
+fn show(ref: []const u8) void {
     _ = detail_arena.reset(.retain_capacity);
     const a = detail_arena.allocator();
-    detail = a.dupe(u8, id) catch return;
+    detail = a.dupe(u8, ref) catch return;
     detail_text = "";
-    if (by_id.get(id)) |i| {
-        detail_text = catalog.describe(a, &apps[i]) catch "";
-        if (!statusOf(id).on) back.askSize(apps[i].ref);
-    }
+    size_for = 0;
+    if (infoOf(ref)) |x| detail_text = catalog.describe(a, x) catch "";
     dvui.refresh(null, @src(), null);
 }
 
@@ -355,7 +420,7 @@ fn findPage() void {
     listArea(@truncate(found_for orelse 0), found.items.len, struct {
         fn f(i: usize, w: f32) void {
             const x = &apps[found.items[i]];
-            entry(x.id, x.name, x.summary, i, w);
+            entry(x.ref, x.name, x.summary, i, w);
         }
     }.f);
 }
@@ -369,7 +434,7 @@ fn installedPage() void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 4, .y = 4, .w = 4, .h = 6 } });
         defer row.deinit();
         const a = dvui.currentWindow().arena();
-        const text = if (!checked) "更新を調べています" else if (updates == 0) "すべて新しいバージョンです。更新は毎日、自動でも入ります" else if (parts > 0) std.fmt.allocPrint(a, "更新があります({d} 件。うち、アプリが使う部品 {d} 件)", .{ updates, parts }) catch "" else std.fmt.allocPrint(a, "更新があります({d} 件)", .{updates}) catch "";
+        const text = if (!checked) "更新を調べています" else if (check_failed) "更新を調べられませんでした。ネットワークを確かめてから、開き直してください" else if (updates == 0) "すべて新しいバージョンです。更新は毎日、自動でも入ります" else if (parts > 0) std.fmt.allocPrint(a, "更新があります({d} 件。うち、アプリが使う部品 {d} 件)", .{ updates, parts }) catch "" else std.fmt.allocPrint(a, "更新があります({d} 件)", .{updates}) catch "";
         if (updates > 0 and current == null and waiting.len == 0) {
             if (dvui.button(@src(), "すべて更新", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .highlight })) back.add(.update, "", "");
         }
@@ -380,15 +445,16 @@ fn installedPage() void {
             const x = &installed[i];
             var b: [32]u8 = undefined;
             const line = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}{s}{s}", .{ x.version, if (x.version.len > 0) "・" else "", sizeText(&b, x.size) }) catch "";
-            entry(x.id, if (by_id.get(x.id)) |k| apps[k].name else x.name, line, i, w);
+            entry(x.ref, if (infoOf(x.ref)) |k| k.name else x.name, line, i, w);
         }
     }.f);
 }
 
-fn showDetail(id: []const u8) void {
-    const s = statusOf(id);
-    const app: ?*const App = if (by_id.get(id)) |i| &apps[i] else null;
-    const name = nameOf(id);
+fn showDetail(ref: []const u8) void {
+    const s = statusOf(ref);
+    const id = idOf(ref);
+    const app = infoOf(ref);
+    const name = nameOf(ref);
     const a = dvui.currentWindow().arena();
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .style = .content, .corners = .all(8) });
     defer scroll.deinit();
@@ -415,12 +481,17 @@ fn showDetail(id: []const u8) void {
             dvui.labelNoFmt(@src(), if (s.busy) "作業中です" else "ほかの作業が終わるのを待っています", .{}, .{ .gravity_y = 0.5 });
         } else if (s.on) {
             if (tab(@src(), "開く", true)) launch(id);
-            if (s.update and tab(@src(), "更新", false)) back.add(.update, id, s.ref);
-            if (tamamo_theme.ui.pressTwice(@src(), id, "消す", "もう一度押すと消す", .{ .gravity_y = 0.5, .margin = .{ .x = 2, .w = 2 } })) back.add(.uninstall, id, s.ref);
-        } else if (app) |x| {
-            if (tab(@src(), "入れる", true)) back.add(.install, id, x.ref);
+            if (s.update and tab(@src(), "更新", false)) back.add(.update, id, ref);
+            if (tamamo_theme.ui.pressTwice(@src(), ref, "消す", "もう一度押すと消す", .{ .gravity_y = 0.5, .margin = .{ .x = 2, .w = 2 } })) back.add(.uninstall, id, ref);
+        } else if (by_ref.contains(ref)) {
+            const hash = std.hash.Wyhash.hash(0, ref) | 1;
+            if (size_for != hash) {
+                size_for = hash;
+                back.askSize(ref);
+            }
+            if (tab(@src(), "入れる", true)) back.add(.install, id, ref);
             back.lock();
-            const known = back.size_of != null and std.mem.eql(u8, back.size_of.?, x.ref);
+            const known = back.size_of != null and std.mem.eql(u8, back.size_of.?, ref);
             const got = back.size;
             back.unlock();
             var b: [32]u8 = undefined;
@@ -439,6 +510,7 @@ fn showDetail(id: []const u8) void {
         .{ "バージョン", if (app) |x| x.version else "" },
         .{ "使っている容量", if (s.on) sizeText(&b, s.size) else "" },
         .{ "ライセンス", if (app) |x| x.license else "" },
+        .{ "系統", branchOf(ref) },
         .{ "ID", id },
     };
     _ = dvui.spacer(@src(), .{ .min_size_content = .{ .h = 16 } });

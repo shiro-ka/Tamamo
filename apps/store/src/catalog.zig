@@ -73,7 +73,7 @@ fn next(text: []const u8, name: []const u8, from: usize) ?Tag {
         if (i == 0 or text[i - 1] != '<' or at >= text.len) continue;
         if (text[at] != '>' and text[at] != ' ' and text[at] != '/') continue;
         const open = std.mem.indexOfScalarPos(u8, text, at, '>') orelse return null;
-        if (text[open - 1] == '/') return .{ .attrs = text[at..open], .body = "", .end = open + 1 };
+        if (text[open - 1] == '/') return .{ .attrs = text[at..open], .body = text[open..open], .end = open + 1 };
         var close = open + 1;
         while (std.mem.indexOfPos(u8, text, close, name)) |j| : (close = j + name.len) {
             if (j >= 2 and text[j - 1] == '/' and text[j - 2] == '<') return .{ .attrs = text[at..open], .body = text[open + 1 .. j - 2], .end = j + name.len + 1 };

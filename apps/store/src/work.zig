@@ -10,6 +10,7 @@ pub const root = "/var/lib/flatpak/appstream/flathub/x86_64/active/";
 pub const Installed = struct { id: []const u8, name: []const u8, version: []const u8, ref: []const u8, size: u64, update: bool };
 pub const Kind = enum { install, uninstall, update };
 pub const Job = struct { kind: Kind, id: []const u8, ref: [:0]const u8 };
+pub const Failure = struct { ref: []const u8, text: []const u8 };
 pub const Phase = enum { loading, fetching, ready, failed };
 
 pub const Work = struct {
@@ -27,6 +28,7 @@ pub const Work = struct {
     updates: usize = 0,
     parts: usize = 0,
     checked: bool = false,
+    check_failed: bool = false,
     version: u64 = 0,
 
     queue: std.ArrayList(Job) = .empty,
@@ -35,9 +37,7 @@ pub const Work = struct {
     cancel: ?*fp.Cancel = null,
     ops_done: f64 = 0,
     weight: f64 = 0,
-    failure: std.ArrayList(u8) = .empty,
-    failed_id: []const u8 = "",
-    finished: ?Job = null,
+    failures: std.ArrayList(Failure) = .empty,
 
     size_ref: ?[:0]const u8 = null,
     size_of: ?[:0]const u8 = null,
@@ -129,12 +129,9 @@ pub const Work = struct {
             self.current = null;
             if (self.cancel) |c| api.g_object_unref(c);
             self.cancel = null;
-            self.finished = if (err == null) job else null;
-            self.failure.clearRetainingCapacity();
             if (err) |e| {
                 defer api.g_error_free(e);
-                self.failed_id = job.id;
-                self.failure.appendSlice(self.gpa, std.mem.span(e.message)) catch {};
+                if (self.gpa.dupe(u8, std.mem.span(e.message))) |text| self.failures.append(self.gpa, .{ .ref = job.ref, .text = text }) catch {} else |_| {}
             }
             self.version += 1;
             self.unlock();
@@ -147,7 +144,9 @@ pub const Work = struct {
         defer api.g_object_unref(inst);
         const list = api.flatpak_installation_list_installed_refs(inst, null, null) orelse return;
         defer api.g_ptr_array_unref(list);
-        const newer = if (updates) api.flatpak_installation_list_installed_refs_for_update(inst, null, null) else null;
+        var err: ?*fp.GError = null;
+        const newer = if (updates) api.flatpak_installation_list_installed_refs_for_update(inst, null, &err) else null;
+        defer if (err) |e| api.g_error_free(e);
         defer if (newer) |n| api.g_ptr_array_unref(n);
         const arena = &self.arenas[1 - self.side];
         _ = arena.reset(.retain_capacity);
@@ -190,7 +189,10 @@ pub const Work = struct {
         self.installed = out.items;
         self.updates = count;
         self.parts = parts;
-        if (updates) self.checked = true;
+        if (updates) {
+            self.checked = true;
+            self.check_failed = newer == null;
+        }
         self.version += 1;
         self.unlock();
         self.wake();
@@ -251,8 +253,6 @@ pub const Work = struct {
         const own_ref = self.gpa.dupeSentinel(u8, ref, 0) catch return;
         self.lock();
         defer self.unlock();
-        self.failure.clearRetainingCapacity();
-        self.finished = null;
         self.queue.append(self.gpa, .{ .kind = kind, .id = own_id, .ref = own_ref }) catch return;
         _ = std.c.pthread_cond_broadcast(&self.cond);
     }
@@ -261,6 +261,20 @@ pub const Work = struct {
         self.lock();
         defer self.unlock();
         if (self.cancel) |c| api.g_cancellable_cancel(c);
+    }
+
+    pub fn stopAll(self: *Work) void {
+        self.lock();
+        defer self.unlock();
+        self.queue.clearRetainingCapacity();
+        if (self.cancel) |c| api.g_cancellable_cancel(c);
+    }
+
+    pub fn forget(self: *Work, i: usize) void {
+        self.lock();
+        defer self.unlock();
+        if (i < self.failures.items.len) self.gpa.free(self.failures.orderedRemove(i).text);
+        self.version += 1;
     }
 
     pub fn askSize(self: *Work, ref: []const u8) void {
