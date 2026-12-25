@@ -17,6 +17,7 @@ pub const Engine = struct {
     mutex: c.pthread_mutex_t = .{},
     cond: c.pthread_cond_t = .{},
     doc_mutex: c.pthread_mutex_t = .{},
+    asked: std.atomic.Value(bool) = .init(false),
 
     state: State = .empty,
     doc_id: u32 = 0,
@@ -115,7 +116,16 @@ pub const Engine = struct {
     }
 
     pub fn tryDoc(self: *Engine) ?*Doc {
-        if (c.pthread_mutex_trylock(&self.doc_mutex) != .SUCCESS) return null;
+        if (c.pthread_mutex_trylock(&self.doc_mutex) != .SUCCESS) {
+            self.asked.store(true, .release);
+            return null;
+        }
+        return &self.doc;
+    }
+
+    pub fn waitDoc(self: *Engine) *Doc {
+        self.asked.store(true, .release);
+        _ = c.pthread_mutex_lock(&self.doc_mutex);
         return &self.doc;
     }
 
@@ -141,6 +151,12 @@ pub const Engine = struct {
                 continue;
             }
             if (self.state == .ready and self.query != null and self.query_page < self.doc.sizes.len) {
+                if (self.asked.swap(false, .acq_rel)) {
+                    self.unlock();
+                    _ = c.nanosleep(&.{ .sec = 0, .nsec = 30 * std.time.ns_per_ms }, null);
+                    self.lock();
+                    continue;
+                }
                 self.findNext();
                 continue;
             }

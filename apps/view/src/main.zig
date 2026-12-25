@@ -148,6 +148,7 @@ fn openPath(p: []const u8) void {
     ox = 0;
     oy = 0;
     tried_password = false;
+    std.crypto.secureZero(u8, &password_buf);
     searching = false;
     search_buf = @splat(0);
     clearDoc();
@@ -377,7 +378,7 @@ fn copy() void {
     }
     const a = sel_from orelse return;
     const b = sel_to orelse return;
-    const doc = eng.tryDoc() orelse return;
+    const doc = eng.waitDoc();
     defer eng.doneDoc();
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(gpa);

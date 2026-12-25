@@ -151,7 +151,7 @@ var tip_left_ns: i128 = 0;
 
 fn nowNs() i128 {
     var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    _ = std.c.clock_gettime(.BOOTTIME, &ts);
     return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
 }
 const Menu = struct { bar: usize, key: Key, y: f32, at: ?[2]f32 = null };
@@ -294,6 +294,7 @@ fn trayIcon(it: *const tray_mod.Item) ?icons.Icon {
 const max_bars = 8;
 const Bar = struct {
     p: *popup.Popup,
+    display: c.SDL_DisplayID,
     bounds: c.SDL_Rect,
     output: ?*anyopaque,
     tip: ?Tooltip = null,
@@ -2382,7 +2383,7 @@ fn createBars(shell: *layer.Shell) void {
             .height = if (set.vertical()) 0 else set.size,
             .margin = .{ f, f, f, f },
         }, &wakeLoop, transparent, bar_n) orelse continue;
-        bars[bar_n] = .{ .p = p, .bounds = r, .output = output };
+        bars[bar_n] = .{ .p = p, .display = id, .bounds = r, .output = output };
         bar_n += 1;
     }
 }
@@ -2412,6 +2413,14 @@ fn destroyAll() void {
     switch_since = 0;
     for (bars[0..bar_n]) |b| b.p.destroy(gpa);
     bar_n = 0;
+}
+
+fn displaysMoved() bool {
+    for (bars[0..bar_n]) |b| {
+        var r: c.SDL_Rect = undefined;
+        if (c.SDL_GetDisplayBounds(b.display, &r) and !std.meta.eql(r, b.bounds)) return true;
+    }
+    return false;
 }
 
 fn isDisplayEvent(t: u32) bool {
@@ -2562,7 +2571,7 @@ pub fn main(init: std.process.Init) !void {
         if (stepQuit(&wins)) |left| wait = @min(wait, @as(u32, @intCast(@divTrunc(left, std.time.ns_per_us) + 1000)));
         if (timer.finished(nowNs())) ringTimer();
         if (timer.nextTick(nowNs())) |left| {
-            const until = if (timerHidden(&wins)) timer.ends - nowNs() else left;
+            const until = if (timerHidden(&wins)) @min(timer.ends - nowNs(), 20 * std.time.ns_per_s) else left;
             wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(until, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32) - 1))));
         }
         if (timer_win) |p| {
@@ -2710,7 +2719,8 @@ pub fn main(init: std.process.Init) !void {
         interrupted = try bars[0].p.back.waitEventTimeout(wait);
         wins.pull();
         answer(&wins);
-        if (c.SDL_HasEvents(c.SDL_EVENT_DISPLAY_FIRST, c.SDL_EVENT_DISPLAY_LAST)) continue;
+        if (displaysMoved()) rebuild = true;
+        if (rebuild or c.SDL_HasEvents(c.SDL_EVENT_DISPLAY_FIRST, c.SDL_EVENT_DISPLAY_LAST)) continue;
         const had = tab_n;
         if (clips) |k| if (k.takePlaced() and clip_set.paste_on_pick) wins.send(.paste);
         syncTabs(&shell, &wins);

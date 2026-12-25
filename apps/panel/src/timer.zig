@@ -54,12 +54,14 @@ pub const Timer = struct {
                 return true;
             },
             .running => {
-                self.ends = @max(now + std.time.ns_per_s, self.ends + step);
-                self.whole = @max(self.whole, self.ends - now);
+                const next = @max(now + std.time.ns_per_s, self.ends + step);
+                self.whole += next - self.ends;
+                self.ends = next;
             },
             .paused => {
-                self.left = @max(std.time.ns_per_s, self.left + step);
-                self.whole = @max(self.whole, self.left);
+                const next = @max(std.time.ns_per_s, self.left + step);
+                self.whole += next - self.left;
+                self.left = next;
             },
         }
         return false;
@@ -185,4 +187,12 @@ test "minutes can change while it runs" {
     try std.testing.expectEqual(@as(i128, 3 * ns_per_min), t.remaining(0));
     _ = t.add(-10, 0);
     try std.testing.expectEqual(@as(i128, std.time.ns_per_s), t.remaining(0));
+
+    var u: Timer = .{ .set = .{ .minutes = 25 } };
+    u.start(0);
+    _ = u.add(5, 10 * ns_per_min);
+    try std.testing.expectEqual(@as(i128, 30 * ns_per_min), u.whole);
+    try std.testing.expectEqual(u.whole, u.ends);
+    _ = u.add(-10, 12 * ns_per_min);
+    try std.testing.expectEqual(@as(i128, 20 * ns_per_min), u.whole);
 }

@@ -133,7 +133,7 @@ fn connecting(a: std.mem.Allocator, ssid: []const u8) bool {
     return false;
 }
 
-fn stopAsking() void {
+pub fn stopAsking() void {
     std.crypto.secureZero(u8, &password);
     asking_n = 0;
 }

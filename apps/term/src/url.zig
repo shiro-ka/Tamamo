@@ -1,5 +1,6 @@
 const std = @import("std");
 
+pub const most_rows = 24;
 const schemes = [_][]const u8{ "https://", "http://", "file://" };
 
 pub fn find(text: []const u8, at: usize) ?[]const u8 {

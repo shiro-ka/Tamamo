@@ -773,15 +773,23 @@ fn menu(gpa: std.mem.Allocator, rect: dvui.Rect.Physical) void {
 
 fn urlAt(_: std.mem.Allocator, at: vt.Coordinate) ?[]const u8 {
     const start = cur.view.viewportStart() + at.y;
-    if (start >= cur.view.row_data.len) return null;
-    const cells = cur.view.row_data.items(.cells)[start].items(.raw);
+    const rows = cur.view.row_data.items(.raw);
+    if (start >= rows.len) return null;
+    var first = start;
+    while (first > 0 and start - first < url.most_rows and rows[first - 1].wrap) first -= 1;
+    var last = start;
+    while (last + 1 < rows.len and last - start < url.most_rows and rows[last].wrap) last += 1;
     const arena = dvui.currentWindow().arena();
-    const text = arena.alloc(u8, cells.len) catch return null;
-    for (cells, text) |c, *t| {
-        const cp = c.codepoint();
-        t.* = if (cp > 0x20 and cp < 0x7f) @intCast(cp) else ' ';
+    var text: std.ArrayList(u8) = .empty;
+    var here: usize = at.x;
+    for (cur.view.row_data.items(.cells)[first .. last + 1], first..) |cells, i| {
+        if (i == start) here += text.items.len;
+        for (cells.items(.raw)) |c| {
+            const cp = c.codepoint();
+            text.append(arena, if (cp > 0x20 and cp < 0x7f) @intCast(cp) else ' ') catch return null;
+        }
     }
-    return url.find(text, at.x);
+    return url.find(text.items, here);
 }
 
 fn openUrl(gpa: std.mem.Allocator, at: vt.Coordinate) bool {

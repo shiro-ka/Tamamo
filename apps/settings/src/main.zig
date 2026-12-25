@@ -113,6 +113,7 @@ fn side() void {
             continue;
         }
         ring.leave();
+        network.stopAsking();
         page = p;
         run.say("");
         run.show(i);
