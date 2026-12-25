@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const folders = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications" };
+pub const folders = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications", ".var/app/com.valvesoftware.Steam/.local/share/applications" };
 
 pub const Entry = struct {
     name: []const u8 = "",

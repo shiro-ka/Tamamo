@@ -947,6 +947,7 @@ fn syncPopup(shell: *layer.Shell) void {
         .launcher => |bi| {
             query_buf = @splat(0);
             const stamp = pins.appsStamp(home);
+            if (apps != null and stamp != apps_stamp) finder = .init(gpa, io);
             if (apps == null or stamp != apps_stamp) apps = pins.listApps(gpa, io, home);
             apps_stamp = stamp;
             popup_win = popup.Popup.create(gpa, io, shell, .{
