@@ -54,7 +54,7 @@ pub const Watch = struct {
     now: Now = .{},
     lines: Lines = .{},
     version: u64 = 0,
-    every_ms: u64 = 1500,
+    away: std.atomic.Value(u32) = .init(0),
 
     old: std.AutoHashMapUnmanaged(i32, Old) = .empty,
     old_cpus: [max_cores + 1]proc.Cpu = @splat(.{}),
@@ -69,6 +69,11 @@ pub const Watch = struct {
         t.detach();
     }
 
+    pub fn look(self: *Watch, on: bool) void {
+        const next: u32 = @intFromBool(!on);
+        if (self.away.swap(next, .acq_rel) != next) dvui.io.futexWake(u32, &self.away.raw, 1);
+    }
+
     pub fn lock(self: *Watch) void {
         _ = std.c.pthread_mutex_lock(&self.mutex);
     }
@@ -81,9 +86,9 @@ pub const Watch = struct {
         while (true) {
             self.take() catch |err| std.log.err("read: {}", .{err});
             dvui.refresh(self.win, @src(), null);
-            const ms = if (self.version < 2) 400 else self.every_ms;
-            var ts: linux.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast(ms % 1000 * std.time.ns_per_ms) };
-            _ = linux.nanosleep(&ts, null);
+            const away = self.away.load(.acquire);
+            const ms: i64 = if (self.version < 2) 400 else if (away == 0) 1500 else 6000;
+            dvui.io.futexWaitTimeout(u32, &self.away.raw, away, .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } }) catch {};
         }
     }
 

@@ -198,6 +198,7 @@ fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
     const closing = tamamo_theme.app.wantsClose();
     search_asked = tamamo_theme.app.takeCtrl(.f);
+    watch.look(sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0);
     try sync();
     follow();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(8) });
