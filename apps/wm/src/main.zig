@@ -584,6 +584,13 @@ fn onCommand(line: []const u8) void {
         rearrange(outputAt(x, y) orelse return, shape) catch |err| std.log.err("arrange: {}", .{err});
         return manager.?.manageDirty();
     }
+    if (std.mem.eql(u8, verb, "screen")) {
+        const x = std.fmt.parseInt(i32, it.next() orelse return, 10) catch return;
+        const y = std.fmt.parseInt(i32, it.next() orelse return, 10) catch return;
+        current = outputAt(x, y) orelse return;
+        for (seats.items) |s| s.refocus = true;
+        return manager.?.manageDirty();
+    }
     if (std.mem.eql(u8, verb, "screens")) {
         screens_rest = if (id == 0) 0 else nowNs() + 30 * std.time.ns_per_s;
         if (id != 0) restore_at = 0;

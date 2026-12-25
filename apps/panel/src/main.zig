@@ -318,6 +318,16 @@ fn barAt(cx: i32, cy: i32) usize {
     return 0;
 }
 
+fn middleOf(bi: usize) [2]i32 {
+    const r = bars[bi].bounds;
+    return .{ r.x + @divTrunc(r.w, 2), r.y + @divTrunc(r.h, 2) };
+}
+
+fn launchAt(wins: *layer.Windows, at: [2]i32, pin: pins.Pin) void {
+    wins.chooseScreen(at[0], at[1]);
+    pins.launch(io, pin);
+}
+
 const max_group_windows = 16;
 const Group = struct {
     pin: ?*const pins.Pin = null,
@@ -354,9 +364,9 @@ const Group = struct {
         return matcher.lookup(self.app_id);
     }
 
-    fn click(self: *Group) void {
+    fn click(self: *Group, wins: *layer.Windows, bi: usize) void {
         if (self.n == 0) {
-            if (self.pin) |p| pins.launch(io, p.*);
+            if (self.pin) |p| launchAt(wins, middleOf(bi), p.*);
             return;
         }
         if (self.activeIndex()) |i| {
@@ -538,7 +548,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
                 menu = null;
                 launcher = null;
                 tray_menu = null;
-                g.click();
+                g.click(wins, bi);
             }
             if (r.right) {
                 launcher = null;
@@ -2178,14 +2188,14 @@ fn launcherFrame(wins: *layer.Windows) bool {
             const is_first = first == null;
             if (is_first) first = app;
             if (appRow(app, idx, is_first and q.len > 0)) {
-                pins.launch(io, app);
+                launchAt(wins, middleOf(launcher orelse 0), app);
                 keep = false;
             }
             idx += 1;
         };
     }
     if (entered) {
-        if (first) |app| pins.launch(io, app);
+        if (first) |app| launchAt(wins, middleOf(launcher orelse 0), app);
         keep = false;
     }
     const inside = box.data().borderRectScale().r;
@@ -2266,7 +2276,8 @@ fn menuFrame(wins: *layer.Windows, m: *const Menu) bool {
     }
     if (g.desktop()) |d| {
         if (menuItem(if (g.n > 0) "新しいウィンドウ" else "起動", idx)) {
-            pins.launch(io, d);
+            const own = if (m.one) |id| wins.withId(id) else null;
+            launchAt(wins, if (own) |w| .{ w.x + @as(i32, @intCast(w.w / 2)), w.y + @as(i32, @intCast(w.h / 2)) } else middleOf(m.bar), d);
             keep = false;
         }
         idx += 1;

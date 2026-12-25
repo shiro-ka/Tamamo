@@ -743,6 +743,11 @@ pub const Windows = struct {
         self.send(std.fmt.bufPrint(&buf, "arrange {d} {d} {d}\n", .{ shape, x, y }) catch return);
     }
 
+    pub fn chooseScreen(self: *Windows, x: i32, y: i32) void {
+        var buf: [64]u8 = undefined;
+        self.send(std.fmt.bufPrint(&buf, "screen 0 {d} {d}\n", .{ x, y }) catch return);
+    }
+
     fn command(self: *Windows, verb: []const u8, id: u32) void {
         var buf: [64]u8 = undefined;
         self.send(std.fmt.bufPrint(&buf, "{s} {d}\n", .{ verb, id }) catch return);
