@@ -26,7 +26,7 @@ pub const Pin = struct {
     }
 };
 
-const desktop_dirs = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications" };
+const desktop_dirs = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications", ".var/app/com.valvesoftware.Steam/.local/share/applications" };
 
 pub fn load(gpa: std.mem.Allocator, io: std.Io, home: []const u8, saved: ?[]const []const u8) []Pin {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);

@@ -94,7 +94,7 @@ pub const Finder = struct {
     home: []const u8,
     theme: []const u8 = "breeze-dark",
     folders: std.ArrayList(Folder) = .empty,
-    bases: [4][]const u8 = undefined,
+    bases: [5][]const u8 = undefined,
     bases_len: usize = 0,
     themes: [8][]const u8 = undefined,
     themes_len: usize = 0,
@@ -115,6 +115,10 @@ pub const Finder = struct {
             f.bases[f.bases_len] = abs;
             f.bases_len += 1;
         }
+        if (std.fs.path.join(gpa, &.{ home, ".var/app/com.valvesoftware.Steam/.local/share/icons" })) |steam| {
+            f.bases[f.bases_len] = steam;
+            f.bases_len += 1;
+        } else |_| {}
         f.addTheme(f.theme, 0);
         for ([_][]const u8{ "breeze-dark", "breeze", "hicolor" }) |t| f.addTheme(t, 0);
         return f;
@@ -220,7 +224,7 @@ pub const Finder = struct {
 
     fn desktopIcon(self: *Finder, app_id: []const u8, out: []u8) ?[]const u8 {
         if (std.mem.indexOfScalar(u8, app_id, '/') != null) return null;
-        const dirs = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications" };
+        const dirs = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications", ".var/app/com.valvesoftware.Steam/.local/share/applications" };
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
         for (dirs) |dir| {
             const path = if (dir[0] == '/')
