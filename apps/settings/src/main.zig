@@ -102,12 +102,12 @@ fn openPanelSettings() void {
 }
 
 fn side() void {
-    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .vertical, .background = true, .style = .content, .min_size_content = .{ .w = 170 }, .padding = .all(10) });
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .vertical, .background = true, .style = .content, .min_size_content = .{ .w = 170 }, .padding = .all(tamamo_theme.current.space.card + 2) });
     defer box.deinit();
     for (std.enums.values(Page), 0..) |p, i| {
         const on = p == page;
         var bw: dvui.ButtonWidget = undefined;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .expand = .horizontal, .style = if (on) .highlight else .content, .background = on, .margin = .{ .h = 2 }, .padding = .{ .x = 12, .y = 9, .w = 12, .h = 9 }, .corners = .all(6) });
+        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .expand = .horizontal, .style = if (on) .highlight else .content, .background = on, .margin = .{ .h = 2 }, .padding = .{ .x = 12, .y = 9, .w = 12, .h = 9 }, .corners = .all(tamamo_theme.current.radius.control) });
         bw.processEvents();
         bw.drawBackground();
         dvui.labelNoFmt(@src(), p.label(), .{}, bw.style().strip().override(.{ .gravity_y = 0.5, .padding = .{} }));
@@ -135,14 +135,14 @@ fn frame() !dvui.App.Result {
     side();
     var scroll = dvui.scrollArea(@src(), .{}, .{ .id_extra = @backingInt(page), .expand = .both, .background = false });
     defer scroll.deinit();
-    var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .all(20) });
+    var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.page) });
     defer body.deinit();
     var buf: [400]u8 = undefined;
     const message = run.message(&buf);
     if (message.len > 0) {
-        var c = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = .err, .corners = .all(8), .padding = .all(10), .margin = .{ .h = 12 } });
+        var c = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = .err, .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card + 2), .margin = .{ .h = 12 } });
         defer c.deinit();
-        if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(4), .margin = .{}, .style = .err })) run.say("");
+        if (tamamo_theme.ui.cross(@src(), "閉じる", .{ .style = .err })) run.say("");
         var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .style = .err });
         tl.addText(message, .{});
         tl.deinit();

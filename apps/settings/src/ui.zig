@@ -1,5 +1,9 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const tamamo_theme = @import("tamamo_theme");
+const theme = &tamamo_theme.current;
+
+pub const fine = tamamo_theme.ui.fine;
 
 pub const label_w = 200;
 
@@ -8,7 +12,7 @@ pub fn heading(text: []const u8, idx: usize) void {
 }
 
 pub fn note(text: []const u8, idx: usize) void {
-    var tl = dvui.textLayout(@src(), .{}, .{ .id_extra = idx, .expand = .horizontal, .background = false, .padding = .{}, .margin = .{ .y = 4, .h = 4 } });
+    var tl = dvui.textLayout(@src(), .{}, .{ .id_extra = idx, .expand = .horizontal, .background = false, .padding = .{}, .margin = .{ .y = theme.space.part, .h = theme.space.part } });
     tl.addText(text, .{});
     tl.deinit();
 }
@@ -32,9 +36,9 @@ pub fn check(label: []const u8, idx: usize, value: *bool) bool {
 }
 
 pub fn card(idx: usize) *dvui.BoxWidget {
-    return dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = idx, .expand = .horizontal, .background = true, .style = .control, .corners = .all(8), .padding = .all(12), .margin = .{ .y = 4, .h = 4 } });
+    return dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = idx, .expand = .horizontal, .background = true, .style = .control, .corners = .all(theme.radius.card), .padding = .all(theme.space.card + 4), .margin = .{ .y = theme.space.part, .h = theme.space.part } });
 }
 
 pub fn small(idx: usize) dvui.Options {
-    return .{ .id_extra = idx, .gravity_y = 0.5, .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 }, .margin = .{ .x = 4, .w = 4 } };
+    return .{ .id_extra = idx, .gravity_y = 0.5, .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 }, .margin = .{ .x = theme.space.part, .w = theme.space.part } };
 }

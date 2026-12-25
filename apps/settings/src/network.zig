@@ -227,8 +227,8 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
         defer box.deinit();
         dvui.labelNoFmt(@src(), s.ssid, .{}, .{ .padding = .{} });
         const about = std.fmt.allocPrint(a, "{s}電波 {d} %・{s}", .{ if (trying) "つないでいます・" else if (s.active) "つながっています・" else "", s.signal, if (open) "パスワードなし" else s.security }) catch return;
-        dvui.labelNoFmt(@src(), about, .{}, .{ .padding = .{ .y = 3 }, .font = dvui.themeGet().font_body.withSize(13) });
-        if (s.active) dvui.labelNoFmt(@src(), address(a, device), .{}, .{ .padding = .{ .y = 3 }, .font = dvui.themeGet().font_body.withSize(13) });
+        dvui.labelNoFmt(@src(), about, .{}, .{ .padding = .{ .y = 3 }, .font = ui.fine() });
+        if (s.active) dvui.labelNoFmt(@src(), address(a, device), .{}, .{ .padding = .{ .y = 3 }, .font = ui.fine() });
     }
     if (!asked) return;
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 8 } });

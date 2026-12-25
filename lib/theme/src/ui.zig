@@ -8,6 +8,11 @@ pub fn small() dvui.Font {
     return f.withSize(@max(9, f.size - 2));
 }
 
+pub fn fine() dvui.Font {
+    const f = dvui.themeGet().font_body;
+    return f.withSize(@max(9, f.size - 3));
+}
+
 pub fn page(src: std.builtin.SourceLocation) *dvui.BoxWidget {
     return dvui.box(src, .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(theme.current.space.edge) });
 }

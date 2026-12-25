@@ -1,5 +1,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const tamamo_theme = @import("tamamo_theme");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 const kde_screens = @import("kde_screens.zig");
@@ -373,7 +374,7 @@ fn resettle() void {
 }
 
 fn map() void {
-    var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = 220 }, .background = true, .style = .content, .corners = .all(8), .margin = .{ .h = 10 } });
+    var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = 220 }, .background = true, .style = .content, .corners = .all(tamamo_theme.current.radius.card), .margin = .{ .h = 10 } });
     defer box.deinit();
     const rs = box.data().contentRectScale();
     if (frozen == null) {
@@ -426,8 +427,8 @@ fn map() void {
         if (!s.on) continue;
         const r = rectOf(s, f).insetAll(1.5 * rs.s);
         const on = i == picked;
-        r.fill(.all(4 * rs.s), .{ .color = .{ .color = if (on) theme.color(.highlight, .fill) else theme.color(.control, .fill) } });
-        r.stroke(.all(4 * rs.s), .{ .thickness = rs.s, .color = .{ .color = if (on) theme.focus else theme.border } });
+        r.fill(.all(tamamo_theme.current.radius.part * rs.s), .{ .color = .{ .color = if (on) theme.color(.highlight, .fill) else theme.color(.control, .fill) } });
+        r.stroke(.all(tamamo_theme.current.radius.part * rs.s), .{ .thickness = rs.s, .color = .{ .color = if (on) theme.focus else theme.border } });
         const font = theme.font_body;
         const size = font.textSize(s.name).scale(rs.s, dvui.Size.Physical);
         if (size.w < r.w) dvui.renderText(.{

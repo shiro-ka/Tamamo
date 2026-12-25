@@ -1,5 +1,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const tamamo_theme = @import("tamamo_theme");
 const shared = @import("tamamo_ring");
 const config = @import("tamamo_config");
 const run = @import("run.zig");
@@ -249,7 +250,7 @@ fn nameOf(buf: []u8, t: Trigger) []const u8 {
 }
 
 fn listed(text: []const u8, idx: usize) bool {
-    var c = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = idx, .expand = .horizontal, .background = true, .style = .control, .corners = .all(6), .padding = .{ .x = 12, .y = 6, .w = 6, .h = 6 }, .margin = .{ .y = 3, .h = 3 } });
+    var c = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = idx, .expand = .horizontal, .background = true, .style = .control, .corners = .all(tamamo_theme.current.radius.control), .padding = .{ .x = 12, .y = 6, .w = 6, .h = 6 }, .margin = .{ .y = 3, .h = 3 } });
     defer c.deinit();
     dvui.labelNoFmt(@src(), text, .{}, .{ .gravity_y = 0.5, .padding = .{} });
     return dvui.button(@src(), "外す", .{ .draw_focus = false }, ui.small(idx).override(.{ .gravity_x = 1 }));
