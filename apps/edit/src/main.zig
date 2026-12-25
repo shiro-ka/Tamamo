@@ -3,6 +3,7 @@ const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
 const buffers = @import("buffer.zig");
 const files = @import("file.zig");
+const drafts = @import("draft.zig");
 const cells = @import("cells.zig");
 const syntax = @import("syntax.zig");
 const Buffer = buffers.Buffer;
@@ -49,7 +50,7 @@ const mono_path = font_dir ++ "google-noto/NotoSansMono-Regular.ttf";
 const symbol_path = font_dir ++ "google-noto/NotoSansSymbols2-Regular.ttf";
 const default_font: f32 = 13;
 
-const Mode = enum { edit, find, line, save_as, closing, changed };
+const Mode = enum { edit, find, line, save_as, closing, changed, restore };
 const Row = struct { line: usize, row: usize };
 const Grid = struct { x: f32, y: f32, w: f32, h: f32, cols: usize, rows: usize, gutter: f32 };
 
@@ -81,6 +82,12 @@ var dragging = false;
 var held: dvui.enums.Mod = .none;
 var message: []const u8 = "";
 var message_bad = false;
+var outside = false;
+var keeper: ?drafts.Keeper = null;
+var kept: struct { version: u64 = 0, ns: i128 = 0, on: bool = false } = .{};
+var left_over: ?drafts.Found = null;
+var leaving_now: std.atomic.Value(bool) = .init(false);
+var left_ready: std.atomic.Value(bool) = .init(false);
 var find_buf: [512]u8 = @splat(0);
 var with_buf: [512]u8 = @splat(0);
 var line_buf: [32]u8 = @splat(0);
@@ -101,6 +108,7 @@ fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
     win_ptr = win;
     try tamamo_theme.open(win);
+    tamamo_theme.app.before_exit = &keepLast;
     tamamo_theme.app.start(dvui.io);
     try dvui.addFont(mono_family, try readFont(mono_path), gpa);
     if (readFont(symbol_path)) |bytes| {
@@ -113,9 +121,75 @@ fn init(win: *dvui.Window) !void {
         defer gpa.free(full);
         open(full) catch |err| fail(err);
     }
+    startDrafts() catch |err| std.log.warn("控えを用意できません: {}", .{err});
+}
+
+fn startDrafts() !void {
+    const dir = try drafts.folder(gpa);
+    defer gpa.free(dir);
+    var b: [64]u8 = undefined;
+    keeper = try .init(gpa, dvui.io, dir, try std.fmt.bufPrint(&b, "{d}-{d}", .{ std.os.linux.getpid(), dvui.frameTimeNS() }));
+    left_over = drafts.find(gpa, dvui.io, dir, if (start_at == null) null else path);
+    if (left_over != null) enter(.restore);
+}
+
+fn keepLast() void {
+    leaving_now.store(true, .release);
+    dvui.refresh(win_ptr, @src(), null);
+    for (0..40) |_| {
+        if (left_ready.load(.acquire)) return;
+        dvui.io.sleep(.fromMilliseconds(10), .awake) catch return;
+    }
+}
+
+fn keepDraft(force: bool) void {
+    const k = if (keeper) |*x| x else return;
+    if (!force and !buf.dirty()) {
+        if (kept.on) k.drop();
+        kept.on = false;
+        return;
+    }
+    if (kept.on and kept.version == buf.version) return;
+    const t = dvui.frameTimeNS();
+    const gap = 2 * std.time.ns_per_s + @as(i128, buf.text.items.len) * 100;
+    if (!force and t - kept.ns < gap) {
+        dvui.timer(dvui.parentGet().data().id, @intCast(@divTrunc(gap - (t - kept.ns), std.time.ns_per_us) + 1000));
+        return;
+    }
+    kept.ns = t;
+    k.write(.{ .path = path, .form = form, .stamp = stamp }, buf.text.items) catch |err| return std.log.warn("控えを書けません: {}", .{err});
+    kept = .{ .version = buf.version, .ns = t, .on = true };
+}
+
+fn restore() void {
+    var f = left_over orelse return leave();
+    left_over = null;
+    defer f.deinit();
+    if (!std.mem.eql(u8, f.head.path, path)) {
+        if (f.head.path.len > 0) open(f.head.path) catch setPath(f.head.path) catch return;
+    }
+    change(0, buf.text.items.len, f.text, false);
+    form = f.head.form;
+    stamp = f.head.stamp;
+    buf.saved = null;
+    keepDraft(true);
+    if (kept.on) f.remove();
+    leave();
+    say("書きかけを戻しました");
+}
+
+fn forget() void {
+    if (left_over) |*f| {
+        f.remove();
+        f.deinit();
+    }
+    left_over = null;
+    leave();
 }
 
 fn deinit(_: *dvui.Window) void {
+    if (keeper) |*k| k.deinit();
+    if (left_over) |*f| f.deinit();
     buf.deinit();
     dropWraps();
     wraps.deinit(gpa);
@@ -183,6 +257,7 @@ fn open(p: []const u8) !void {
     form = got.form;
     stamp = got.stamp;
     try setPath(p);
+    outside = false;
     cursor = @min(cursor, buf.text.items.len);
     while (cursor > 0 and cursor < buf.text.items.len and buf.text.items[cursor] & 0xc0 == 0x80) cursor -= 1;
     anchor = cursor;
@@ -191,21 +266,53 @@ fn open(p: []const u8) !void {
     hits_for.version = std.math.maxInt(u64);
 }
 
-fn save(force: bool) void {
-    if (path.len == 0) return askPath();
-    if (!force) if (stamp) |s| if (files.stampOf(path)) |there| if (!std.meta.eql(s, there)) {
+fn reload() !void {
+    const got = try files.load(gpa, dvui.io, path);
+    defer gpa.free(got.text);
+    const old = buf.text.items;
+    const least = @min(old.len, got.text.len);
+    var head: usize = 0;
+    while (head < least and old[head] == got.text[head]) head += 1;
+    while (head > 0 and ((head < old.len and old[head] & 0xc0 == 0x80) or (head < got.text.len and got.text[head] & 0xc0 == 0x80))) head -= 1;
+    var tail: usize = 0;
+    while (tail < least - head and old[old.len - 1 - tail] == got.text[got.text.len - 1 - tail]) tail += 1;
+    while (tail > 0 and old[old.len - tail] & 0xc0 == 0x80) tail -= 1;
+    const at = cursor;
+    change(head, old.len - head - tail, got.text[head .. got.text.len - tail], false);
+    cursor = @min(at, buf.text.items.len);
+    while (cursor > 0 and cursor < buf.text.items.len and buf.text.items[cursor] & 0xc0 == 0x80) cursor -= 1;
+    anchor = cursor;
+    follow = false;
+    form = got.form;
+    stamp = got.stamp;
+    outside = false;
+    buf.markSaved();
+}
+
+fn save(force: bool) bool {
+    if (path.len == 0) {
+        askPath();
+        return false;
+    }
+    if (!force) if (files.stampOf(path)) |there| if (stamp == null or !std.meta.eql(stamp.?, there)) {
         mode = .changed;
-        return;
+        return false;
     };
+    keepDraft(true);
     stamp = files.save(gpa, dvui.io, path, buf.text.items, form) catch |err| {
         close_after = false;
-        return fail(err);
+        buf.saved = null;
+        stamp = files.stampOf(path);
+        fail(err);
+        return false;
     };
+    outside = false;
     buf.markSaved();
     say("保存しました");
     mode = if (mode == .find) .find else .edit;
     focus_text = true;
     if (close_after) quit = true;
+    return true;
 }
 
 fn askPath() void {
@@ -225,8 +332,12 @@ fn askPath() void {
 fn saveAs(text: []const u8) void {
     const full = absolute(text) catch |err| return fail(err);
     defer gpa.free(full);
+    if (std.mem.eql(u8, full, path)) {
+        _ = save(false);
+        return;
+    }
     const hash = std.hash.Wyhash.hash(0, full);
-    if (!std.mem.eql(u8, full, path) and files.stampOf(full) != null and asked_over != hash) {
+    if (files.stampOf(full) != null and asked_over != hash) {
         asked_over = hash;
         message = "同じ名前のファイルがあります。もう一度押すと上書きします";
         message_bad = true;
@@ -234,15 +345,18 @@ fn saveAs(text: []const u8) void {
     }
     const old = gpa.dupe(u8, path) catch return;
     defer gpa.free(old);
+    const old_stamp = stamp;
     setPath(full) catch return;
-    save(true);
-    if (message_bad) setPath(old) catch {};
+    if (save(true)) return;
+    setPath(old) catch {};
+    stamp = old_stamp;
 }
 
 fn enter(m: Mode) void {
     mode = m;
     message = "";
     focus_field = true;
+    if (m != .save_as) close_after = false;
 }
 
 fn leave() void {
@@ -386,6 +500,13 @@ fn change(at: usize, del: usize, ins: []const u8, join: bool) void {
     want_col = null;
     follow = true;
     message = "";
+    message_bad = false;
+    clampTop();
+}
+
+fn clampTop() void {
+    if (top.line >= buf.lineCount()) top = .{ .line = buf.lineCount() - 1, .row = 0 };
+    top.row = @min(top.row, rowsOf(top.line).len - 1);
 }
 
 fn insert(text: []const u8, join: bool) void {
@@ -695,16 +816,17 @@ fn lookOutside() void {
     if (path.len == 0 or t - checked_ns < std.time.ns_per_s) return;
     checked_ns = t;
     const s = stamp orelse return;
-    const n = files.stampOf(path) orelse return;
-    if (std.meta.eql(s, n)) return;
-    if (buf.dirty()) {
-        if (!message_bad) {
-            message = "ほかで変更されています";
-            message_bad = true;
-        }
+    const n = files.stampOf(path) orelse {
+        buf.saved = null;
+        stamp = null;
+        outside = false;
+        message = "ファイルが消えました。保存すると作り直します";
+        message_bad = true;
         return;
-    }
-    open(path) catch |err| return fail(err);
+    };
+    outside = !std.meta.eql(s, n);
+    if (!outside or buf.dirty() or mode == .restore) return;
+    reload() catch |err| return fail(err);
     say("ほかで変更されたので、読み直しました");
 }
 
@@ -718,6 +840,10 @@ fn askClose() void {
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
+    if (leaving_now.load(.acquire) and !left_ready.load(.acquire)) {
+        if (buf.dirty()) keepDraft(true);
+        left_ready.store(true, .release);
+    }
     for (dvui.events()) |*e| {
         const leaving = switch (e.evt) {
             .window => |w| w.action == .close,
@@ -738,6 +864,7 @@ fn frame() !dvui.App.Result {
         try textArea();
     }
     title();
+    keepDraft(false);
     return if (quit) .close else .ok;
 }
 
@@ -760,7 +887,9 @@ fn globalKeys() void {
         }
         if (!ke.mod.control() or ke.mod.alt()) continue;
         switch (ke.code) {
-            .s => if (shift) askPath() else save(false),
+            .s => if (shift) askPath() else {
+                _ = save(false);
+            },
             .f, .h => openFind(),
             .g => {
                 line_buf = @splat(0);
@@ -832,6 +961,7 @@ fn bar() void {
     const notice: []const u8 = switch (mode) {
         .closing => "保存していない変更があります",
         .changed => "開いたあとに、ほかで変更されています",
+        .restore => "前に、保存しないまま終わった文があります",
         else => "",
     };
     if (notice.len > 0) dvui.labelNoFmt(@src(), notice, .{}, .{ .margin = .all(4) });
@@ -877,20 +1007,26 @@ fn bar() void {
         .closing => {
             if (button(@src(), "保存して閉じる", true)) {
                 close_after = true;
-                save(false);
+                _ = save(false);
             }
             if (button(@src(), "保存しないで閉じる", false)) quit = true;
         },
         .changed => {
-            if (button(@src(), "上書きする", true)) save(true);
-            if (button(@src(), "読み直す", false)) {
+            if (button(@src(), "上書きする", true)) _ = save(true);
+            if (button(@src(), "変更を捨てて読み直す", false)) {
                 close_after = false;
-                open(path) catch |err| fail(err);
-                leave();
+                if (reload()) {
+                    leave();
+                    say("読み直しました");
+                } else |err| fail(err);
             }
         },
+        .restore => {
+            if (button(@src(), "戻す", true)) return restore();
+            if (tamamo_theme.ui.pressTwice(@src(), "", "捨てる", "もう一度押すと捨てる", .{ .gravity_y = 0.5 })) return forget();
+        },
     }
-    if (icon(@src(), if (mode == .find or mode == .line) "閉じる" else "やめる", entypo.cross)) leave();
+    if (icon(@src(), if (mode == .find or mode == .line) "閉じる" else if (mode == .restore) "あとで" else "やめる", entypo.cross)) leave();
 }
 
 fn statusBar() void {
@@ -902,8 +1038,13 @@ fn statusBar() void {
         form.code = if (form.code == .utf8) .sjis else .utf8;
         touched();
     }
-    if (dvui.button(@src(), if (form.crlf) "CRLF" else "LF", .{ .draw_focus = false }, flat)) {
-        form.crlf = !form.crlf;
+    if (dvui.button(@src(), if (mixed()) "LF と CRLF" else if (form.crlf) "CRLF" else "LF", .{ .draw_focus = false }, flat)) {
+        if (mixed()) {
+            if (files.joinBreaks(gpa, buf.text.items)) |plain| {
+                defer gpa.free(plain);
+                change(0, buf.text.items.len, plain, false);
+            } else |err| fail(err);
+        } else form.crlf = !form.crlf;
         touched();
     }
     var b: [64]u8 = undefined;
@@ -915,7 +1056,17 @@ fn statusBar() void {
     dvui.labelNoFmt(@src(), place, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .font = small });
     if (message.len > 0) {
         dvui.labelNoFmt(@src(), message, .{}, .{ .gravity_y = 0.5, .font = small, .style = if (message_bad) .err else .window, .background = message_bad, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
-    } else dvui.labelNoFmt(@src(), if (path.len == 0) "無題" else path, .{}, .{ .gravity_y = 0.5, .font = small });
+    } else if (outside) {
+        dvui.labelNoFmt(@src(), "ほかで変更されています", .{}, .{ .gravity_y = 0.5, .font = small, .style = .err, .background = true, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
+    } else dvui.labelNoFmt(@src(), if (path.len == 0) "無題" else dvui.toUtf8(dvui.currentWindow().arena(), path) catch "", .{}, .{ .gravity_y = 0.5, .font = small });
+}
+
+var mixed_for: struct { version: u64 = std.math.maxInt(u64), yes: bool = false } = .{};
+
+fn mixed() bool {
+    if (!form.mixed) return false;
+    if (mixed_for.version != buf.version) mixed_for = .{ .version = buf.version, .yes = std.mem.indexOf(u8, buf.text.items, "\r\n") != null };
+    return mixed_for.yes;
 }
 
 fn touched() void {
@@ -1108,6 +1259,7 @@ fn step(back: bool) void {
     anchor = m.anchor;
     want_col = null;
     follow = true;
+    clampTop();
 }
 
 fn placeAt(p: dvui.Point.Physical) usize {
@@ -1400,5 +1552,6 @@ fn scrollMark(rs: dvui.RectScale) void {
 test {
     _ = buffers;
     _ = files;
+    _ = drafts;
     _ = cells;
 }

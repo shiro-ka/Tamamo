@@ -41,7 +41,7 @@ pub const Code = enum {
     }
 };
 
-pub const Form = struct { code: Code = .utf8, crlf: bool = false };
+pub const Form = struct { code: Code = .utf8, crlf: bool = false, mixed: bool = false };
 pub const Stamp = struct { sec: i64 = 0, nsec: u32 = 0, size: u64 = 0 };
 pub const Loaded = struct { text: []u8, form: Form, stamp: Stamp };
 
@@ -101,17 +101,23 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) !struct { []u8, Form } 
         break :blk if (pick_euc) euc.? else sjis.?;
     };
     const breaks = std.mem.count(u8, text, "\n");
-    if (breaks == 0 or std.mem.count(u8, text, "\r\n") != breaks) return .{ text, form };
+    const pairs = std.mem.count(u8, text, "\r\n");
+    form.mixed = pairs > 0 and pairs < breaks;
+    if (pairs == 0 or form.mixed) return .{ text, form };
     form.crlf = true;
     defer gpa.free(text);
-    const plain = try gpa.alloc(u8, text.len - breaks);
+    return .{ try joinBreaks(gpa, text), form };
+}
+
+pub fn joinBreaks(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+    const plain = try gpa.alloc(u8, text.len - std.mem.count(u8, text, "\r\n"));
     var n: usize = 0;
     for (text, 0..) |c, i| {
         if (c == '\r' and i + 1 < text.len and text[i + 1] == '\n') continue;
         plain[n] = c;
         n += 1;
     }
-    return .{ plain, form };
+    return plain;
 }
 
 pub fn encode(gpa: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
@@ -125,8 +131,8 @@ pub fn encode(gpa: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
     }
     var body: std.ArrayList(u8) = .empty;
     defer body.deinit(gpa);
-    for (text) |c| {
-        if (c == '\n' and form.crlf) try body.append(gpa, '\r');
+    for (text, 0..) |c, i| {
+        if (c == '\n' and form.crlf and (i == 0 or text[i - 1] != '\r')) try body.append(gpa, '\r');
         try body.append(gpa, c);
     }
     if (plain) {
@@ -218,7 +224,7 @@ fn writeOver(real: [:0]const u8, bytes: []const u8) !void {
     if (linux.errno(linux.fsync(fd)) != .SUCCESS) return error.WriteFailed;
 }
 
-fn writeAll(fd: i32, bytes: []const u8) !void {
+pub fn writeAll(fd: i32, bytes: []const u8) !void {
     var rest = bytes;
     while (rest.len > 0) {
         const rc = linux.write(fd, rest.ptr, rest.len);
@@ -229,6 +235,17 @@ fn writeAll(fd: i32, bytes: []const u8) !void {
             else => return error.WriteFailed,
         }
     }
+}
+
+test "mixed line breaks are known and never doubled" {
+    const gpa = std.testing.allocator;
+    const text, var form = try decode(gpa, "a\r\nb\nc\r\n");
+    defer gpa.free(text);
+    try std.testing.expect(form.mixed and !form.crlf);
+    form.crlf = true;
+    const out = try encode(gpa, text, form);
+    defer gpa.free(out);
+    try std.testing.expectEqualStrings("a\r\nb\r\nc\r\n", out);
 }
 
 test "codes survive a round trip" {
