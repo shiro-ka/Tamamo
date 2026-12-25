@@ -461,7 +461,7 @@ fn frame() !dvui.App.Result {
             }, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5 }),
         }
         if (engine.nowNs() < said_until) {
-            var f = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.95, .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 } });
+            var f = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.95, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 } });
             defer f.deinit();
             dvui.labelNoFmt(@src(), said, .{}, .{ .padding = .{} });
             dvui.timer(f.data().id, 500_000);
@@ -471,12 +471,12 @@ fn frame() !dvui.App.Result {
 }
 
 fn icon(src: std.builtin.SourceLocation, name: []const u8, svg: []const u8) bool {
-    return dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(18), .padding = .all(7), .margin = .{ .x = 2, .w = 2 }, .corners = .all(4) });
+    return dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(18), .padding = .all(tamamo_theme.current.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(tamamo_theme.current.radius.part) });
 }
 
 fn toolbar() void {
     const small = dvui.themeGet().font_body;
-    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .all(6) });
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.part + 2) });
     defer bar.deinit();
     if (path.len == 0) return;
     if (!is_pdf) {

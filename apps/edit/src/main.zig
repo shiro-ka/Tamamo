@@ -943,7 +943,7 @@ fn field(src: std.builtin.SourceLocation, b: []u8, hint: []const u8, w: f32, fir
 }
 
 fn icon(src: std.builtin.SourceLocation, name: []const u8, svg: []const u8) bool {
-    return dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(16), .padding = .all(7), .margin = .{ .x = 2, .w = 2 }, .corners = .all(4), .tab_index = 0 });
+    return dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(16), .padding = .all(theme.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(theme.radius.part), .tab_index = 0 });
 }
 
 fn button(src: std.builtin.SourceLocation, text: []const u8, main_one: bool) bool {
@@ -956,7 +956,7 @@ fn label(src: std.builtin.SourceLocation, text: []const u8) void {
 
 fn bar() void {
     if (mode == .edit) return;
-    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = @backingInt(mode), .expand = .horizontal, .padding = .all(6) });
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = @backingInt(mode), .expand = .horizontal, .padding = .all(theme.space.part + 2) });
     defer row.deinit();
     const notice: []const u8 = switch (mode) {
         .closing => "保存していない変更があります",
@@ -1032,7 +1032,7 @@ fn bar() void {
 fn statusBar() void {
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 1, .padding = .{ .x = 10, .y = 2, .w = 6, .h = 2 } });
     defer row.deinit();
-    const small = dvui.themeGet().font_body.withSize(@max(9, dvui.themeGet().font_body.size - 2));
+    const small = tamamo_theme.ui.small();
     const flat: dvui.Options = .{ .gravity_x = 1, .gravity_y = 0.5, .font = small, .background = false, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 }, .margin = .{} };
     if (dvui.button(@src(), form.code.label(), .{ .draw_focus = false }, flat)) {
         form.code = if (form.code == .utf8) .sjis else .utf8;
@@ -1055,9 +1055,9 @@ fn statusBar() void {
     const place = if (chars > 0) std.fmt.bufPrint(&b, "{d} 文字を選択", .{chars}) catch "" else std.fmt.bufPrint(&b, "{d} 行 {d} 文字目", .{ line + 1, count + 1 }) catch "";
     dvui.labelNoFmt(@src(), place, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .font = small });
     if (message.len > 0) {
-        dvui.labelNoFmt(@src(), message, .{}, .{ .gravity_y = 0.5, .font = small, .style = if (message_bad) .err else .window, .background = message_bad, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
+        dvui.labelNoFmt(@src(), message, .{}, .{ .gravity_y = 0.5, .font = small, .style = if (message_bad) .err else .window, .background = message_bad, .corners = .all(theme.radius.part), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
     } else if (outside) {
-        dvui.labelNoFmt(@src(), "ほかで変更されています", .{}, .{ .gravity_y = 0.5, .font = small, .style = .err, .background = true, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
+        dvui.labelNoFmt(@src(), "ほかで変更されています", .{}, .{ .gravity_y = 0.5, .font = small, .style = .err, .background = true, .corners = .all(theme.radius.part), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
     } else dvui.labelNoFmt(@src(), if (path.len == 0) "無題" else dvui.toUtf8(dvui.currentWindow().arena(), path) catch "", .{}, .{ .gravity_y = 0.5, .font = small });
 }
 

@@ -724,7 +724,7 @@ fn propsWindow(gpa: std.mem.Allocator, font: dvui.Font) void {
         fw.dragAreaSet(dvui.windowHeader(.{ .title = "プロパティ", .open_flag = &open }));
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
         defer scroll.deinit();
-        var body = dvui.box(@src(), .{}, .{ .expand = .horizontal, .padding = .all(10) });
+        var body = dvui.box(@src(), .{}, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.card + 2) });
         defer body.deinit();
 
         var buf: [128]u8 = undefined;
@@ -2487,7 +2487,7 @@ fn iconColor(is_dir: bool, active: bool) dvui.Color {
 fn navButton(src: std.builtin.SourceLocation, name: []const u8, icon: []const u8, enabled: bool, font: dvui.Font) bool {
     const t = tamamo_theme.current;
     const size = font.size;
-    const pressed = dvui.buttonIcon(src, name, icon, .{}, .{ .fill_color = .{ .color = if (enabled) t.text_control else t.text_disabled } }, .{ .min_size_content = .{ .w = size, .h = size }, .padding = .all(8), .gravity_y = 0.5 });
+    const pressed = dvui.buttonIcon(src, name, icon, .{}, .{ .fill_color = .{ .color = if (enabled) t.text_control else t.text_disabled } }, .{ .min_size_content = .{ .w = size, .h = size }, .padding = .all(tamamo_theme.current.space.card), .gravity_y = 0.5 });
     return pressed and enabled;
 }
 
@@ -2496,7 +2496,7 @@ fn sidebarItem(src: std.builtin.SourceLocation, id: usize, text: []const u8, ico
         .id_extra = id,
         .expand = .horizontal,
         .padding = .{ .x = 8, .y = 4, .w = 8, .h = 4 },
-        .corners = .all(4),
+        .corners = .all(tamamo_theme.current.radius.part),
         .background = active,
         .style = if (active) .highlight else null,
     });
@@ -2633,7 +2633,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         if (thumb_job == null) startThumbs(dvui.currentWindow()) catch {};
     } else stopThumbs();
     const pane_hint = if (last_hint) |h| h.uid == tab_uid and h.row == null else false;
-    var column = dvui.box(@src(), .{}, .{ .expand = .both, .id_extra = tab_uid, .border = if (pane_hint) .all(2) else if (split) .all(1) else null, .color_border = if (pane_hint) .{ .color = dvui.themeGet().focus } else if (active) null else .transparent, .corners = if (split) .all(6) else null, .margin = if (split) .all(2) else null });
+    var column = dvui.box(@src(), .{}, .{ .expand = .both, .id_extra = tab_uid, .border = if (pane_hint) .all(2) else if (split) .all(1) else null, .color_border = if (pane_hint) .{ .color = dvui.themeGet().focus } else if (active) null else .transparent, .corners = if (split) .all(tamamo_theme.current.radius.control) else null, .margin = if (split) .all(2) else null });
     defer column.deinit();
     for (dvui.events()) |*e| {
         if (e.handled) continue;
@@ -2697,9 +2697,9 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         dvui.wantTextInput(column.data().contentRectScale().r.toNatural());
     }
     if (entries.items.len == 0) {
-        dvui.label(@src(), "{s}", .{if (view == .trash) "ゴミ箱は空です" else "空のフォルダです"}, .{ .font = small, .padding = .all(12) });
+        dvui.label(@src(), "{s}", .{if (view == .trash) "ゴミ箱は空です" else "空のフォルダです"}, .{ .font = small, .padding = .all(tamamo_theme.current.space.card + 4) });
     } else if (filter_on and firstVisible() == null) {
-        dvui.label(@src(), "一致するものはありません", .{}, .{ .font = small, .padding = .all(12) });
+        dvui.label(@src(), "一致するものはありません", .{}, .{ .font = small, .padding = .all(tamamo_theme.current.space.card + 4) });
     }
     const tile_w: f32 = 116;
     const pad: f32 = if (grid) 4 else 0;
@@ -2785,8 +2785,8 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 .min_size_content = .{ .w = tile_w - 12, .h = 0 },
                 .max_size_content = .width(tile_w - 12),
                 .margin = .all(2),
-                .padding = .all(4),
-                .corners = .all(6),
+                .padding = .all(tamamo_theme.current.space.part),
+                .corners = .all(tamamo_theme.current.radius.control),
                 .background = is_marked,
                 .style = if (is_marked) .highlight else null,
             }) else dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -2957,7 +2957,7 @@ fn frame() !dvui.App.Result {
     const tab_opening = mode == .browse and filter_on and tamamo_theme.app.takeCtrl(.t);
     const gpa = dvui.currentWindow().gpa;
     const font = dvui.themeGet().font_body;
-    const small = font.withSize(tamamo_theme.current.font_size - 2);
+    const small = tamamo_theme.ui.small();
     const note: dvui.ColorOrGradient = .{ .color = tamamo_theme.current.text_note };
     if (drives_dirty.swap(false, .acq_rel)) loadDrives(gpa);
     var next_path: ?[]const u8 = null;
@@ -2973,7 +2973,7 @@ fn frame() !dvui.App.Result {
         defer box.deinit();
 
         {
-            var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .all(4) });
+            var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.part) });
             defer header.deinit();
 
             const can_go_up = view == .trash or std.fs.path.dirname(current_path) != null;
@@ -3000,7 +3000,7 @@ fn frame() !dvui.App.Result {
                 dvui.label(@src(), "{d}個を選んでいます", .{selected_count}, .{ .font = small, .gravity_y = 0.5 });
             }
             if (message.len > 0) {
-                dvui.label(@src(), "{s}", .{message}, .{ .font = small, .gravity_y = 0.5, .style = if (message_is_error) .err else .window, .background = message_is_error, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
+                dvui.label(@src(), "{s}", .{message}, .{ .font = small, .gravity_y = 0.5, .style = if (message_is_error) .err else .window, .background = message_is_error, .corners = .all(tamamo_theme.current.radius.part), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
             }
             if (view == .folder and mode == .browse) {
                 if (navButton(@src(), if (layout == .list) "アイコンで表示" else "一覧で表示", if (layout == .list) entypo.grid else entypo.list, true, small)) action = if (layout == .list) .show_grid else .show_list;
@@ -3045,7 +3045,7 @@ fn frame() !dvui.App.Result {
                     .max_size_content = .width(220),
                     .margin = .{ .w = 4 },
                     .padding = .{ .x = 10, .y = 2, .w = 2, .h = 2 },
-                    .corners = .all(6),
+                    .corners = .all(tamamo_theme.current.radius.control),
                     .background = true,
                     .style = if (active) .highlight else .control,
                 });
@@ -3055,7 +3055,7 @@ fn frame() !dvui.App.Result {
                     action = .close_tab;
                 };
                 dvui.label(@src(), "{s}", .{tabTitle(t)}, .{ .font = small, .expand = .horizontal, .gravity_y = 0.5, .style = if (active) .highlight else null });
-                if (dvui.buttonIcon(@src(), "タブを閉じる", entypo.cross, .{}, .{ .fill_color = note }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = small.size * 0.8, .h = small.size * 0.8 }, .padding = .all(4) })) {
+                if (dvui.buttonIcon(@src(), "タブを閉じる", entypo.cross, .{}, .{ .fill_color = note }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = small.size * 0.8, .h = small.size * 0.8 }, .padding = .all(tamamo_theme.current.space.part) })) {
                     tab_choice = i;
                     action = .close_tab;
                 } else if (dvui.clickedEx(tb.data(), .{})) |_| {
@@ -3125,7 +3125,7 @@ fn frame() !dvui.App.Result {
                 },
                 .confirm_delete, .confirm_empty => {
                     const n = if (mode == .confirm_empty) entries.items.len else count;
-                    dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(4), .padding = .all(6), .margin = .all(4) });
+                    dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(tamamo_theme.current.radius.part), .padding = .all(tamamo_theme.current.space.part + 2), .margin = .all(4) });
                     if (dvui.button(@src(), "消す", .{}, .{ .font = small })) action = if (mode == .confirm_empty) .empty else .delete;
                     if (dvui.button(@src(), "やめる", .{}, .{ .font = small })) action = .cancel;
                 },
@@ -3161,7 +3161,7 @@ fn frame() !dvui.App.Result {
             defer body.deinit();
 
             if (dvui.windowRect().w > 420) {
-                var side = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 150 }, .expand = .vertical, .padding = .all(4) });
+                var side = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 150 }, .expand = .vertical, .padding = .all(tamamo_theme.current.space.part) });
                 defer side.deinit();
                 if (sidebarItem(@src(), 0, "ホーム", entypo.home, view == .folder and std.mem.eql(u8, current_path, home_path), small)) action = .go_home;
                 for (side_labels, 0..) |label, k| {

@@ -327,9 +327,9 @@ fn stepFind(to: vt.search.Screen.Select) void {
 }
 
 fn findBar(gpa: std.mem.Allocator) void {
-    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(6) });
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(theme.space.part + 2) });
     defer bar.deinit();
-    const font = dvui.themeGet().font_body.withSize(14);
+    const font = tamamo_theme.ui.small();
     var close = false;
     var step: ?vt.search.Screen.Select = null;
     for (dvui.events()) |*e| if (e.evt == .key and !e.handled and e.evt.key.action != .up) switch (e.evt.key.code) {
@@ -343,7 +343,7 @@ fn findBar(gpa: std.mem.Allocator) void {
         },
         else => {},
     };
-    const small: dvui.Options = .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(12), .padding = .all(5), .margin = .{ .x = 4 } };
+    const small: dvui.Options = .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(12), .padding = .all(theme.space.part + 1), .margin = .{ .x = 4 } };
     if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, small)) close = true;
     if (dvui.buttonIcon(@src(), "下へ", dvui.entypo.chevron_down, .{}, .{}, small)) step = .prev;
     if (dvui.buttonIcon(@src(), "上へ", dvui.entypo.chevron_up, .{}, .{}, small)) step = .next;
@@ -379,10 +379,10 @@ fn sweepTabs(gpa: std.mem.Allocator) void {
 }
 
 fn tabBar(gpa: std.mem.Allocator) void {
-    var bar = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(4) });
+    var bar = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(theme.space.part) });
     defer bar.deinit();
     var closing: ?*Tab = null;
-    const font = dvui.themeGet().font_body.withSize(13);
+    const font = tamamo_theme.ui.fine();
     for (tabs.items) |t| {
         var item = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = @intFromPtr(t),
@@ -391,10 +391,10 @@ fn tabBar(gpa: std.mem.Allocator) void {
             .color_fill = .{ .color = if (t == cur) theme.accent_tint else theme.item },
             .margin = .{ .x = 2, .w = 2 },
             .padding = .{ .x = 8, .y = 2, .w = 4, .h = 2 },
-            .corners = .all(5),
+            .corners = .all(theme.radius.control),
         });
         defer item.deinit();
-        if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(10), .padding = .all(4), .margin = .{} })) closing = t;
+        if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(10), .padding = .all(theme.space.part), .margin = .{} })) closing = t;
         dvui.labelNoFmt(@src(), t.name(), .{}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .padding = .{} });
         if (dvui.clicked(item.data(), .{}) and t != cur) select(t);
     }
