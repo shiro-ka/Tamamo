@@ -1500,7 +1500,7 @@ fn ringLook(item: layer.Ring.Item) ?RingLook {
         .close => .{ .label = "閉じる", .icon = e.cross },
         .mute => .{ .label = "ミュート", .icon = e.sound_mute },
         .launcher => .{ .label = "起動メニュー", .icon = e.grid },
-        .history => .{ .label = "履歴", .icon = e.archive },
+        .history => .{ .label = "コピー履歴", .icon = e.archive },
         .move => .{ .label = "動かす", .icon = e.hand },
     };
 }

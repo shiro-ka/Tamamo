@@ -10,6 +10,7 @@ pub const Progress = struct {
     done: std.atomic.Value(u64) = .init(0),
     cancel: std.atomic.Value(bool) = .init(false),
     settling: std.atomic.Value(bool) = .init(false),
+    removing: std.atomic.Value(bool) = .init(false),
 };
 
 pub fn validName(name: []const u8) bool {
@@ -323,7 +324,7 @@ pub fn listTrash(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, topdir: ?[]cons
 }
 
 pub fn restore(gpa: std.mem.Allocator, io: Io, trash_dir: Dir, name: []const u8, orig_path: []const u8) !void {
-    if (orig_path.len == 0) return error.FileNotFound;
+    if (orig_path.len == 0) return error.NoOrigin;
     const parent = std.fs.path.dirname(orig_path) orelse return error.BadName;
     const base = std.fs.path.basename(orig_path);
     if (!validName(base)) return error.BadName;
@@ -442,7 +443,7 @@ pub fn topTrash(gpa: std.mem.Allocator, io: Io, top: []const u8, uid: u32, creat
     errdefer gpa.free(own);
     if (Dir.cwd().statFile(io, own, .{ .follow_symlinks = false })) |st| {
         if (st.kind == .directory) return own;
-        return error.Unsupported;
+        return error.BadTrash;
     } else |_| {}
     if (!create) {
         gpa.free(own);
@@ -739,7 +740,7 @@ test "ドライブのゴミ箱は元の場所をドライブからの相対で�
     try testing.expectEqualStrings("/run/media/u/USB/写真/a.txt", items[0].orig_path);
 }
 
-test "外付けのゴミ箱に書かれた、ディスクの外の場所へは戻さない" {
+test "外付けのゴミ箱に書かれた、ドライブの外の場所へは戻さない" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -783,7 +784,7 @@ test "外付けのゴミ箱に書かれた、ディスクの外の場所へは�
     try testing.expectEqual(cases.len, items.len);
     for (items) |item| for (cases) |case| if (std.mem.eql(u8, case[0], item.name)) {
         try testing.expectEqual(case[2], item.orig_path.len > 0);
-        if (case[2]) try restore(gpa, testing.io, trash_dir, item.name, item.orig_path) else try testing.expectError(error.FileNotFound, restore(gpa, testing.io, trash_dir, item.name, item.orig_path));
+        if (case[2]) try restore(gpa, testing.io, trash_dir, item.name, item.orig_path) else try testing.expectError(error.NoOrigin, restore(gpa, testing.io, trash_dir, item.name, item.orig_path));
     };
     try testing.expect(exists(testing.io, tmp.dir, "usb/dir/new/g"));
     try testing.expect(exists(testing.io, tmp.dir, "usb/dir/h"));

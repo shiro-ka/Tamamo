@@ -3,14 +3,14 @@ sink=@DEFAULT_AUDIO_SINK@
 source=@DEFAULT_AUDIO_SOURCE@
 
 show() {
-    notify-send -a tamamo-key -t 1500 -i "$1" -h "string:x-canonical-private-synchronous:$2" ${4:+-h "int:value:$4"} "$3"
+    notify-send -a Tamamo -t 1500 -i "$1" -h "string:x-canonical-private-synchronous:$2" ${4:+-h "int:value:$4"} "$3"
 }
 
 volume() {
     state=$(wpctl get-volume "$sink") || exit 1
     level=$(printf '%s\n' "$state" | awk '{print int($2 * 100 + 0.5)}')
     case $state in
-        *MUTED*) show audio-volume-muted volume "音量 ミュート" 0 ;;
+        *MUTED*) show audio-volume-muted volume "音 オフ" 0 ;;
         *) show audio-volume-high volume "音量 $level%" "$level" ;;
     esac
 }
@@ -31,7 +31,7 @@ shot() {
         grim "$file" || exit 1
     fi
     wl-copy -t image/png < "$file"
-    answer=$(notify-send -a tamamo-key -i "$file" -A default=開く "スクリーンショット" "$(basename "$file")")
+    answer=$(notify-send -a Tamamo -i "$file" -A default=開く "スクリーンショット" "$(basename "$file")")
     [ "$answer" = default ] && xdg-open "$file"
 }
 

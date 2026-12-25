@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "dvui", .module = dvui_mod },
                 .{ .name = "tamamo_theme", .module = theme_mod },
+                .{ .name = "tamamo_config", .module = config_mod },
             },
         }),
     });

@@ -400,6 +400,11 @@ fn copyTo(gpa: std.mem.Allocator, io: Io, src: Dir, name: []const u8, dst: Dir, 
             c.report.note(&c.report.kept, name);
             return made;
         }
+        if (options.progress) |p| {
+            p.settling.store(false, .monotonic);
+            p.removing.store(true, .monotonic);
+        }
+        defer if (options.progress) |p| p.removing.store(false, .monotonic);
         c.removeOriginals(src);
     }
     return made;

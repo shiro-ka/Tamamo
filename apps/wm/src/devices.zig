@@ -93,7 +93,8 @@ fn onLib(obj: *river.LibinputDeviceV1, event: river.LibinputDeviceV1.Event, _: ?
 
 fn read() ?[]u8 {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = if (std.c.getenv("XDG_CONFIG_HOME")) |x|
+    const own = if (std.c.getenv("XDG_CONFIG_HOME")) |p| if (p[0] == '/') p else null else null;
+    const path = if (own) |x|
         std.fmt.bufPrint(&buf, "{s}/kcminputrc", .{std.mem.span(x)}) catch return null
     else if (std.c.getenv("HOME")) |h|
         std.fmt.bufPrint(&buf, "{s}/.config/kcminputrc", .{std.mem.span(h)}) catch return null

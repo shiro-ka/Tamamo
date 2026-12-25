@@ -23,7 +23,7 @@ const item_names = names: {
         .close => "ウィンドウを閉じる",
         .mute => "音のミュート",
         .launcher => "起動メニュー",
-        .history => "クリップボードの履歴",
+        .history => "コピー履歴",
         .move => "ウィンドウを動かす",
     };
     break :names out;

@@ -58,7 +58,8 @@ fn parse(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocator, sou
 fn readUserFile(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io) ?T {
     var paths: [3][]const u8 = undefined;
     var n: usize = 0;
-    if (std.c.getenv("XDG_CONFIG_HOME")) |p| {
+    const own = if (std.c.getenv("XDG_CONFIG_HOME")) |p| if (p[0] == '/') p else null else null;
+    if (own) |p| {
         paths[n] = std.fs.path.join(arena, &.{ std.mem.span(p), "tamamo/theme.zon" }) catch return null;
         n += 1;
     } else if (std.c.getenv("HOME")) |p| {

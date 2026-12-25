@@ -1,6 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
+const config = @import("tamamo_config");
 const userdirs = @import("userdirs.zig");
 const fileops = @import("fileops.zig");
 const archive = @import("archive.zig");
@@ -316,7 +317,9 @@ fn byRank(_: void, a: userdirs.Label, b: userdirs.Label) bool {
 }
 
 fn loadLabels(gpa: std.mem.Allocator, home: []const u8) ![]const userdirs.Label {
-    const path = try std.fs.path.join(gpa, &.{ home, ".config/user-dirs.dirs" });
+    const base = try config.folder(gpa);
+    defer gpa.free(base);
+    const path = try std.fs.path.join(gpa, &.{ base, "user-dirs.dirs" });
     defer gpa.free(path);
     const text = try std.Io.Dir.cwd().readFileAlloc(dvui.io, path, gpa, .limited(1 << 16));
     defer gpa.free(text);
@@ -1401,7 +1404,9 @@ fn errorText(err: anyerror) []const u8 {
         error.UnknownFormat => "名前の最後は .zip .7z .tar.gz .tar.xz .tar.zst のどれかにしてください",
         error.PackFailed => "圧縮できませんでした",
         error.LeftBehind => "一部を元に残しました",
-        error.Unsupported => "写せない種類のものです",
+        error.Unsupported => "コピーできない種類のものです",
+        error.NoOrigin => "元の場所が分かりません",
+        error.BadTrash => "このドライブのゴミ箱が使えません",
         error.InputOutput => "読み書きに失敗しました。元はそのまま残っています",
         error.NoTool => "展開や圧縮に使うプログラムがありません",
         else => "できませんでした",
@@ -2056,14 +2061,14 @@ fn finishJob(gpa: std.mem.Allocator) void {
             askPassword(gpa, j.names[j.items_done.load(.monotonic)..]) catch |e| showError(e);
         }
     } else if (j.missing > 0) {
-        message = std.fmt.bufPrint(&message_buf, "{s}。もう無かったものが {d} 個あります", .{ if (j.cut) "移動しました" else "貼り付けました", j.missing }) catch "";
+        message = std.fmt.bufPrint(&message_buf, "{s}。もう無かったものが{d}個あります", .{ if (j.cut) "移動が終わりました" else "コピーが終わりました", j.missing }) catch "";
         message_is_error = true;
     } else if (j.report.left() > 0) {
-        const what = if (!j.cut) "貼り付けました。写せなかったもの" else if (j.report.kept > 0) "移動しました。元に残したもの" else "移動しました。写せず元に残したもの";
-        message = std.fmt.bufPrint(&message_buf, "{s}が {d} 個あります({s} など)", .{ what, j.report.left(), moving.cutName(j.report.exampleName(), 60) }) catch what;
+        const what = if (!j.cut) "コピーが終わりました。コピーできなかったもの" else if (j.report.kept > 0) "移動が終わりました。元に残したもの" else "移動が終わりました。移動できず元に残したもの";
+        message = std.fmt.bufPrint(&message_buf, "{s}が{d}個あります({s} など)", .{ what, j.report.left(), moving.cutName(j.report.exampleName(), 60) }) catch what;
         message_is_error = true;
     } else {
-        showInfo(if (j.kind == .extract) "展開しました" else if (j.kind == .pack) "圧縮しました" else if (j.cut) "移動しました" else "貼り付けました");
+        showInfo(if (j.kind == .extract) "展開しました" else if (j.kind == .pack) "圧縮しました" else if (j.cut) "移動が終わりました" else "コピーが終わりました");
     }
 }
 
@@ -2156,7 +2161,8 @@ fn contextEntries(buf: *[19]MenuEntry) []const MenuEntry {
     var n: usize = 0;
     const marked = markedCount();
     const list = [_]struct { ok: bool, text: []const u8, action: Action }{
-        .{ .ok = view == .folder and marked == 1, .text = "開く", .action = .open },
+        .{ .ok = view == .folder and marked == 1 and !archivesMarked(), .text = "開く", .action = .open },
+        .{ .ok = view == .folder and archivesMarked(), .text = "ここに展開", .action = .extract },
         .{ .ok = view == .folder and singleMarked() != null and singleMarked().?.is_dir, .text = "新しいタブで開く", .action = .open_in_tab },
         .{ .ok = view == .folder and marked == 1, .text = "名前を変える", .action = .rename },
         .{ .ok = view == .folder and marked > 0, .text = "コピー", .action = .copy },
@@ -2164,7 +2170,6 @@ fn contextEntries(buf: *[19]MenuEntry) []const MenuEntry {
         .{ .ok = view == .folder and canPaste(), .text = "貼り付け", .action = .paste },
         .{ .ok = view == .folder and marked > 0 and split_pane != null, .text = "もう片方へコピー", .action = .copy_other },
         .{ .ok = view == .folder and marked > 0 and split_pane != null, .text = "もう片方へ移動", .action = .move_other },
-        .{ .ok = view == .folder and archivesMarked(), .text = "ここに展開", .action = .extract },
         .{ .ok = view == .folder and marked > 0, .text = "圧縮する", .action = .pack },
         .{ .ok = view == .folder and marked > 0, .text = "ゴミ箱へ", .action = .trash },
         .{ .ok = view == .folder and marked == 0, .text = "新しいフォルダ", .action = .new_folder },
@@ -2172,7 +2177,7 @@ fn contextEntries(buf: *[19]MenuEntry) []const MenuEntry {
         .{ .ok = view == .folder and (marked == 0 or (singleMarked() != null and singleMarked().?.is_dir)), .text = "ターミナルで開く", .action = .terminal },
         .{ .ok = view == .folder and marked == 0, .text = if (show_hidden) "隠しファイルを隠す" else "隠しファイルを表示", .action = .toggle_hidden },
         .{ .ok = view == .folder, .text = "プロパティ", .action = .properties },
-        .{ .ok = view == .trash and marked > 0, .text = "元に戻す", .action = .restore },
+        .{ .ok = view == .trash and marked > 0, .text = "元の場所に戻す", .action = .restore },
         .{ .ok = view == .trash and marked > 0, .text = "完全に消す", .action = .ask_delete },
         .{ .ok = view == .trash and marked == 0 and entries.items.len > 0, .text = "ゴミ箱を空にする", .action = .ask_empty },
     };
@@ -2469,7 +2474,7 @@ fn entryIcon(entry: Entry) []const u8 {
     if (hasExt(entry.name, &.{ "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "jxl" })) return entypo.image;
     if (hasExt(entry.name, &.{ "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac" })) return entypo.music;
     if (hasExt(entry.name, &.{ "mp4", "mkv", "webm", "mov", "avi" })) return entypo.video;
-    if (hasExt(entry.name, &.{ "zip", "tar", "gz", "xz", "zst", "7z", "rar", "bz2" })) return entypo.archive;
+    if (archive.isArchive(entry.name)) return entypo.archive;
     return entypo.text_document;
 }
 
@@ -2917,7 +2922,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                         }
                     }
                 }
-                if (item.action == .open) if (singleMarked()) |entry| {
+                if (item.action == .open or item.action == .extract) if (singleMarked()) |entry| {
                     const path = try std.fs.path.join(gpa, &.{ current_path, entry.name });
                     defer gpa.free(path);
                     loadOpenWith(gpa, path, entry.is_dir) catch {};
@@ -3088,7 +3093,7 @@ fn frame() !dvui.App.Result {
                     },
                     .trash => {
                         if (count > 0) {
-                            if (dvui.button(@src(), "元に戻す", .{}, .{ .font = small })) action = .restore;
+                            if (dvui.button(@src(), "元の場所に戻す", .{}, .{ .font = small })) action = .restore;
                             if (dvui.button(@src(), "完全に消す", .{}, .{ .font = small })) action = .ask_delete;
                         }
                         if (entries.items.len > 0) {
@@ -3137,7 +3142,7 @@ fn frame() !dvui.App.Result {
             var total_buf: [32]u8 = undefined;
             if (j.kind == .transfer) {
                 dvui.label(@src(), "{s} {d}/{d}  {s} / {s}", .{
-                    if (j.progress.settling.load(.monotonic)) "ディスクに書き終わるのを待っています" else if (j.cut) "移動中" else "コピー中",
+                    if (j.progress.removing.load(.monotonic)) "移動元を消しています" else if (j.progress.settling.load(.monotonic)) "ドライブに書き終わるのを待っています" else if (j.cut) "移動中" else "コピー中",
                     j.items_done.load(.monotonic),
                     j.names.len,
                     sizeText(&done_buf, done),

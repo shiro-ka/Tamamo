@@ -139,7 +139,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
 
     const k = &set.?.clipboard;
-    ui.heading("クリップボードの履歴", 3);
+    ui.heading("コピー履歴", 3);
     if (ui.check("コピーしたものを覚えて、Super+V で選ぶ", 2, &k.on)) store(gpa);
     if (!k.on) return;
     ui.note("電源を切るかログアウトすると消えます。パスワード管理のアプリが秘密の印を付けたものは、覚えません。", 1);
