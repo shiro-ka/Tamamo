@@ -155,6 +155,7 @@ fn openPath(p: []const u8) void {
     searching = false;
     search_buf = @splat(0);
     clearDoc();
+    state = .loading;
     eng.open(own, null, is_pdf) catch {};
     const title = std.fmt.allocPrintSentinel(gpa, "{s}", .{std.fs.path.basename(own)}, 0) catch return;
     defer gpa.free(title);
@@ -237,6 +238,7 @@ fn pageTop(i: usize) f64 {
 }
 
 fn contentSize() docs.Size {
+    if (sizes.len == 0 or tops.len == 0) return .{ .w = 1, .h = 1 };
     var w: f64 = 1;
     for (sizes) |s| w = @max(w, docs.turnSize(s, turn).w);
     return .{ .w = w * k + 2 * gapPx(), .h = tops[sizes.len] * k + @as(f64, @floatFromInt(sizes.len + 1)) * gapPx() };
@@ -261,7 +263,7 @@ fn pageAt(p: dvui.Point.Physical) usize {
         const r = pageRect(i);
         if (p.y < r.y + r.h + gapPx() / 2) return i;
     }
-    return sizes.len - 1;
+    return sizes.len -| 1;
 }
 
 fn currentPage() usize {
@@ -353,6 +355,7 @@ fn nextHit(d: i32) void {
 
 fn rotate() void {
     const page = currentPage();
+    if (sizes.len == 0) return;
     turn +%= 1;
     measure();
     if (is_pdf) goPage(page);
