@@ -112,7 +112,7 @@ COPY --from=apps-build /out/bin/ /usr/bin/
 ARG TAMAMO_VERSION=0
 ARG GIT_SHA=""
 RUN --mount=type=bind,source=build_files,target=/ctx \
-    /ctx/image-info.sh
+    /ctx/check.sh && /ctx/image-info.sh
 
 ### LINTING
 ## Verify final image and contents are correct.
