@@ -5,6 +5,7 @@ const tamamo_theme = @import("tamamo_theme");
 const desktop = @import("tamamo_desktop");
 const keys = @import("keys.zig");
 const Pty = @import("pty.zig").Pty;
+const Line = @import("pty.zig").Line;
 const url = @import("url.zig");
 const sdl = dvui.backend.c;
 
@@ -71,19 +72,30 @@ const Tab = struct {
     lock: std.Io.Mutex = .init,
     term: vt.Terminal,
     stream: Stream,
-    pty: Pty,
+    line: Line,
     view: vt.RenderState = .empty,
     cell_px: [2]u32 = .{ 8, 16 },
     exited: std.atomic.Value(bool) = .init(false),
     title_dirty: std.atomic.Value(bool) = .init(false),
     title: std.ArrayList(u8) = .empty,
     hold_since: ?i128 = null,
-    anchor: ?struct { pin: *vt.Pin, screen: *vt.Screen } = null,
+    anchor: ?struct { pin: *vt.Pin, on: On } = null,
+
+    const On = struct { screen: *vt.Screen, key: vt.ScreenSet.Key, generation: usize };
+
+    fn on(self: *const Tab) On {
+        const set = &self.term.screens;
+        return .{ .screen = set.active, .key = set.active_key, .generation = set.generation(set.active_key) };
+    }
+
+    fn has(self: *const Tab, o: On) bool {
+        return self.term.screens.generation(o.key) == o.generation;
+    }
 
     fn create(gpa: std.mem.Allocator, argv: ?[]const [:0]const u8, cwd: ?[:0]const u8) !*Tab {
         const self = try gpa.create(Tab);
         errdefer gpa.destroy(self);
-        self.* = .{ .term = undefined, .stream = undefined, .pty = undefined };
+        self.* = .{ .term = undefined, .stream = undefined, .line = undefined };
         self.term = try .init(dvui.io, gpa, .{
             .cols = 80,
             .rows = 24,
@@ -109,18 +121,18 @@ const Tab = struct {
         var arena_state: std.heap.ArenaAllocator = .init(gpa);
         defer arena_state.deinit();
         const shell: [:0]const u8 = if (std.c.getenv("SHELL")) |x| std.mem.span(x) else "/bin/bash";
-        self.pty = try .spawn(arena_state.allocator(), argv orelse &.{shell}, cwd, &.{
+        self.line = .init(std.heap.c_allocator, try .spawn(arena_state.allocator(), argv orelse &.{shell}, cwd, &.{
             "TERM=xterm-256color",
             "COLORTERM=truecolor",
             "TERM_PROGRAM=tamamo-term",
-        }, .{ .cols = 80, .rows = 24 });
-        errdefer self.pty.hangup();
+        }, .{ .cols = 80, .rows = 24 }));
+        errdefer self.line.pty.hangup();
         (try std.Thread.spawn(.{}, readLoop, .{self})).detach();
         return self;
     }
 
     fn destroy(self: *Tab, gpa: std.mem.Allocator) void {
-        self.pty.close();
+        self.line.deinit();
         self.view.deinit(gpa);
         self.stream.deinit();
         self.term.deinit(gpa);
@@ -149,6 +161,7 @@ var find_focus = false;
 var find_buf: [128]u8 = @splat(0);
 var search: ?vt.search.Screen = null;
 var search_tab: *Tab = undefined;
+var search_on: Tab.On = undefined;
 var find_now: [2]usize = .{ 0, 0 };
 
 var preedit: std.ArrayList(u8) = .empty;
@@ -192,21 +205,26 @@ fn deinit(_: *dvui.Window) void {
 }
 
 fn hangupAll() void {
-    for (tabs.items) |t| if (!t.exited.load(.acquire)) t.pty.hangup();
-    for (dying.items) |t| if (!t.exited.load(.acquire)) t.pty.hangup();
+    for (tabs.items) |t| if (!t.exited.load(.acquire)) t.line.pty.hangup();
+    for (dying.items) |t| if (!t.exited.load(.acquire)) t.line.pty.hangup();
+}
+
+fn whole(text: []const u8) []const u8 {
+    var n = text.len;
+    while (n > 0 and text.len - n < 4 and !std.unicode.utf8ValidateSlice(text[0..n])) n -= 1;
+    return if (std.unicode.utf8ValidateSlice(text[0..n])) text[0..n] else "";
 }
 
 fn readLoop(tab: *Tab) void {
     var buf: [32768]u8 = undefined;
-    while (true) {
-        const n = tab.pty.read(&buf);
-        if (n == 0) break;
-        tab.lock.lockUncancelable(dvui.io);
-        tab.stream.nextSlice(buf[0..n]);
-        tab.lock.unlock(dvui.io);
-        wake();
-    }
-    _ = std.c.waitpid(tab.pty.pid, null, 0);
+    tab.line.run(&buf, tab, struct {
+        fn take(t: *Tab, bytes: []const u8) void {
+            t.lock.lockUncancelable(dvui.io);
+            t.stream.nextSlice(bytes);
+            t.lock.unlock(dvui.io);
+            wake();
+        }
+    }.take);
     tab.exited.store(true, .release);
     dvui.refresh(app_win, @src(), null);
 }
@@ -220,7 +238,7 @@ fn newTab(gpa: std.mem.Allocator) void {
     };
     const at = std.mem.indexOfScalar(*Tab, tabs.items, cur) orelse tabs.items.len - 1;
     tabs.insert(gpa, at + 1, t) catch {
-        t.pty.terminate();
+        t.line.pty.terminate();
         return;
     };
     select(t);
@@ -247,7 +265,7 @@ fn closeTab(gpa: std.mem.Allocator, t: *Tab) void {
     const at = std.mem.indexOfScalar(*Tab, tabs.items, t) orelse return;
     dying.append(gpa, t) catch return;
     _ = tabs.orderedRemove(at);
-    if (!t.exited.load(.acquire)) t.pty.terminate();
+    if (!t.exited.load(.acquire)) t.line.pty.terminate();
     if (t == cur and tabs.items.len > 0) select(tabs.items[@min(at, tabs.items.len - 1)]);
 }
 
@@ -268,7 +286,7 @@ fn dropSearch() void {
     if (search) |*x| {
         search_tab.lock.lockUncancelable(dvui.io);
         defer search_tab.lock.unlock(dvui.io);
-        x.deinit();
+        if (search_tab.has(search_on)) x.deinit() else x.deinitScreenInvalid();
     }
     search = null;
     find_now = .{ 0, 0 };
@@ -281,6 +299,7 @@ fn startSearch(gpa: std.mem.Allocator) void {
     if (needle.len > 0) {
         search = vt.search.Screen.init(gpa, cur.term.screens.active, needle) catch null;
         search_tab = cur;
+        search_on = cur.on();
         if (search) |*x| x.searchAll() catch {};
     } else cur.term.screens.active.clearSelection();
     cur.lock.unlock(dvui.io);
@@ -292,7 +311,7 @@ fn stepFind(to: vt.search.Screen.Select) void {
     cur.lock.lockUncancelable(dvui.io);
     defer cur.lock.unlock(dvui.io);
     const screen = cur.term.screens.active;
-    if (x.screen != screen) return;
+    if (search_on.screen != screen or !search_tab.has(search_on)) return;
     x.searchAll() catch return;
     if (!(x.select(to) catch false)) {
         find_now = .{ 0, 0 };
@@ -387,7 +406,7 @@ fn wake() void {
 }
 
 fn onWrite(h: *Stream.Handler, bytes: []const u8) void {
-    Tab.of(h).pty.write(bytes);
+    Tab.of(h).line.write(bytes);
 }
 
 fn onSize(h: *Stream.Handler) ?vt.size_report.Size {
@@ -421,7 +440,7 @@ fn toBottom() void {
 fn sendText(text: []const u8) void {
     if (text.len == 0) return;
     toBottom();
-    cur.pty.write(text);
+    cur.line.write(text);
 }
 
 fn pasteText(gpa: std.mem.Allocator, raw: [*c]u8) void {
@@ -434,7 +453,7 @@ fn pasteText(gpa: std.mem.Allocator, raw: [*c]u8) void {
     const opts: vt.input.PasteOptions = .fromTerminal(&cur.term);
     cur.lock.unlock(dvui.io);
     toBottom();
-    for (vt.input.encodePaste(text, opts)) |part| cur.pty.write(part);
+    for (vt.input.encodePaste(text, opts)) |part| cur.line.write(part);
 }
 
 fn copySelection(gpa: std.mem.Allocator, primary: bool) void {
@@ -492,7 +511,7 @@ fn shortcut(gpa: std.mem.Allocator, ke: dvui.Event.Key) bool {
 
 fn currentDir(gpa: std.mem.Allocator) ?[:0]u8 {
     var link: [64]u8 = undefined;
-    const path = std.fmt.bufPrint(&link, "/proc/{d}/cwd", .{cur.pty.pid}) catch return null;
+    const path = std.fmt.bufPrint(&link, "/proc/{d}/cwd", .{cur.line.pty.pid}) catch return null;
     return std.Io.Dir.cwd().realPathFileAlloc(dvui.io, path, gpa) catch null;
 }
 
@@ -589,7 +608,7 @@ fn sendMouse(grid: Grid, action: vt.input.MouseAction, button: ?vt.input.MouseBu
         .mods = keys.mods(mod),
         .pos = .{ .x = p.x - grid.origin.x, .y = p.y - grid.origin.y },
     }, opts) catch return true;
-    cur.pty.write(w.buffered());
+    cur.line.write(w.buffered());
     return true;
 }
 
@@ -606,13 +625,13 @@ fn wheel(grid: Grid, me: dvui.Event.Mouse, amount: f32) void {
     cur.lock.unlock(dvui.io);
     if (!arrows) return scrollBy(-lines);
     const seq = if (app_keys) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
-    for (0..@min(@abs(lines), 20)) |_| cur.pty.write(seq);
+    for (0..@min(@abs(lines), 20)) |_| cur.line.write(seq);
 }
 
 fn dropAnchor() void {
     const a = cur.anchor orelse return;
     cur.anchor = null;
-    if (a.screen == cur.term.screens.active) a.screen.pages.untrackPin(a.pin);
+    if (cur.has(a.on)) a.on.screen.pages.untrackPin(a.pin);
 }
 
 fn pressSelect(at: vt.Coordinate, shift: bool) void {
@@ -625,12 +644,12 @@ fn pressSelect(at: vt.Coordinate, shift: bool) void {
     defer cur.lock.unlock(dvui.io);
     const screen = cur.term.screens.active;
     const pin = screen.pages.pin(.{ .viewport = at }) orelse return;
-    if (shift and cur.anchor != null and cur.anchor.?.screen == screen) {
+    if (shift and cur.anchor != null and cur.anchor.?.on.screen == screen and cur.has(cur.anchor.?.on)) {
         screen.select(.init(cur.anchor.?.pin.*, pin, false)) catch {};
         return;
     }
     dropAnchor();
-    cur.anchor = .{ .pin = screen.pages.trackPin(pin) catch return, .screen = screen };
+    cur.anchor = .{ .pin = screen.pages.trackPin(pin) catch return, .on = cur.on() };
     screen.select(switch (clicks) {
         2 => screen.selectWord(pin, &word_ends),
         3 => screen.selectLine(.{ .pin = pin }),
@@ -643,7 +662,7 @@ fn dragSelect(at: vt.Coordinate) void {
     defer cur.lock.unlock(dvui.io);
     const a = cur.anchor orelse return;
     const screen = cur.term.screens.active;
-    if (a.screen != screen or clicks != 1) return;
+    if (a.on.screen != screen or !cur.has(a.on) or clicks != 1) return;
     const pin = screen.pages.pin(.{ .viewport = at }) orelse return;
     if (screen.selection == null and pin.eql(a.pin.*)) return;
     screen.select(.init(a.pin.*, pin, false)) catch {};
@@ -847,7 +866,7 @@ fn frame() !dvui.App.Result {
         t.lock.lockUncancelable(dvui.io);
         defer t.lock.unlock(dvui.io);
         t.title.clearRetainingCapacity();
-        if (t.term.getTitle()) |x| try t.title.appendSlice(gpa, x);
+        if (t.term.getTitle()) |x| try t.title.appendSlice(gpa, whole(x));
         if (t == shown_title) shown_title = null;
         dvui.refresh(null, @src(), null);
     };
@@ -889,7 +908,7 @@ fn fitTerminal(grid: Grid) !void {
         defer cur.lock.unlock(dvui.io);
         try cur.stream.handler.resize(.{ .cols = grid.cols, .rows = grid.rows, .cell_size_px = .{ .width = cell[0], .height = cell[1] } });
     }
-    cur.pty.resize(.{
+    cur.line.pty.resize(.{
         .cols = grid.cols,
         .rows = grid.rows,
         .width = @intCast(@min(65535, cell[0] * grid.cols)),
