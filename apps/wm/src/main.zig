@@ -32,6 +32,7 @@ const tab_bar = 34;
 const tab_space = 4;
 const tab_most = 240;
 const grab_least = 12;
+const carry_least = 40;
 const edge_reach = 16;
 const least = [2]i32{ 400, 240 };
 const tile_least = 100;
@@ -312,6 +313,7 @@ const Seat = struct {
     over: ?*Grip = null,
     on_bar: ?*Window = null,
     bar_x: i32 = 0,
+    bar_y: i32 = 0,
     bar_down: ?bars.Button = null,
     bar_tap: struct { id: u32 = 0, at: i128 = 0 } = .{},
     carry: ?*Window = null,
@@ -1599,6 +1601,7 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
                 if (w.bar) |b| if (b.root == e.surface) break w;
             } else null;
             s.bar_x = e.surface_x.toInt();
+            s.bar_y = e.surface_y.toInt();
             if (s.on_bar != null) manager.?.manageDirty();
             point(s);
         },
@@ -1612,6 +1615,7 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
         .motion => |e| if (s.on_bar) |w| {
             const was = barButton(s, w);
             s.bar_x = e.surface_x.toInt();
+            s.bar_y = e.surface_y.toInt();
             if (barButton(s, w) != was) manager.?.manageDirty();
         },
         .button => |e| {
@@ -1641,7 +1645,7 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
 
 fn barButton(s: *const Seat, w: *const Window) ?bars.Button {
     const b = w.bar orelse return null;
-    return bars.buttonAt(b.look orelse return null, s.bar_x);
+    return bars.buttonAt(b.look orelse return null, s.bar_x, s.bar_y);
 }
 
 fn pressBar(s: *Seat, w: *Window) void {
@@ -2077,7 +2081,8 @@ fn runOp(s: *Seat) !void {
         const x = op.from[0] + op.dx;
         const y = op.from[1] + op.dy;
         const over = outputAt(x, y);
-        const how = if (over) |o| landing(w, o, x, y) else null;
+        const near = op.bar and @max(@abs(op.dx), @abs(op.dy)) < carry_least;
+        const how = if (near) null else if (over) |o| landing(w, o, x, y) else null;
         if (!op.released) {
             if (how) |h| ahead = foresee(w, over.?, h) catch null;
         } else {
@@ -2872,7 +2877,7 @@ fn showBar(o: *const Output, w: *Window, width: i32, edge: i32) i32 {
         .generation = bar_generation,
     };
     for (seats.items) |s| if (s.on_bar == w and s.op == null) {
-        look.hover = bars.buttonAt(look, s.bar_x);
+        look.hover = bars.buttonAt(look, s.bar_x, s.bar_y);
         look.down = s.bar_down != null and s.bar_down == look.hover;
     };
     w.bar.?.update(look, if (w.title.items.len > 0) w.title.items else w.app_id.items) catch |err| std.log.err("bar: {}", .{err});
