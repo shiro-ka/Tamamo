@@ -30,6 +30,7 @@ pub const Note = struct {
     tag: Text(64) = .{},
     value: ?u8 = null,
     left_ns: ?i64 = null,
+    fresh: bool = true,
     image: [image_px * image_px * 4]u8 = undefined,
     image_w: u32 = 0,
     image_h: u32 = 0,
@@ -155,12 +156,11 @@ pub const Center = struct {
         var n: usize = 0;
         self.lock();
         for (self.notes[0..self.note_n]) |*note| {
-            const left = note.left_ns orelse continue;
-            if (!held) note.left_ns = left - passed_ns;
-            if (note.left_ns.? <= 0) {
+            const left = spend(note, passed_ns, held) orelse continue;
+            if (left <= 0) {
                 expired[n] = note.id;
                 n += 1;
-            } else next = @min(next orelse std.math.maxInt(i64), note.left_ns.?);
+            } else next = @min(next orelse std.math.maxInt(i64), left);
         }
         self.unlock();
         for (expired[0..n]) |id| self.close(id, .expired);
@@ -428,6 +428,23 @@ fn setPlain(out: anytype, raw: []const u8, markup: bool) void {
     while (n > 0 and out.buf[n - 1] == '\n') n -= 1;
     out.buf[n] = 0;
     out.len = n;
+}
+
+fn spend(note: *Note, passed_ns: i64, held: bool) ?i64 {
+    const left = note.left_ns orelse return null;
+    if (!note.fresh and !held) note.left_ns = left - passed_ns;
+    note.fresh = false;
+    return note.left_ns;
+}
+
+test "届く前にたった時間は引かない" {
+    var n: Note = .{ .id = 1, .left_ns = 6 };
+    try std.testing.expectEqual(6, spend(&n, 1000, false));
+    try std.testing.expectEqual(4, spend(&n, 2, false));
+    try std.testing.expectEqual(4, spend(&n, 2, true));
+    try std.testing.expectEqual(0, spend(&n, 4, false));
+    var forever: Note = .{ .id = 2 };
+    try std.testing.expectEqual(null, spend(&forever, 4, false));
 }
 
 test "飾りの記号を外す" {
