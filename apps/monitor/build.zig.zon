@@ -9,6 +9,7 @@
             .hash = "dvui-0.6.0-dev-AQFJmeIeBAGCBIqjnkJa-dJVdXPaM_DIxXtTLgfVaEdN",
         },
         .tamamo_dvui = .{ .path = "../../lib/dvui" },
+        .tamamo_entry = .{ .path = "../../lib/entry" },
         .tamamo_config = .{ .path = "../../lib/config" },
         .tamamo_theme = .{ .path = "../../lib/theme" },
     },

@@ -6,6 +6,7 @@ const userdirs = @import("userdirs.zig");
 const fileops = @import("fileops.zig");
 const archive = @import("archive.zig");
 const apps = @import("apps.zig");
+const desktop_entry = @import("tamamo_entry");
 const thumbs = @import("thumbs.zig");
 const clip = @import("clip.zig");
 const moving = @import("transfer.zig");
@@ -545,7 +546,7 @@ fn loadOpenWith(gpa: std.mem.Allocator, path: []const u8, is_dir: bool) !void {
     const mime = if (is_dir) "inode/directory" else apps.mimeFromGlobs(mime_globs.items, std.fs.path.basename(path)) orelse return;
     var chain = try apps.mimeChain(gpa, mime_subclasses.items, mime);
     defer chain.deinit(gpa);
-    const lang = std.mem.span(std.c.getenv("LC_ALL") orelse std.c.getenv("LC_MESSAGES") orelse std.c.getenv("LANG") orelse "");
+    const lang: desktop_entry.Lang = .current();
 
     var dirs = try dataDirs(gpa);
     defer freeList(gpa, &dirs);
@@ -565,13 +566,14 @@ fn loadOpenWith(gpa: std.mem.Allocator, path: []const u8, is_dir: bool) !void {
             try seen.append(gpa, try gpa.dupe(u8, e.name));
             const text = dir.readFileAlloc(dvui.io, e.name, gpa, .limited(1 << 18)) catch continue;
             defer gpa.free(text);
-            const desk = apps.parseDesktop(text, lang) orelse continue;
+            const app = desktop_entry.parse(text, lang);
+            if (!app.app or app.hidden or app.name.len == 0) continue;
             const rank = for (chain.items, 0..) |m, k| {
-                if (apps.handles(desk.mime, m)) break k;
+                if (app.handles(m)) break k;
             } else continue;
             const full = try std.fs.path.join(gpa, &.{ app_dir, e.name });
             errdefer gpa.free(full);
-            const name = try gpa.dupe(u8, desk.name);
+            const name = try gpa.dupe(u8, app.name);
             errdefer gpa.free(name);
             try open_with.append(gpa, .{ .path = full, .name = name, .rank = rank });
         }
@@ -914,7 +916,7 @@ fn thumbTool(gpa: std.mem.Allocator, name: []const u8) ?thumbs.Thumbnailer {
     var chain = apps.mimeChain(gpa, mime_subclasses.items, mime) catch return null;
     defer chain.deinit(gpa);
     for (chain.items) |m| {
-        for (thumb_tools.items) |t| if (apps.handles(t.tool.mime, m)) return t.tool;
+        for (thumb_tools.items) |t| if (desktop_entry.listHas(t.tool.mime, m)) return t.tool;
     }
     return null;
 }

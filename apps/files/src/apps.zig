@@ -1,11 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
 
-pub const Desktop = struct {
-    name: []const u8,
-    mime: []const u8,
-};
-
 pub fn mimeFromGlobs(globs: []const u8, file_name: []const u8) ?[]const u8 {
     var best: ?[]const u8 = null;
     var best_weight: u32 = 0;
@@ -62,59 +57,6 @@ pub fn mimeChain(gpa: std.mem.Allocator, subclasses: []const u8, mime: []const u
 fn contains(list: []const []const u8, item: []const u8) bool {
     for (list) |x| {
         if (std.mem.eql(u8, x, item)) return true;
-    }
-    return false;
-}
-
-pub fn parseDesktop(text: []const u8, lang: []const u8) ?Desktop {
-    var in_entry = false;
-    var name: ?[]const u8 = null;
-    var local_name: ?[]const u8 = null;
-    var local_rank: u8 = 0;
-    var mime: []const u8 = "";
-    var is_app = false;
-    var lang_short = lang;
-    if (std.mem.indexOfAny(u8, lang, "_.@")) |k| lang_short = lang[0..k];
-    var lang_region = lang;
-    if (std.mem.indexOfAny(u8, lang, ".@")) |k| lang_region = lang[0..k];
-
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \r\t");
-        if (line.len == 0 or line[0] == '#') continue;
-        if (line[0] == '[') {
-            in_entry = std.mem.eql(u8, line, "[Desktop Entry]");
-            continue;
-        }
-        if (!in_entry) continue;
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
-        const key = std.mem.trim(u8, line[0..eq], " ");
-        const value = std.mem.trim(u8, line[eq + 1 ..], " ");
-        if (std.mem.eql(u8, key, "Name")) {
-            name = value;
-        } else if (std.mem.startsWith(u8, key, "Name[") and key[key.len - 1] == ']') {
-            const tag = key[5 .. key.len - 1];
-            const rank: u8 = if (lang_region.len > 0 and std.mem.eql(u8, tag, lang_region)) 2 else if (lang_short.len > 0 and std.mem.eql(u8, tag, lang_short)) 1 else 0;
-            if (rank > local_rank) {
-                local_name = value;
-                local_rank = rank;
-            }
-        } else if (std.mem.eql(u8, key, "MimeType")) {
-            mime = value;
-        } else if (std.mem.eql(u8, key, "Type")) {
-            is_app = std.mem.eql(u8, value, "Application");
-        } else if (std.mem.eql(u8, key, "NoDisplay") or std.mem.eql(u8, key, "Hidden")) {
-            if (std.mem.eql(u8, value, "true")) return null;
-        }
-    }
-    if (!is_app or mime.len == 0) return null;
-    return .{ .name = local_name orelse name orelse return null, .mime = mime };
-}
-
-pub fn handles(mime_field: []const u8, mime: []const u8) bool {
-    var parts = std.mem.splitScalar(u8, mime_field, ';');
-    while (parts.next()) |m| {
-        if (std.mem.eql(u8, m, mime)) return true;
     }
     return false;
 }
@@ -192,34 +134,4 @@ test "mimeChain" {
     var md = try mimeChain(testing.allocator, subclasses, "text/markdown");
     defer md.deinit(testing.allocator);
     try testing.expectEqualStrings("text/plain", md.items[1]);
-}
-
-test "parseDesktop" {
-    const kate =
-        \\[Desktop Entry]
-        \\Type=Application
-        \\Name=Kate
-        \\Name[ja]=Kate ja
-        \\Name[ja_JP]=Kate jp
-        \\MimeType=text/plain;text/x-csrc;
-        \\
-        \\[Desktop Action new]
-        \\Name=New Window
-    ;
-    const d = parseDesktop(kate, "ja_JP.UTF-8").?;
-    try testing.expectEqualStrings("Kate jp", d.name);
-    try testing.expect(handles(d.mime, "text/x-csrc"));
-    try testing.expect(!handles(d.mime, "text/x"));
-    try testing.expectEqualStrings("Kate ja", parseDesktop(kate, "ja").?.name);
-    try testing.expectEqualStrings("Kate", parseDesktop(kate, "C").?.name);
-
-    const hidden =
-        \\[Desktop Entry]
-        \\Type=Application
-        \\Name=X
-        \\NoDisplay=true
-        \\MimeType=text/plain;
-    ;
-    try testing.expect(parseDesktop(hidden, "ja") == null);
-    try testing.expect(parseDesktop("[Desktop Entry]\nType=Application\nName=Y\n", "ja") == null);
 }

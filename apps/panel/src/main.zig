@@ -1349,7 +1349,7 @@ const Match = enum { name, role, none };
 fn matchOf(app: pins.Pin, q: []const u8) Match {
     if (q.len == 0) return .name;
     if (std.ascii.findIgnoreCase(app.name, q) != null or std.ascii.findIgnoreCase(app.id, q) != null) return .name;
-    for ([_][]const u8{ app.role, app.words, app.plain[0], app.plain[1] }) |text| if (std.ascii.findIgnoreCase(text, q) != null) return .role;
+    for ([_][]const u8{ app.role, app.words, app.plain_name, app.plain_kind }) |text| if (std.ascii.findIgnoreCase(text, q) != null) return .role;
     return .none;
 }
 

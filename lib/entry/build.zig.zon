@@ -1,0 +1,7 @@
+.{
+    .name = .tamamo_entry,
+    .version = "0.0.0",
+    .fingerprint = 0x8409761269856736,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

@@ -1,4 +1,5 @@
 const std = @import("std");
+const entry = @import("tamamo_entry");
 
 pub const Icon = union(enum) {
     image: []const u8,
@@ -219,21 +220,16 @@ pub const Finder = struct {
     }
 
     fn desktopIcon(self: *Finder, app_id: []const u8, out: []u8) ?[]const u8 {
-        if (std.mem.indexOfScalar(u8, app_id, '/') != null) return null;
-        const dirs = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications" };
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        for (dirs) |dir| {
-            const path = if (dir[0] == '/')
-                std.fmt.bufPrint(&path_buf, "{s}/{s}.desktop", .{ dir, app_id }) catch continue
-            else
-                std.fmt.bufPrint(&path_buf, "{s}/{s}/{s}.desktop", .{ self.home, dir, app_id }) catch continue;
+        for (entry.folders) |folder| {
+            const path = entry.pathOf(&path_buf, self.home, folder, app_id) orelse continue;
             const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(1 << 16)) catch continue;
             defer self.gpa.free(bytes);
-            if (iconLine(bytes)) |v| {
-                if (v.len > out.len) return null;
-                @memcpy(out[0..v.len], v);
-                return out[0..v.len];
-            }
+            const icon = entry.parse(bytes, .{}).icon;
+            if (icon.len == 0) continue;
+            if (icon.len > out.len) return null;
+            @memcpy(out[0..icon.len], icon);
+            return out[0..icon.len];
         }
         return null;
     }
@@ -257,20 +253,6 @@ pub const Finder = struct {
     }
 };
 
-fn iconLine(bytes: []const u8) ?[]const u8 {
-    var in_entry = false;
-    var it = std.mem.splitScalar(u8, bytes, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \r\t");
-        if (line.len > 0 and line[0] == '[') {
-            in_entry = std.mem.eql(u8, line, "[Desktop Entry]");
-            continue;
-        }
-        if (in_entry and std.mem.startsWith(u8, line, "Icon=")) return line["Icon=".len..];
-    }
-    return null;
-}
-
 test "folders nearest to the size come first" {
     const t = std.testing;
     try t.expect(rankOf("apps", "48").? < rankOf("places", "48").?);
@@ -281,12 +263,4 @@ test "folders nearest to the size come first" {
     try t.expect(rankOf("apps", "22@2x") == null);
     try t.expect(rankOf("symbolic", "apps") == null);
     try t.expect(rankOf("apps", "misc") == null);
-}
-
-test "iconLine reads only the main entry" {
-    const text = "[Desktop Entry]\nName=Konsole\nIcon=utilities-terminal\n[Desktop Action NewWindow]\nIcon=window-new\n";
-    try std.testing.expectEqualStrings("utilities-terminal", iconLine(text).?);
-    const later = "[Desktop Action A]\nIcon=a\n[Desktop Entry]\nIcon=b\n";
-    try std.testing.expectEqualStrings("b", iconLine(later).?);
-    try std.testing.expect(iconLine("[Desktop Entry]\nName=x\n") == null);
 }
