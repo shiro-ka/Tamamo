@@ -35,7 +35,7 @@ pub fn build(t: Tokens) dvui.Theme {
         .text_hover = t.text,
         .text_press = t.text,
         .border = t.line_strong,
-        .corner = .round(t.corner),
+        .corner = .round(t.radius.control),
         .control = .{
             .fill = t.item,
             .fill_hover = t.tint,

@@ -68,7 +68,6 @@ lines += [
     '    .font_family = "Noto Sans CJK JP",',
     '    .font_path = "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",',
     "    .font_size = 16,",
-    "    .corner = 6,",
     "}",
 ]
 out.write_text("\n".join(lines) + "\n")

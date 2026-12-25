@@ -3,6 +3,33 @@ const dvui = @import("dvui");
 const theme = @import("theme.zig");
 const app = @import("app.zig");
 
+pub fn small() dvui.Font {
+    const f = dvui.themeGet().font_body;
+    return f.withSize(@max(9, f.size - 2));
+}
+
+pub fn page(src: std.builtin.SourceLocation) *dvui.BoxWidget {
+    return dvui.box(src, .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(theme.current.space.edge) });
+}
+
+pub fn card(opts: dvui.Options) dvui.Options {
+    return (dvui.Options{ .background = true, .style = .content, .corners = .all(theme.current.radius.card) }).override(opts);
+}
+
+pub fn choice(src: std.builtin.SourceLocation, text: []const u8, on: bool) bool {
+    const gap = theme.current.space.gap;
+    return dvui.button(src, text, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (on) .highlight else .control, .margin = .{ .x = gap, .w = gap } });
+}
+
+pub fn chip(src: std.builtin.SourceLocation, i: usize, text: []const u8, on: bool) bool {
+    const s = theme.current.space;
+    return dvui.button(src, text, .{ .draw_focus = false }, .{ .id_extra = i, .style = if (on) .highlight else .control, .font = small(), .margin = .all(s.gap), .corners = .all(theme.current.radius.chip), .padding = .{ .x = s.part + 6, .y = s.part, .w = s.part + 6, .h = s.part } });
+}
+
+pub fn cross(src: std.builtin.SourceLocation, name: []const u8, opts: dvui.Options) bool {
+    return dvui.buttonIcon(src, name, dvui.entypo.cross, .{ .draw_focus = false }, .{}, (dvui.Options{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(theme.current.space.part), .margin = .{} }).override(opts));
+}
+
 pub const MenuItem = struct { text: []const u8, on: bool = true };
 
 pub var menu_open = false;

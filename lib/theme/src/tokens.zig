@@ -2,6 +2,9 @@ const std = @import("std");
 
 pub const Rgba = struct { r: u8, g: u8, b: u8, a: u8 = 255 };
 
+pub const Radius = struct { part: f32 = 4, control: f32 = 6, card: f32 = 8, chip: f32 = 12 };
+pub const Space = struct { gap: f32 = 2, part: f32 = 4, card: f32 = 8, edge: f32 = 8, page: f32 = 20 };
+
 pub fn Tokens(comptime Color: type) type {
     return struct {
         name: []const u8,
@@ -23,7 +26,9 @@ pub fn Tokens(comptime Color: type) type {
         font_family: []const u8,
         font_path: []const u8,
         font_size: f32,
-        corner: f32,
+        corner: ?f32 = null,
+        radius: Radius = .{},
+        space: Space = .{},
         code: struct {
             string: Color = rgb(Color, 0x9f, 0xd3, 0x9a, 255),
             number: Color = rgb(Color, 0xf0, 0xb0, 0x7c, 255),
@@ -75,6 +80,9 @@ fn readUserFile(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocat
         std.zon.parse.updateFromSlice(T, &out, .{ .gpa = gpa, .arena = arena, .source = bytes, .diagnostics = &diagnostics, .ignore_unknown_fields = true }) catch |err| {
             if (err == error.ParseZon) diagnostics.log(path);
             continue;
+        };
+        if (out.corner) |c| if (out.radius.control == (Radius{}).control) {
+            out.radius.control = c;
         };
         return out;
     }
@@ -160,9 +168,10 @@ test "a theme file changes only what it names" {
     const a = arena.allocator();
     var theme = try parse(Sample, t.allocator, a, default_source, "default.zon");
     var diagnostics: std.zon.parse.Diagnostics = undefined;
-    try std.zon.parse.updateFromSlice(Sample, &theme, .{ .diagnostics = &diagnostics, .gpa = t.allocator, .arena = a, .source = ".{ .code = .{ .number = .{ .r = 1, .g = 2, .b = 3 } }, .corner = 0 }", .ignore_unknown_fields = true });
+    try std.zon.parse.updateFromSlice(Sample, &theme, .{ .diagnostics = &diagnostics, .gpa = t.allocator, .arena = a, .source = ".{ .code = .{ .number = .{ .r = 1, .g = 2, .b = 3 } }, .radius = .{ .card = 1 } }", .ignore_unknown_fields = true });
     try t.expectEqual(1, theme.code.number.r);
     try t.expectEqual(0x9f, theme.code.string.r);
-    try t.expectEqual(0, theme.corner);
+    try t.expectEqual(1, theme.radius.card);
+    try t.expectEqual(6, theme.radius.control);
     try t.expectEqual(17, theme.bg.r);
 }
