@@ -480,7 +480,7 @@ fn showDetail(ref: []const u8) void {
         if (s.busy or s.waiting) {
             dvui.labelNoFmt(@src(), if (s.busy) "作業中です" else "ほかの作業が終わるのを待っています", .{}, .{ .gravity_y = 0.5 });
         } else if (s.on) {
-            if (tab(@src(), "開く", true)) launch(id);
+            if (tab(@src(), "開く", true)) launch(ref);
             if (s.update and tab(@src(), "更新", false)) back.add(.update, id, ref);
             if (tamamo_theme.ui.pressTwice(@src(), ref, "消す", "もう一度押すと消す", .{ .gravity_y = 0.5, .margin = .{ .x = 2, .w = 2 } })) back.add(.uninstall, id, ref);
         } else if (by_ref.contains(ref)) {
@@ -523,8 +523,8 @@ fn showDetail(ref: []const u8) void {
     }
 }
 
-fn launch(id: []const u8) void {
-    const child = std.process.spawn(dvui.io, .{ .argv = &.{ "setsid", "-f", "flatpak", "run", id }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
+fn launch(ref: []const u8) void {
+    const child = std.process.spawn(dvui.io, .{ .argv = &.{ "setsid", "-f", "flatpak", "run", ref }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
     (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
 }
 
