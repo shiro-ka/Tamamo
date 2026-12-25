@@ -55,7 +55,7 @@ const Grid = struct { x: f32, y: f32, w: f32, h: f32, cols: usize, rows: usize, 
 
 var gpa: std.mem.Allocator = undefined;
 var win_ptr: *dvui.Window = undefined;
-var theme: tamamo_theme.Tokens = undefined;
+const theme = &tamamo_theme.current;
 var buf: Buffer = undefined;
 var path: []u8 = "";
 var form: files.Form = .{};
@@ -100,7 +100,7 @@ fn readFont(p: []const u8) ![]u8 {
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
     win_ptr = win;
-    theme = try tamamo_theme.apply(win, dvui.io);
+    try tamamo_theme.open(win);
     tamamo_theme.exitWithDisplay();
     try dvui.addFont(mono_family, try readFont(mono_path), gpa);
     if (readFont(symbol_path)) |bytes| {
@@ -717,6 +717,7 @@ fn askClose() void {
 }
 
 fn frame() !dvui.App.Result {
+    _ = tamamo_theme.follow();
     for (dvui.events()) |*e| {
         const leaving = switch (e.evt) {
             .window => |w| w.action == .close,
@@ -1259,11 +1260,11 @@ fn inkOf(kind: syntax.Kind) dvui.Color {
     return switch (kind) {
         .plain => theme.text,
         .comment => theme.text_disabled,
-        .string => .{ .r = 0x9f, .g = 0xd3, .b = 0x9a },
-        .number => .{ .r = 0xf0, .g = 0xb0, .b = 0x7c },
+        .string => theme.code.string,
+        .number => theme.code.number,
         .keyword, .heading => theme.accent,
-        .type => .{ .r = 0xc4, .g = 0xaf, .b = 0xf0 },
-        .call => .{ .r = 0x8e, .g = 0xbb, .b = 0xff },
+        .type => theme.code.type,
+        .call => theme.code.call,
     };
 }
 
@@ -1307,7 +1308,7 @@ fn draw(fonts: *const Fonts, focused: bool) !void {
         if (mode == .find and hits_for.len > 0) {
             var i = hitFrom(v.from -| hits_for.len);
             while (i < hits.items.len and hits.items[i] <= v.from + v.text.len) : (i += 1) {
-                shade(y, v.text, v.from, hits.items[i], hits.items[i] + hits_for.len, (dvui.Color{ .r = 255, .g = 200, .b = 0 }).opacity(0.35));
+                shade(y, v.text, v.from, hits.items[i], hits.items[i] + hits_for.len, theme.hit.opacity(0.35));
             }
         }
         if (s[1] > s[0]) shade(y, v.text, v.from, s[0], s[1], theme.accent.opacity(0.4));

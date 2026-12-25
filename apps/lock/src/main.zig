@@ -257,7 +257,7 @@ fn addScreen(lock: *layer.Lock, output: *anyopaque, i: usize) !*Screen {
     s.back = SDLBackend.init(io, s.window, s.renderer);
     s.win = try dvui.Window.init(@src(), gpa, s.back.backend(), .{ .id_extra = i });
     s.win.begin(s.win.frame_time_ns) catch {};
-    _ = tamamo_theme.apply(&s.win, io) catch {};
+    tamamo_theme.apply(&s.win, io) catch {};
     _ = s.win.end(.{}) catch {};
     return s;
 }

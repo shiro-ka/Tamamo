@@ -63,7 +63,7 @@ var command: []const [:0]const u8 = &.{};
 var workdir: ?[:0]const u8 = null;
 
 var app_win: *dvui.Window = undefined;
-var theme: tamamo_theme.Tokens = undefined;
+const theme = &tamamo_theme.current;
 var has_symbols = false;
 var font_size: f32 = default_font;
 
@@ -170,7 +170,7 @@ fn rgb(c: dvui.Color) vt.color.RGB {
 fn init(win: *dvui.Window) !void {
     const gpa = win.gpa;
     app_win = win;
-    theme = try tamamo_theme.apply(win, dvui.io);
+    try tamamo_theme.open(win);
     tamamo_theme.exitWithDisplay();
     try dvui.addFont(mono_family, try readFont(gpa, mono_path), gpa);
     try dvui.addFont(bold_family, try readFont(gpa, bold_path), gpa);
@@ -778,9 +778,21 @@ fn openLink(link: []const u8) bool {
     return true;
 }
 
+fn recolor() void {
+    for (tabs.items) |t| {
+        t.lock.lockUncancelable(dvui.io);
+        defer t.lock.unlock(dvui.io);
+        t.term.colors.background.default = rgb(theme.bg);
+        t.term.colors.foreground.default = rgb(theme.text);
+        t.term.colors.cursor.default = rgb(theme.accent);
+        t.term.flags.dirty.palette = true;
+    }
+}
+
 fn frame() !dvui.App.Result {
     woken.store(false, .release);
     const gpa = dvui.currentWindow().gpa;
+    if (tamamo_theme.follow()) recolor();
     sweepTabs(gpa);
     if (tabs.items.len == 0) return .close;
 

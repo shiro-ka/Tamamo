@@ -26,7 +26,20 @@ pub fn Tokens(comptime Color: type) type {
         font_path: []const u8,
         font_size: f32,
         corner: f32,
+        code: struct {
+            string: Color = rgb(Color, 0x9f, 0xd3, 0x9a, 255),
+            number: Color = rgb(Color, 0xf0, 0xb0, 0x7c, 255),
+            type: Color = rgb(Color, 0xc4, 0xaf, 0xf0, 255),
+            call: Color = rgb(Color, 0x8e, 0xbb, 0xff, 255),
+        } = .{},
+        hit: Color = rgb(Color, 255, 200, 0, 255),
+        hit_now: Color = rgb(Color, 255, 140, 0, 255),
+        veil: Color = rgb(Color, 0, 0, 0, 110),
     };
+}
+
+fn rgb(comptime Color: type, r: u8, g: u8, b: u8, a: u8) Color {
+    return .{ .r = r, .g = g, .b = b, .a = a };
 }
 
 const default_source = @embedFile("default.zon");
@@ -71,4 +84,77 @@ fn readUserFile(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocat
 
 pub fn load(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io) !T {
     return readUserFile(T, gpa, arena, io) orelse try parse(T, gpa, arena, default_source, "default.zon");
+}
+
+const Sample = Tokens(Rgba);
+
+fn over(top: Rgba, under: Rgba) [3]f64 {
+    const a = @as(f64, @floatFromInt(top.a)) / 255;
+    var out: [3]f64 = undefined;
+    for (&out, [3]u8{ top.r, top.g, top.b }, [3]u8{ under.r, under.g, under.b }) |*o, t, u| {
+        o.* = (@as(f64, @floatFromInt(t)) * a + @as(f64, @floatFromInt(u)) * (1 - a)) / 255;
+    }
+    return out;
+}
+
+fn light(c: [3]f64) f64 {
+    var l: f64 = 0;
+    for (c, [3]f64{ 0.2126, 0.7152, 0.0722 }) |v, w| l += w * if (v <= 0.04045) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4);
+    return l;
+}
+
+pub fn contrast(top: Rgba, under: Rgba) f64 {
+    const a = light(over(top, under));
+    const b = light(over(under, under));
+    return (@max(a, b) + 0.05) / (@min(a, b) + 0.05);
+}
+
+pub const Low = struct { top: []const u8, under: []const u8, got: f64, need: f64 };
+
+pub fn lows(t: Tokens(Rgba), out: []Low) []Low {
+    const Pair = struct { []const u8, []const u8, f64 };
+    const pairs = [_]Pair{
+        .{ "text", "bg", 4.5 },           .{ "text", "panel", 4.5 },
+        .{ "text", "item", 4.5 },         .{ "text", "tint", 4.5 },
+        .{ "text", "accent_tint", 4.5 },  .{ "text_control", "item", 4.5 },
+        .{ "text_control", "bg", 4.5 },   .{ "text_note", "bg", 4.5 },
+        .{ "text_note", "panel", 4.5 },   .{ "text_disabled", "bg", 3 },
+        .{ "text_disabled", "panel", 3 }, .{ "err", "bg", 4.5 },
+        .{ "err", "err_tint", 4.5 },      .{ "accent", "bg", 3 },
+        .{ "accent", "panel", 3 },        .{ "line_strong", "bg", 3 },
+        .{ "line_strong", "panel", 3 },
+    };
+    var n: usize = 0;
+    inline for (pairs) |p| {
+        const got = contrast(@field(t, p[0]), @field(t, p[1]));
+        if (got < p[2] and n < out.len) {
+            out[n] = .{ .top = p[0], .under = p[1], .got = got, .need = p[2] };
+            n += 1;
+        }
+    }
+    return out[0..n];
+}
+
+test "contrast of the loaded theme" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const theme = try parse(Sample, t.allocator, arena.allocator(), default_source, "default.zon");
+    try t.expectApproxEqAbs(21, contrast(.{ .r = 255, .g = 255, .b = 255 }, .{ .r = 0, .g = 0, .b = 0 }), 0.01);
+    var buf: [32]Low = undefined;
+    for (lows(theme, &buf)) |l| std.debug.print("{s} / {s}: {d:.2} < {d}\n", .{ l.top, l.under, l.got, l.need });
+}
+
+test "a theme file changes only what it names" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var theme = try parse(Sample, t.allocator, a, default_source, "default.zon");
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    try std.zon.parse.updateFromSlice(Sample, &theme, .{ .diagnostics = &diagnostics, .gpa = t.allocator, .arena = a, .source = ".{ .code = .{ .number = .{ .r = 1, .g = 2, .b = 3 } }, .corner = 0 }", .ignore_unknown_fields = true });
+    try t.expectEqual(1, theme.code.number.r);
+    try t.expectEqual(0x9f, theme.code.string.r);
+    try t.expectEqual(0, theme.corner);
+    try t.expectEqual(17, theme.bg.r);
 }

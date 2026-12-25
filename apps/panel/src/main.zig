@@ -1785,7 +1785,7 @@ fn sendPassword() void {
 fn askFrame() void {
     const t = dvui.themeGet();
     const fonts = noteFonts();
-    var over = dvui.overlay(@src(), .{ .expand = .both, .background = true, .color_fill = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 110 } } });
+    var over = dvui.overlay(@src(), .{ .expand = .both, .background = true, .color_fill = .{ .color = tamamo_theme.current.veil } });
     defer over.deinit();
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(10), .padding = .all(20), .min_size_content = .{ .w = 400 }, .max_size_content = .{ .w = 400, .h = 1000 } });
     defer box.deinit();

@@ -39,7 +39,7 @@ const Row = struct { group: usize, member: ?usize };
 const Target = struct { pid: i32, start: u64 };
 
 var gpa: std.mem.Allocator = undefined;
-var theme: tamamo_theme.Tokens = undefined;
+const theme = &tamamo_theme.current;
 var watch: watching.Watch = undefined;
 var arena: std.heap.ArenaAllocator = undefined;
 var seen: u64 = 0;
@@ -68,7 +68,7 @@ var stale = true;
 
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
-    theme = try tamamo_theme.apply(win, dvui.io);
+    try tamamo_theme.open(win);
     tamamo_theme.exitWithDisplay();
     arena = .init(gpa);
     watch = .{ .gpa = std.heap.c_allocator, .win = win };
@@ -193,6 +193,7 @@ fn small() dvui.Font {
 var search_asked = false;
 
 fn frame() !dvui.App.Result {
+    _ = tamamo_theme.follow();
     const closing = tamamo_theme.wantsClose();
     search_asked = tamamo_theme.pressed(.f);
     try sync();

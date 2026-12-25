@@ -246,7 +246,7 @@ fn init(win: *dvui.Window) !void {
     const gpa = win.gpa;
     app_win = win;
     _ = sdl.SDL_AddEventWatch(sdlWatch, null);
-    _ = try tamamo_theme.apply(win, dvui.io);
+    try tamamo_theme.open(win);
     tamamo_theme.before_exit = &stopJob;
     tamamo_theme.exitWithDisplay();
 
@@ -2946,6 +2946,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
 }
 
 fn frame() !dvui.App.Result {
+    _ = tamamo_theme.follow();
     const closing = mode == .browse and tamamo_theme.pressed(.q);
     const tab_closing = mode == .browse and filter_on and tamamo_theme.pressed(.w);
     const tab_opening = mode == .browse and filter_on and tamamo_theme.pressed(.t);

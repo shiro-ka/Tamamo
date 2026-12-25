@@ -63,7 +63,7 @@ var first = true;
 
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
-    _ = try tamamo_theme.apply(win, dvui.io);
+    try tamamo_theme.open(win);
     tamamo_theme.exitWithDisplay();
     detail_arena = .init(gpa);
     snap = .init(gpa);
@@ -159,6 +159,7 @@ fn search() void {
 var search_asked = false;
 
 fn frame() !dvui.App.Result {
+    _ = tamamo_theme.follow();
     const closing = tamamo_theme.wantsClose();
     search_asked = tamamo_theme.pressed(.f);
     sync();

@@ -57,7 +57,7 @@ pub const Popup = struct {
             return self.fail(gpa, true);
         };
         self.win.begin(self.win.frame_time_ns) catch {};
-        _ = tamamo_theme.apply(&self.win, io) catch {};
+        tamamo_theme.apply(&self.win, io) catch {};
         _ = self.win.end(.{}) catch {};
         return self;
     }

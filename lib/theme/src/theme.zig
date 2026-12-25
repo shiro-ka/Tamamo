@@ -1,17 +1,16 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const tokens = @import("tokens.zig");
+const config = @import("tamamo_config");
 
 pub const Tokens = tokens.Tokens(dvui.Color);
 
 pub var current: Tokens = undefined;
 
-var arena_state: std.heap.ArenaAllocator = undefined;
-
-pub fn load(gpa: std.mem.Allocator, io: std.Io) !Tokens {
-    arena_state = .init(std.heap.page_allocator);
-    current = try tokens.load(Tokens, gpa, arena_state.allocator(), io);
-    return current;
+fn load(gpa: std.mem.Allocator, io: std.Io) !Tokens {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    errdefer arena.deinit();
+    return tokens.load(Tokens, gpa, arena.allocator(), io);
 }
 
 pub fn build(t: Tokens) dvui.Theme {
@@ -62,18 +61,54 @@ pub fn build(t: Tokens) dvui.Theme {
     };
 }
 
-var applied: ?struct { tokens: Tokens, font: []const u8 } = null;
+var font_bytes: []const u8 = "";
+var font_from: []const u8 = "";
+var turn: u32 = 0;
+var watcher: ?*config.Watcher = null;
+var watching: *dvui.Window = undefined;
 
-pub fn apply(win: *dvui.Window, io: std.Io) !Tokens {
-    if (applied == null) {
-        keepEnviron(io);
-        const t = try load(win.gpa, io);
-        applied = .{ .tokens = t, .font = try mapFile(t.font_path) };
+pub fn reread(gpa: std.mem.Allocator, io: std.Io) !void {
+    const t = try load(gpa, io);
+    if (!std.mem.eql(u8, font_from, t.font_path)) {
+        font_bytes = try mapFile(t.font_path);
+        font_from = t.font_path;
     }
-    const a = applied.?;
-    try dvui.addFont(a.tokens.font_family, a.font, null);
-    win.themeSet(build(a.tokens));
-    return a.tokens;
+    current = t;
+    turn +%= 1;
+}
+
+fn wear(win: *dvui.Window) !void {
+    for (win.fonts.database.items) |f| {
+        if (f.bytes.ptr == font_bytes.ptr) break;
+    } else try win.addFont(current.font_family, font_bytes, null);
+    win.themeSet(build(current));
+}
+
+pub fn apply(win: *dvui.Window, io: std.Io) !void {
+    if (turn == 0) {
+        keepEnviron(io);
+        try reread(win.gpa, io);
+    }
+    try wear(win);
+}
+
+pub fn open(win: *dvui.Window) !void {
+    try apply(win, dvui.io);
+    watching = win;
+    watcher = config.Watcher.start(std.heap.c_allocator, dvui.io, &.{"theme.zon"}, &wake);
+}
+
+fn wake() void {
+    dvui.refresh(watching, @src(), null);
+}
+
+pub fn follow() bool {
+    const w = watcher orelse return false;
+    if (!w.take()) return false;
+    const win = dvui.currentWindow();
+    reread(win.gpa, dvui.io) catch return false;
+    wear(win) catch return false;
+    return true;
 }
 
 fn keepEnviron(io: std.Io) void {

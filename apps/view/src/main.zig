@@ -114,7 +114,7 @@ fn takeDrop() void {
 
 fn init(win: *dvui.Window) !void {
     gpa = win.gpa;
-    _ = try tamamo_theme.apply(win, dvui.io);
+    try tamamo_theme.open(win);
     tamamo_theme.exitWithDisplay();
     eng = .{ .gpa = std.heap.c_allocator, .win = win };
     try eng.start();
@@ -420,6 +420,7 @@ fn updateSelection() void {
 }
 
 fn frame() !dvui.App.Result {
+    _ = tamamo_theme.follow();
     const closing = tamamo_theme.wantsClose();
     takeDrop();
     sync();
@@ -718,7 +719,7 @@ fn drawPage(i: usize, wants: *std.ArrayList(docs.Want), arena: std.mem.Allocator
     }
     const accent = dvui.themeGet().focus;
     for (sel_rects.items) |h| if (h.page == i) mark(h.rect, i, rect, accent.opacity(0.35));
-    for (hits.items, 0..) |h, n| if (h.page == i) mark(h.rect, i, rect, if (n == hit_at) (dvui.Color{ .r = 255, .g = 140, .b = 0 }).opacity(0.55) else (dvui.Color{ .r = 255, .g = 220, .b = 0 }).opacity(0.4));
+    for (hits.items, 0..) |h, n| if (h.page == i) mark(h.rect, i, rect, if (n == hit_at) tamamo_theme.current.hit_now.opacity(0.55) else tamamo_theme.current.hit.opacity(0.4));
 }
 
 fn mark(r0: docs.Rect, i: usize, at: Physical, col: dvui.Color) void {
