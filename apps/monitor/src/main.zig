@@ -55,12 +55,14 @@ var up = false;
 var opened: std.AutoHashMapUnmanaged(u64, void) = .empty;
 var picked: ?u64 = null;
 var picked_pid: ?i32 = null;
-var armed: enum { no, ask, hard } = .no;
+var armed_until: i128 = 0;
+var stuck = false;
 var asked: std.ArrayList(Target) = .empty;
 var asked_label: [128]u8 = undefined;
 var asked_len: usize = 0;
 var asked_ns: i128 = 0;
 var message: []const u8 = "";
+var message_buf: [128]u8 = undefined;
 var filter_buf: [128]u8 = @splat(0);
 var mouse_in = false;
 var samples: u32 = 0;
@@ -153,7 +155,7 @@ fn arrange() !void {
     if (!alive) {
         picked = null;
         picked_pid = null;
-        if (armed == .ask) armed = .no;
+        armed_until = 0;
     }
 }
 
@@ -202,13 +204,14 @@ fn frame() !dvui.App.Result {
     defer all.deinit();
     cards();
     tools();
+    slow();
     header();
     try table();
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .key or e.evt.key.action != .down) continue;
         const ke = e.evt.key;
         if (ke.code == .escape) {
-            if (armed == .ask) armed = .no else {
+            if (armed()) armed_until = 0 else if (stuck) forget() else {
                 picked = null;
                 picked_pid = null;
             }
@@ -296,13 +299,11 @@ fn tools() void {
         everyone = true;
         stale = true;
     }
-    if (picked != null or armed == .hard) {
-        const text = switch (armed) {
-            .no => "終了",
-            .ask => "もう一度押すと終了",
-            .hard => "強制終了",
-        };
-        if (dvui.button(@src(), text, .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = if (armed == .no) .control else .err })) press();
+    if (picked != null) {
+        const on = armed();
+        const id = dvui.parentGet().extendId(@src(), 0);
+        if (on) dvui.timer(id, @intCast(@divTrunc(armed_until - dvui.frameTimeNS(), std.time.ns_per_us) + 1000));
+        if (dvui.button(@src(), if (on) "もう一度押すと終了" else "終了", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = if (on) .err else .control })) press();
     }
     {
         const w = std.math.clamp(dvui.windowRect().w - 560, 80, 220);
@@ -314,10 +315,31 @@ fn tools() void {
         }
         te.deinit();
     }
-    if (message.len > 0 or armed == .hard and dvui.windowRect().w > 700) {
-        const text = if (armed == .hard) std.fmt.allocPrint(dvui.currentWindow().arena(), "{s} が終わりません", .{asked_label[0..asked_len]}) catch "" else message;
-        dvui.labelNoFmt(@src(), text, .{}, .{ .gravity_y = 0.5, .font = small() });
+    if (message.len > 0) dvui.labelNoFmt(@src(), message, .{}, .{ .gravity_y = 0.5, .font = small() });
+}
+
+fn slow() void {
+    if (!stuck) return;
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .gravity_y = 1, .padding = .{ .x = 2, .w = 2, .y = 6 } });
+    defer row.deinit();
+    const text = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s} が終わりません。保存するか聞いているかもしれません", .{asked_label[0..asked_len]}) catch "";
+    dvui.labelNoFmt(@src(), text, .{}, .{ .margin = .all(4) });
+    var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+    defer group.deinit();
+    if (tamamo_theme.ui.pressTwice(@src(), "", "強制終了", "もう一度押すと強制終了", .{ .gravity_y = 0.5 })) {
+        for (asked.items) |t| _ = signal(t, .KILL);
     }
+    if (dvui.button(@src(), "待つ", .{ .draw_focus = false }, .{ .gravity_y = 0.5 })) forget();
+}
+
+fn forget() void {
+    asked.clearRetainingCapacity();
+    stuck = false;
+    dvui.refresh(null, @src(), null);
+}
+
+fn armed() bool {
+    return dvui.frameTimeNS() < armed_until;
 }
 
 const num_w = 92;
@@ -402,53 +424,52 @@ fn drawRow(r: Row, i: usize, h: f32, w: f32) void {
     if (dvui.clickedEx(row.data(), .{ .hover_cursor = .arrow })) |_| {
         picked = g.key;
         picked_pid = if (r.member == null) null else it.pid;
-        armed = .no;
+        armed_until = 0;
         message = "";
         dvui.refresh(null, @src(), null);
     }
 }
 
 fn press() void {
-    switch (armed) {
-        .no => {
-            armed = .ask;
-            message = "";
-        },
-        .ask => {
-            const key = picked orelse return;
-            const g = for (list) |*g| {
-                if (g.key == key) break g;
-            } else return;
-            if (g.key == 2) {
-                armed = .no;
-                message = "カーネルは終了できません";
-                return;
-            }
-            asked.clearRetainingCapacity();
-            var denied = false;
-            if (picked_pid) |pid| {
-                for (items) |it| if (it.pid == pid) asked.append(gpa, .{ .pid = pid, .start = it.start }) catch return;
-                keepLabel(g.label);
-            } else {
-                keepLabel(labelOf(g));
-                if (g.app.len > 0) {
-                    for (g.members.items) |m| asked.append(gpa, .{ .pid = items[m].pid, .start = items[m].start }) catch return;
-                } else asked.append(gpa, .{ .pid = items[g.lead].pid, .start = items[g.lead].start }) catch return;
-            }
-            for (asked.items) |t| if (signal(t, .TERM) == .denied) {
-                denied = true;
-            };
-            armed = .no;
-            if (denied) {
-                asked.clearRetainingCapacity();
-                message = "権限がないので終了できません";
-            } else asked_ns = watching.nowNs();
-        },
-        .hard => {
-            for (asked.items) |t| _ = signal(t, .KILL);
-            asked.clearRetainingCapacity();
-            armed = .no;
-        },
+    message = "";
+    if (!armed()) {
+        armed_until = dvui.frameTimeNS() + 5 * std.time.ns_per_s;
+        dvui.refresh(null, @src(), null);
+        return;
+    }
+    armed_until = 0;
+    const key = picked orelse return;
+    const g = for (list) |*g| {
+        if (g.key == key) break g;
+    } else return;
+    if (g.key == 2) {
+        message = "カーネルは終了できません";
+        return;
+    }
+    forget();
+    if (picked_pid) |pid| {
+        for (items) |it| if (it.pid == pid) asked.append(gpa, .{ .pid = pid, .start = it.start }) catch return;
+        keepLabel(g.label);
+    } else {
+        keepLabel(labelOf(g));
+        if (g.app.len > 0) {
+            for (g.members.items) |m| asked.append(gpa, .{ .pid = items[m].pid, .start = items[m].start }) catch return;
+        } else asked.append(gpa, .{ .pid = items[g.lead].pid, .start = items[g.lead].start }) catch return;
+    }
+    const all = asked.items.len;
+    var denied: usize = 0;
+    var i: usize = 0;
+    while (i < asked.items.len) {
+        if (signal(asked.items[i], .TERM) == .denied) {
+            denied += 1;
+            _ = asked.orderedRemove(i);
+        } else i += 1;
+    }
+    asked_ns = watching.nowNs();
+    if (denied == all) {
+        message = "権限がないので終了できません";
+    } else if (denied > 0) {
+        message = std.fmt.bufPrint(&message_buf, "{d}個のうち{d}個は、権限がないので終了できません", .{ all, denied }) catch "";
     }
 }
 
@@ -486,12 +507,11 @@ fn follow() void {
         if (running(t)) break true;
     } else false;
     if (!alive) {
-        asked.clearRetainingCapacity();
-        if (armed == .hard) armed = .no;
-        message = "終了しました";
+        forget();
+        if (message.len == 0) message = "終了しました";
         return;
     }
-    if (armed == .no and watching.nowNs() - asked_ns > 4 * std.time.ns_per_s) armed = .hard;
+    if (watching.nowNs() - asked_ns > 4 * std.time.ns_per_s) stuck = true;
 }
 
 test {
