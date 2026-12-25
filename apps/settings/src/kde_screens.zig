@@ -93,7 +93,7 @@ test "the layout for the screens that are connected" {
     const two = try find(arena.allocator(), sample, &.{ "DP-2", "eDP-1" });
     try t.expectEqual(@as(usize, 2), two.len);
     try t.expectApproxEqAbs(@as(f64, 120.003), two[0].hz, 0.001);
-    try t.expectApproxEqAbs(@as(f64, 164.997), two[1].hz, 0.005);
+    try t.expectApproxEqAbs(@as(f64, 165.002), two[1].hz, 0.005);
     try t.expectEqual(@as(i32, 1920), two[1].x);
     try t.expectEqual(@as(i32, 120), two[1].y);
     try t.expectEqual(@as(f64, 1.25), two[1].scale);

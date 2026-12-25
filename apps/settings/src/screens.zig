@@ -65,6 +65,8 @@ var seen: u64 = 0;
 var edited = false;
 var picked: usize = 0;
 var trying_until: i128 = 0;
+var applying: std.atomic.Value(bool) = .init(false);
+var guard: std.atomic.Value(i32) = .init(-1);
 var drag: ?struct { i: usize, dx: f32, dy: f32 } = null;
 var frozen: ?struct { x: f32, y: f32, k: f32 } = null;
 
@@ -204,7 +206,6 @@ pub fn restore(gpa: std.mem.Allocator, io: std.Io) !void {
             break true;
         } else false;
         const wanted = if (known) own.screens else fromKde(a, io, now) catch &.{};
-        if (wanted.len == 0) return;
         var any_on = false;
         var differs = false;
         for (now) |*s| {
@@ -225,9 +226,88 @@ pub fn restore(gpa: std.mem.Allocator, io: std.Io) !void {
             any_on = any_on or s.on;
             if (old.on != s.on or (s.on and (old.x != s.x or old.y != s.y or old.scale != s.scale or old.turn != s.turn or old.vrr != s.vrr or old.mode != s.mode))) differs = true;
         }
-        if (!any_on or !differs) return;
+        if (!any_on and now.len > 0) {
+            const s = lastResort(now);
+            s.on = true;
+            s.x = 0;
+            s.y = 0;
+            differs = true;
+        }
+        if (!differs) return;
         if (run.capture(try argvFor(a, now)).ok) return;
     }
+}
+
+fn lastResort(now: []Screen) *Screen {
+    for (now) |*s| for ([_][]const u8{ "eDP", "LVDS", "DSI" }) |inside| if (std.mem.startsWith(u8, s.name, inside)) return s;
+    return &now[0];
+}
+
+const hold_ms = 25_000;
+
+pub fn hold(gpa: std.mem.Allocator, args: []const []const u8) !void {
+    _ = linux.setsid();
+    var p = [_]linux.pollfd{.{ .fd = 0, .events = linux.POLL.IN, .revents = 0 }};
+    const until = run.nowNs() + hold_ms * std.time.ns_per_ms;
+    while (true) {
+        const left = @divTrunc(until - run.nowNs(), std.time.ns_per_ms);
+        if (left <= 0) break;
+        const rc = linux.poll(&p, 1, @intCast(left));
+        if (linux.errno(rc) == .INTR) continue;
+        var b: [1]u8 = undefined;
+        if (rc == 1 and linux.read(0, &b, 1) == 1 and b[0] == 'k') return;
+        break;
+    }
+    tell("screens 1\n");
+    defer tell("screens 0\n");
+    var ar: std.heap.ArenaAllocator = .init(gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for (0..5) |try_n| {
+        if (try_n > 0) run.nap(300);
+        const got = run.capture(&.{ "wlr-randr", "--json" });
+        if (!got.ok) continue;
+        const now = parse(a, got.text) catch continue;
+        if (run.capture(try present(a, args, now)).ok) return;
+    }
+}
+
+fn present(a: std.mem.Allocator, args: []const []const u8, now: []const Screen) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(a, "wlr-randr");
+    var here = false;
+    for (args, 0..) |x, i| {
+        if (std.mem.eql(u8, x, "--output") and i + 1 < args.len) here = for (now) |*s| {
+            if (std.mem.eql(u8, s.name, args[i + 1])) break true;
+        } else false;
+        if (here) try out.append(a, x);
+    }
+    return out.items;
+}
+
+fn startGuard() void {
+    const back = argvFor(dvui.currentWindow().arena(), before) catch return;
+    const argv = std.mem.concat(dvui.currentWindow().arena(), []const u8, &.{ &.{ "/proc/self/exe", "--hold-screens" }, back[1..] }) catch return;
+    const child = std.process.spawn(dvui.io, .{ .argv = argv, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return;
+    guard.store(child.stdin.?.handle, .release);
+    var quiet = child;
+    quiet.stdin = null;
+    (std.Thread.spawn(.{}, run.reap, .{quiet}) catch return).detach();
+}
+
+fn tellGuard(word: u8) void {
+    const fd = guard.swap(-1, .acq_rel);
+    if (fd < 0) return;
+    _ = linux.write(fd, &.{word}, 1);
+    _ = linux.close(fd);
+}
+
+test "only the screens that are here are put back" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const now = [_]Screen{.{ .name = "DP-1", .about = "", .modes = &.{}, .on = true }};
+    const got = try present(ar.allocator(), &.{ "--output", "eDP-1", "--off", "--output", "DP-1", "--on", "--pos", "0,0" }, &now);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "wlr-randr", "--output", "DP-1", "--on", "--pos", "0,0" }), got);
 }
 
 fn overlaps(i: usize, x: i32, y: i32) bool {
@@ -366,23 +446,27 @@ fn rectOf(s: *const Screen, f: @TypeOf(frozen.?)) dvui.Rect.Physical {
 }
 
 fn tried(ok: bool) void {
-    if (!ok) return tell("screens 0\n");
+    defer applying.store(false, .release);
+    if (!ok) {
+        tellGuard('k');
+        return tell("screens 0\n");
+    }
     trying_until = run.nowNs() + 15 * std.time.ns_per_s;
-    edited = false;
-    seen = 0;
-}
-
-fn undone(_: bool) void {
-    tell("screens 0\n");
     edited = false;
     seen = 0;
 }
 
 fn undo() void {
     trying_until = 0;
-    const argv = argvFor(dvui.currentWindow().arena(), before) catch return;
-    tell("screens 1\n");
-    run.steps(&.{.{ .argv = argv, .tries = 5 }}, &undone);
+    edited = false;
+    seen = 0;
+    tellGuard('u');
+}
+
+pub fn tick() void {
+    if (trying_until == 0) return;
+    if (trying_until <= run.nowNs()) return undo();
+    dvui.timer(dvui.parentGet().data().id, 250_000);
 }
 
 fn refreshState(gpa: std.mem.Allocator) void {
@@ -409,11 +493,10 @@ pub fn frame(gpa: std.mem.Allocator) void {
         }, 1);
         return;
     }
+    if (applying.load(.acquire)) return ui.note("画面を変えています", 1);
     if (trying_until != 0) {
         const left = trying_until - run.nowNs();
-        if (left <= 0) {
-            undo();
-        } else {
+        if (left > 0) {
             var bar = ui.card(2);
             defer bar.deinit();
             var buf: [96]u8 = undefined;
@@ -423,6 +506,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
             defer line.deinit();
             if (dvui.button(@src(), "このままにする", .{}, .{ .style = .highlight })) {
                 trying_until = 0;
+                tellGuard('k');
                 var ar: std.heap.ArenaAllocator = .init(gpa);
                 defer ar.deinit();
                 save(ar.allocator(), dvui.io) catch |err| run.say(@errorName(err));
@@ -430,7 +514,6 @@ pub fn frame(gpa: std.mem.Allocator) void {
                 seen = 0;
             }
             if (dvui.button(@src(), "元に戻す", .{}, .{ .style = .window })) undo();
-            dvui.timer(bar.data().id, 250_000);
         }
         return;
     }
@@ -468,8 +551,12 @@ pub fn frame(gpa: std.mem.Allocator) void {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .y = 16 } });
         defer line.deinit();
         if (dvui.button(@src(), "適用", .{}, .{ .style = .highlight })) {
-            tell("screens 1\n");
-            if (argvFor(dvui.currentWindow().arena(), screens)) |argv| run.steps(&.{.{ .argv = argv, .tries = 5 }}, &tried) else |_| {}
+            if (argvFor(dvui.currentWindow().arena(), screens)) |argv| {
+                tell("screens 1\n");
+                applying.store(true, .release);
+                startGuard();
+                run.steps(&.{.{ .argv = argv, .tries = 5 }}, &tried);
+            } else |_| {}
         }
         if (dvui.button(@src(), "やめる", .{}, .{})) {
             edited = false;

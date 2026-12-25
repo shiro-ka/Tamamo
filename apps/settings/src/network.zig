@@ -249,7 +249,7 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
             .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "--ask", "device", "wifi", "connect", s.ssid },
             .input = input,
             .once = .{ .text = "are required to access", .otherwise = "つながりませんでした。パスワードが違うようです。" },
-            .undo = &.{ "nmcli", "connection", "delete", "id", s.ssid },
+            .made = .{ .list = &.{ "nmcli", "-t", "-f", "UUID", "connection", "show" }, .remove = &.{ "nmcli", "connection", "delete", "uuid" } },
         }}, &joined);
         std.crypto.secureZero(u8, input);
     }

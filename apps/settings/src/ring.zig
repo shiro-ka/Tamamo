@@ -1,6 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const shared = @import("tamamo_ring");
+const config = @import("tamamo_config");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 
@@ -31,6 +32,7 @@ const item_names = names: {
 
 var arena: std.heap.ArenaAllocator = undefined;
 var set: ?shared.Settings = null;
+var base: shared.Settings = .{};
 var both = false;
 var drag = false;
 var sized = false;
@@ -57,6 +59,7 @@ fn load(gpa: std.mem.Allocator) void {
         } else if (t.button != null or t.key != null) extra.append(gpa, t) catch {};
     }
     off.appendSlice(gpa, s.hidden_apps) catch {};
+    base = chosen(arena.allocator()) catch s;
     readApps(gpa);
     _ = sdl.SDL_AddEventWatch(onEvent, null);
 }
@@ -109,22 +112,31 @@ fn has(list: []const []const u8, id: []const u8) bool {
     return false;
 }
 
-fn store(gpa: std.mem.Allocator) void {
+fn chosen(a: std.mem.Allocator) !shared.Settings {
     var s = set.?;
     var list: std.ArrayList(Trigger) = .empty;
-    defer list.deinit(gpa);
-    if (both) list.append(gpa, .{ .both = true }) catch return;
-    if (drag) list.append(gpa, .{ .button = right }) catch return;
-    if (sized) list.append(gpa, .{ .button = right, .mods = &.{.super} }) catch return;
-    list.appendSlice(gpa, extra.items) catch return;
+    if (both) try list.append(a, .{ .both = true });
+    if (drag) try list.append(a, .{ .button = right });
+    if (sized) try list.append(a, .{ .button = right, .mods = &.{.super} });
+    for (extra.items) |t| {
+        var own = t;
+        own.mods = try a.dupe(shared.Mod, t.mods);
+        try list.append(a, own);
+    }
     s.triggers = list.items;
-    s.hidden_apps = off.items;
+    const apps = try a.alloc([]const u8, off.items.len);
+    for (off.items, apps) |from, *to| to.* = try a.dupe(u8, from);
+    s.hidden_apps = apps;
+    return s;
+}
+
+fn store(gpa: std.mem.Allocator) void {
     var tmp: std.heap.ArenaAllocator = .init(gpa);
     defer tmp.deinit();
-    shared.save(tmp.allocator(), dvui.io, s) catch {
-        run.say("設定を保存できませんでした");
-        return;
-    };
+    const mine = chosen(arena.allocator()) catch return;
+    const now = config.merge(shared.Settings, base, mine, shared.load(tmp.allocator(), dvui.io));
+    shared.save(tmp.allocator(), dvui.io, now) catch return run.say("設定を保存できませんでした");
+    base = mine;
     tell("ring 0\n");
 }
 

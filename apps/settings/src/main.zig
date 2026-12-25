@@ -62,6 +62,15 @@ pub fn main(main_init: std.process.Init) !u8 {
             try screens.restore(main_init.gpa, main_init.io);
             return 0;
         }
+        if (std.mem.eql(u8, arg, "--hold-screens")) {
+            run.gpa = main_init.gpa;
+            run.io = main_init.io;
+            const a = main_init.arena.allocator();
+            var rest: std.ArrayList([]const u8) = .empty;
+            while (args.next()) |x| try rest.append(a, try a.dupe(u8, x));
+            try screens.hold(main_init.gpa, rest.items);
+            return 0;
+        }
         if (std.mem.eql(u8, arg, "--idle")) {
             desk.printIdle(main_init.arena.allocator(), main_init.io);
             return 0;
@@ -89,7 +98,7 @@ fn init(win: *dvui.Window) !void {
 }
 
 fn openPanelSettings() void {
-    run.act(&.{ "setsid", "-f", "tamamo-panel-settings" });
+    run.launch(&.{ "setsid", "-f", "tamamo-panel-settings" });
 }
 
 fn side() void {
@@ -119,6 +128,7 @@ fn side() void {
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
     const closing = tamamo_theme.app.wantsClose();
+    screens.tick();
     run.focus(sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0);
     var all = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .background = true, .style = .window });
     defer all.deinit();
@@ -152,5 +162,8 @@ fn frame() !dvui.App.Result {
 }
 
 test {
+    _ = screens;
+    _ = run;
+    _ = @import("kde_screens.zig");
     _ = network;
 }

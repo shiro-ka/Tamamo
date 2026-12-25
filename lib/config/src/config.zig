@@ -152,6 +152,40 @@ pub fn readFirst(comptime T: type, arena: std.mem.Allocator, io: std.Io, files: 
     return .{};
 }
 
+pub fn same(comptime T: type, a: T, b: T) bool {
+    switch (@typeInfo(T)) {
+        .@"struct" => {
+            inline for (@typeInfo(T).@"struct".field_names) |name| if (!same(@FieldType(T, name), @field(a, name), @field(b, name))) return false;
+            return true;
+        },
+        .pointer => |info| {
+            if (a.len != b.len) return false;
+            for (a, b) |x, y| if (!same(info.child, x, y)) return false;
+            return true;
+        },
+        .array => |info| {
+            for (a, b) |x, y| if (!same(info.child, x, y)) return false;
+            return true;
+        },
+        .optional => |info| {
+            if (a == null or b == null) return a == null and b == null;
+            return same(info.child, a.?, b.?);
+        },
+        else => return a == b,
+    }
+}
+
+pub fn merge(comptime T: type, base: T, mine: T, theirs: T) T {
+    var out = theirs;
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        const F = @FieldType(T, name);
+        if (@typeInfo(F) == .@"struct") {
+            @field(out, name) = merge(F, @field(base, name), @field(mine, name), @field(theirs, name));
+        } else if (!same(F, @field(base, name), @field(mine, name))) @field(out, name) = @field(mine, name);
+    }
+    return out;
+}
+
 pub fn save(comptime T: type, arena: std.mem.Allocator, io: std.Io, name: []const u8, value: T) !void {
     return write(T, arena, io, try path(arena, name), value);
 }
@@ -305,4 +339,21 @@ test "saving keeps a file that could not be read" {
         try t.expectEqualStrings("mine {", try tmp.dir.readFileAlloc(io, kept, a, .limited(100)));
         try t.expectEqual(State.ok, read(Sample, a, io, file, .{}).state);
     }
+}
+
+test "saving keeps what another window changed" {
+    const t = std.testing;
+    const base: Sample = .{ .rows = &.{.{ .name = "a" }}, .text = "x" };
+    var mine = base;
+    mine.inner.n = 9;
+    var theirs = base;
+    theirs.inner.on = false;
+    theirs.kind = .b;
+    theirs.text = "y";
+    const got = merge(Sample, base, mine, theirs);
+    try t.expectEqual(9, got.inner.n);
+    try t.expect(!got.inner.on and got.kind == .b);
+    try t.expectEqualStrings("y", got.text.?);
+    mine.rows = &.{ .{ .name = "a" }, .{ .name = "b" } };
+    try t.expectEqual(2, merge(Sample, base, mine, theirs).rows.len);
 }

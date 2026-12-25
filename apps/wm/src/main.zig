@@ -783,7 +783,11 @@ fn addOutput(obj: *river.OutputV1) !void {
 
 fn onOutput(_: *river.OutputV1, event: river.OutputV1.Event, o: *Output) void {
     switch (event) {
-        .removed => o.removed = true,
+        .removed => {
+            o.removed = true;
+            const now = nowNs();
+            if (now >= screens_rest) restore_at = now + 400 * std.time.ns_per_ms;
+        },
         .wl_output => |e| {
             const r = registry_obj orelse return;
             const out = r.bind(e.name, wl.Output, 4) catch return;

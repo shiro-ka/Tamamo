@@ -1,24 +1,21 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const desktop = @import("tamamo_desktop");
+const config = @import("tamamo_config");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 const ring = @import("ring.zig");
 
 var set: ?desktop.Settings = null;
+var base: desktop.Settings = .{};
 
 fn store(gpa: std.mem.Allocator) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var now = desktop.load(arena.allocator(), dvui.io);
-    now.timer.on = set.?.timer.on;
-    now.timer.sound = set.?.timer.sound;
-    now.clipboard = set.?.clipboard;
-    now.windows = set.?.windows;
-    now.idle = set.?.idle;
-    now.term = set.?.term;
-    now.notifications = set.?.notifications;
-    desktop.save(arena.allocator(), dvui.io, now) catch run.say("設定を保存できませんでした");
+    const now = config.merge(desktop.Settings, base, set.?, desktop.load(arena.allocator(), dvui.io));
+    desktop.save(arena.allocator(), dvui.io, now) catch return run.say("設定を保存できませんでした");
+    set = now;
+    base = now;
 }
 
 fn size(label: []const u8, idx: usize, value: *u16, min: u16, max: u16) bool {
@@ -42,6 +39,7 @@ fn load(gpa: std.mem.Allocator) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     set = desktop.load(arena.allocator(), dvui.io);
+    base = set.?;
 }
 
 const minutes = [_]u16{ 0, 1, 3, 5, 10, 15, 30, 60, 120 };

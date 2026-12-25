@@ -132,14 +132,25 @@ pub fn capture(argv: []const []const u8) Got {
     return .{ .ok = r.term == .exited and r.term.exited == 0, .text = r.stdout };
 }
 
+pub const Made = struct { list: []const []const u8, remove: []const []const u8 };
 pub const Once = struct { text: []const u8, otherwise: []const u8 };
-const Step = struct { argv: []const []const u8, input: ?[]const u8 = null, may_fail: bool = false, once: ?Once = null, otherwise: ?[]const u8 = null, undo: ?[]const []const u8 = null, tries: u8 = 1 };
+const Step = struct { argv: []const []const u8, input: ?[]const u8 = null, may_fail: bool = false, once: ?Once = null, otherwise: ?[]const u8 = null, made: ?Made = null, tries: u8 = 1 };
 
 const Job = struct {
     arena: std.heap.ArenaAllocator,
     steps: []Step,
     then: ?*const fn (bool) void,
 };
+
+pub fn launch(argv: []const []const u8) void {
+    const child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch |err| return say(@errorName(err));
+    (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
+}
+
+pub fn reap(child: std.process.Child) void {
+    var c = child;
+    _ = c.wait(io) catch {};
+}
 
 pub fn act(argv: []const []const u8) void {
     steps(&.{.{ .argv = argv }}, null);
@@ -167,7 +178,7 @@ fn fill(job: *Job, todo: []const Step) !void {
     const a = job.arena.allocator();
     job.steps = try a.alloc(Step, todo.len);
     for (todo, job.steps) |from, *to| {
-        to.* = .{ .argv = try copy(a, from.argv), .input = if (from.input) |t| try a.dupe(u8, t) else null, .may_fail = from.may_fail, .once = from.once, .otherwise = from.otherwise, .undo = if (from.undo) |u| try copy(a, u) else null, .tries = from.tries };
+        to.* = .{ .argv = try copy(a, from.argv), .input = if (from.input) |t| try a.dupe(u8, t) else null, .may_fail = from.may_fail, .once = from.once, .otherwise = from.otherwise, .made = from.made, .tries = from.tries };
     }
 }
 
@@ -180,6 +191,7 @@ fn copy(a: std.mem.Allocator, argv: []const []const u8) ![]const []const u8 {
 fn work(job: *Job) void {
     var ok = true;
     for (job.steps) |s| {
+        const had: ?Got = if (s.made) |m| capture(m.list) else null;
         const done = for (1..@as(usize, s.tries) + 1) |n| {
             var step = s;
             step.may_fail = s.may_fail or n < s.tries;
@@ -187,10 +199,10 @@ fn work(job: *Job) void {
             if (n < s.tries) nap(300);
         } else false;
         if (s.input) |t| std.crypto.secureZero(u8, @constCast(t));
-        if (!done) if (s.undo) |argv| {
-            const got = capture(argv);
-            gpa.free(got.text);
-        };
+        if (had) |h| {
+            if (!done and h.ok) removeNew(job.arena.allocator(), s.made.?, h.text);
+            gpa.free(h.text);
+        }
         if (!done and !s.may_fail) {
             ok = false;
             break;
@@ -202,6 +214,24 @@ fn work(job: *Job) void {
     _ = busy.fetchSub(1, .acq_rel);
     kick();
     wake();
+}
+
+fn removeNew(a: std.mem.Allocator, m: Made, had: []const u8) void {
+    const now = capture(m.list);
+    defer gpa.free(now.text);
+    if (!now.ok) return;
+    var lines = std.mem.tokenizeScalar(u8, now.text, '\n');
+    while (lines.next()) |line| {
+        if (hasLine(had, line)) continue;
+        const argv = std.mem.concat(a, []const u8, &.{ m.remove, &.{line} }) catch return;
+        gpa.free(capture(argv).text);
+    }
+}
+
+fn hasLine(text: []const u8, line: []const u8) bool {
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |l| if (std.mem.eql(u8, l, line)) return true;
+    return false;
 }
 
 fn runStep(a: std.mem.Allocator, s: Step) bool {
@@ -244,7 +274,10 @@ fn runStep(a: std.mem.Allocator, s: Step) bool {
     }
     const term = child.wait(io) catch return false;
     if (term == .exited and term.exited == 0) return true;
-    if (!s.may_fail) say(s.otherwise orelse std.mem.trim(u8, out.items, " \r\n\t"));
+    if (!s.may_fail) {
+        const text = s.otherwise orelse std.mem.trim(u8, out.items, " \r\n\t");
+        if (text.len > 0) say(text);
+    }
     return false;
 }
 
@@ -296,4 +329,25 @@ pub fn yes(v: std.json.Value) bool {
 
 pub fn list(v: std.json.Value) []const std.json.Value {
     return if (v == .array) v.array.items else &.{};
+}
+
+test "only what the failed step made is removed" {
+    const t = std.testing;
+    gpa = t.allocator;
+    io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(file);
+    const list_file = try std.fs.path.join(t.allocator, &.{ file, "list" });
+    defer t.allocator.free(list_file);
+    const gone_file = try std.fs.path.join(t.allocator, &.{ file, "gone" });
+    defer t.allocator.free(gone_file);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "list", .data = "old-vpn\nold-wifi\nnew-wifi\n" });
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    removeNew(ar.allocator(), .{ .list = &.{ "cat", list_file }, .remove = &.{ "sh", "-c", "echo \"$1\" >>\"$0\"", gone_file } }, "old-wifi\nold-vpn\n");
+    const gone = try tmp.dir.readFileAlloc(t.io, "gone", t.allocator, .limited(1000));
+    defer t.allocator.free(gone);
+    try t.expectEqualStrings("new-wifi\n", gone);
 }
