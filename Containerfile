@@ -63,6 +63,10 @@ RUN set -eu; \
         /opt/zig/zig build -fsys=sdl3 -Doptimize=$o -Dcpu=x86_64_v3 --prefix /out; \
     done
 
+FROM quay.io/fedora/fedora:45 AS wlroots-build
+COPY build_files/wlroots /src
+RUN /src/build.sh /out
+
 # Base Image
 FROM ${BASE_IMAGE}
 ## Other possible base images include:
@@ -99,6 +103,7 @@ RUN --mount=type=bind,source=build_files,target=/ctx \
     --mount=type=cache,dst=/var/log \
     --mount=type=tmpfs,dst=/tmp \
     --mount=type=bind,from=akmods,source=/,target=/tmp/akmods \
+    --mount=type=bind,from=wlroots-build,source=/out,target=/ctx-wlroots \
     /ctx/build.sh
 
 COPY --from=tamamo-build /out/bin/tamamo /usr/bin/tamamo

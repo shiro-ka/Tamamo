@@ -1,0 +1,31 @@
+--- a/include/wlr/types/wlr_input_method_v2.h
++++ b/include/wlr/types/wlr_input_method_v2.h
+@@ -56,6 +56,7 @@
+ 
+ 	struct {
+ 		struct wl_listener seat_client_destroy;
++		uint32_t activated_serial;
+ 	} WLR_PRIVATE;
+ };
+ 
+--- a/types/wlr_input_method_v2.c
++++ b/types/wlr_input_method_v2.c
+@@ -91,7 +91,9 @@
+ 	if (!input_method) {
+ 		return;
+ 	}
+-	if (serial != input_method->current_serial) {
++	uint32_t behind = input_method->current_serial - serial;
++	uint32_t since_active = input_method->current_serial - input_method->activated_serial;
++	if (behind != 0 && (!input_method->active || behind >= since_active)) {
+ 		input_state_reset(&input_method->pending);
+ 		return;
+ 	}
+@@ -463,6 +465,7 @@
+ void wlr_input_method_v2_send_activate(
+ 		struct wlr_input_method_v2 *input_method) {
+ 	zwp_input_method_v2_send_activate(input_method->resource);
++	input_method->activated_serial = input_method->current_serial;
+ 	input_method->active = true;
+ }
+ 
