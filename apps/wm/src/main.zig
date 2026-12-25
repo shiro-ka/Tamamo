@@ -3,6 +3,7 @@ const wayland = @import("wayland");
 const tokens = @import("tokens");
 const tree = @import("tree.zig");
 const Server = @import("server.zig").Server;
+const link = @import("tamamo_link");
 const ring = @import("ring");
 const devices = @import("devices.zig");
 const frames = @import("frame.zig");
@@ -23,7 +24,6 @@ var border: i32 = (desktop.Windows{}).border;
 var radius: i32 = (desktop.Windows{}).corner();
 var kit: ?frames.Kit = null;
 const tab_bar = 34;
-const tab_height = 30;
 const tab_space = 4;
 const tab_most = 240;
 const grab_least = 12;
@@ -367,7 +367,7 @@ const super_alt_shift: Mods = .{ .mod4 = true, .mod1 = true, .shift = true };
 const alt: Mods = .{ .mod1 = true };
 const alt_shift: Mods = .{ .mod1 = true, .shift = true };
 
-const Ask = enum { launcher, power, clipboard };
+const Ask = link.Ask.Kind;
 
 const Bind = struct { u32, Mods, Action };
 const binds = [_]Bind{
@@ -524,54 +524,45 @@ fn leave() void {
 }
 
 fn onCommand(line: []const u8) void {
-    if (std.mem.eql(u8, line, "exit 0")) return leave();
-    var it = std.mem.splitScalar(u8, line, ' ');
-    const verb = it.first();
-    const id = std.fmt.parseInt(u32, it.next() orelse return, 10) catch return;
-    if (std.mem.eql(u8, verb, "ring") or std.mem.eql(u8, verb, "rest")) {
-        if (verb[1] == 'i') loadRing() else ring_rest = if (id == 0) 0 else nowNs() + 20 * std.time.ns_per_s;
-        return manager.?.manageDirty();
+    switch (link.Order.read(line) catch |err| return std.log.err("命令を読めません: {s}: {}", .{ line, err })) {
+        .logout => return leave(),
+        .@"reload-ring" => loadRing(),
+        .@"pause-ring" => |on| ring_rest = if (on) nowNs() + 20 * std.time.ns_per_s else 0,
+        .@"reload-windows" => loadLook(),
+        .@"pause-screens" => |on| {
+            screens_rest = if (on) nowNs() + 30 * std.time.ns_per_s else 0;
+            if (on) restore_at = 0;
+            return;
+        },
+        .arrange => |a| rearrange(outputAt(a.x, a.y) orelse return, a.shape) catch |err| std.log.err("arrange: {}", .{err}),
+        .paste => for (seats.items) |s| {
+            s.paste = nowNs() + std.time.ns_per_s;
+        },
+        .activate => |id| {
+            const w = shownWindow(id) orelse return;
+            setMinimized(w, false);
+            focus(w);
+            for (seats.items) |s| s.refocus = true;
+        },
+        .drag => |id| {
+            const w = shownWindow(id) orelse return;
+            if (!w.isTiled() or seats.items.len == 0) return;
+            const s = seats.items[0];
+            startOp(s, w, .move);
+            if (s.op == null) return;
+            focus(w);
+            s.refocus = true;
+        },
+        .minimize => |id| setMinimized(shownWindow(id) orelse return, true),
+        .close => |id| (shownWindow(id) orelse return).want_close = true,
     }
-    if (std.mem.eql(u8, verb, "arrange")) {
-        const x = std.fmt.parseInt(i32, it.next() orelse return, 10) catch return;
-        const y = std.fmt.parseInt(i32, it.next() orelse return, 10) catch return;
-        const shape = std.enums.fromInt(tree.Shape, id) orelse return;
-        rearrange(outputAt(x, y) orelse return, shape) catch |err| std.log.err("arrange: {}", .{err});
-        return manager.?.manageDirty();
-    }
-    if (std.mem.eql(u8, verb, "screens")) {
-        screens_rest = if (id == 0) 0 else nowNs() + 30 * std.time.ns_per_s;
-        if (id != 0) restore_at = 0;
-        return;
-    }
-    if (std.mem.eql(u8, verb, "look")) {
-        loadLook();
-        return manager.?.manageDirty();
-    }
-    if (std.mem.eql(u8, verb, "paste")) {
-        for (seats.items) |s| s.paste = nowNs() + std.time.ns_per_s;
-        return manager.?.manageDirty();
-    }
-    const w = for (windows.items) |x| {
-        if (x.id == id and !x.fresh) break x;
-    } else return;
-    if (std.mem.eql(u8, verb, "activate")) {
-        setMinimized(w, false);
-        focus(w);
-        for (seats.items) |s| s.refocus = true;
-    } else if (std.mem.eql(u8, verb, "pull")) {
-        if (!w.isTiled() or seats.items.len == 0) return;
-        const s = seats.items[0];
-        startOp(s, w, .move);
-        if (s.op == null) return;
-        focus(w);
-        s.refocus = true;
-    } else if (std.mem.eql(u8, verb, "minimize")) {
-        setMinimized(w, true);
-    } else if (std.mem.eql(u8, verb, "close")) {
-        w.want_close = true;
-    } else return;
     manager.?.manageDirty();
+}
+
+fn shownWindow(id: u32) ?*Window {
+    return for (windows.items) |w| {
+        if (w.id == id and !w.fresh) break w;
+    } else null;
 }
 
 fn rearrange(o: *Output, shape: tree.Shape) !void {
@@ -602,45 +593,53 @@ fn setText(list: *std.ArrayList(u8), value: ?[*:0]const u8) void {
     };
 }
 
-fn publishTabs(n: *const tree.Tree(*Window).Node) !void {
+fn publishTabs(out: *std.Io.Writer, n: *const tree.Tree(*Window).Node) !void {
     switch (n.kind) {
-        .split => |s| for (s.kids.items) |k| try publishTabs(k),
+        .split => |s| for (s.kids.items) |k| try publishTabs(out, k),
         .leaf => |g| if (g.tabs) {
-            try snapshot.print(gpa, "tabs\t{d}\t{d}\t{d}\t{d}", .{ n.rect.x, n.rect.y, n.rect.w, g.active().id });
-            for (g.items.items) |w| try snapshot.print(gpa, "\t{d}", .{w.id});
-            try snapshot.append(gpa, '\n');
+            var t: link.Tabs = .{ .x = n.rect.x, .y = n.rect.y, .w = @intCast(@max(1, n.rect.w)), .active = g.active().id };
+            for (g.items.items) |w| t.ids.add(w.id);
+            try (link.State{ .tabs = t }).write(out);
         },
     }
 }
 
 fn publish() !void {
     snapshot.clearRetainingCapacity();
-    if (current) |o| try snapshot.print(gpa, "ask\t{d}\t{s}\t{d}\t{d}\n", .{ ask_seq, @tagName(asked_for), o.rect.x + @divTrunc(o.rect.w, 2), o.rect.y + @divTrunc(o.rect.h, 2) });
+    var all: std.Io.Writer.Allocating = .fromArrayList(gpa, &snapshot);
+    defer snapshot = all.toArrayList();
+    const out = &all.writer;
+    if (current) |o| try (link.State{ .ask = .{ .seq = ask_seq, .kind = asked_for, .x = o.rect.x + @divTrunc(o.rect.w, 2), .y = o.rect.y + @divTrunc(o.rect.h, 2) } }).write(out);
     if (ring_view) |v| {
         const ms: [3]u16 = if (ring_moves) .{ ring_set.appear_ms, ring_set.fade_ms, ring_set.linger_ms } else .{ 0, 0, 0 };
-        try snapshot.print(gpa, "ring\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}", .{ v.seq, v.center[0], v.center[1], if (v.at) |i| @as(i32, @intCast(i)) else -1, @intFromBool(v.grab), @intFromBool(v.open), ms[0], ms[1], ms[2] });
-        for (v.items) |it| try snapshot.print(gpa, "\t{s}", .{@tagName(it)});
-        try snapshot.append(gpa, '\n');
+        try (link.State{ .ring = .{ .seq = v.seq, .x = v.center[0], .y = v.center[1], .at = v.at, .grab = v.grab, .open = v.open, .appear = ms[0], .fade = ms[1], .linger = ms[2], .items = v.items } }).write(out);
     }
-    try snapshot.print(gpa, "look\t{d}\n", .{radius});
-    for (outputs.items) |o| if (o.space().tiles.root) |root| try publishTabs(root);
+    try (link.State{ .corner = @intCast(radius) }).write(out);
+    for (outputs.items) |o| if (o.space().tiles.root) |root| try publishTabs(out, root);
     if (switching.n > 0) {
-        try snapshot.print(gpa, "switch\t{d}", .{switching.at});
-        for (switching.ids[0..switching.n]) |id| try snapshot.print(gpa, "\t{d}", .{id});
-        try snapshot.append(gpa, '\n');
+        var s: link.Switcher = .{ .at = switching.at };
+        for (switching.ids[0..switching.n]) |id| s.ids.add(id);
+        try (link.State{ .switcher = s }).write(out);
     }
     const f = focused();
     for (windows.items) |w| {
         if (w.fresh) continue;
         const here = if (outputOf(w.space)) |o| o.space() == w.space else false;
-        try snapshot.print(gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}\n", .{
-            w.id,           @intFromBool(w == f), @intFromBool(here), @intFromBool(w.minimized),
-            w.rect.x,       w.rect.y,             w.rect.w,           w.rect.h,
-            w.app_id.items, w.title.items,
-        });
+        try (link.State{ .window = .{
+            .id = w.id,
+            .focused = w == f,
+            .here = here,
+            .minimized = w.minimized,
+            .x = w.rect.x,
+            .y = w.rect.y,
+            .w = @intCast(@max(0, w.rect.w)),
+            .h = @intCast(@max(0, w.rect.h)),
+            .app_id = w.app_id.items,
+            .title = w.title.items,
+        } }).write(out);
     }
-    try snapshot.appendSlice(gpa, "\n");
-    server.publish(snapshot.items);
+    try out.writeByte('\n');
+    server.publish(all.written());
 }
 
 fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) void {
@@ -2073,7 +2072,7 @@ fn foresee(w: *Window, o: *Output, how: Landing) !?Ahead {
         out.n = 2;
         out.boxes[0].x += (each + tab_space) * @as(i32, @intCast(g.at));
         out.boxes[0].w = each;
-        out.boxes[0].h = tab_height;
+        out.boxes[0].h = link.tab_height;
         out.boxes[1].y += tab_bar;
         out.boxes[1].h = @max(1, n.rect.h - tab_bar);
     }

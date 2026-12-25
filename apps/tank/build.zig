@@ -20,7 +20,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "c", .module = c.createModule() },
-            .{ .name = "tamamo_wl", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_wl", .{}).path("src/layer.zig") }) },
+            .{ .name = "tamamo_wl", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_wl", .{}).path("src/layer.zig"), .imports = &.{.{ .name = "tamamo_link", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_link", .{}).path("src/link.zig"), .target = target, .optimize = optimize, .link_libc = true }) }} }) },
             .{ .name = "tamamo_config", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_config", .{}).path("src/config.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
             .{ .name = "tamamo_tokens", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_theme", .{}).path("src/tokens.zig") }) },
         },

@@ -51,7 +51,7 @@ pub const Axis = enum { row, column };
 
 const min_ratio = 0.1;
 
-pub const Shape = enum { two, main, three, four };
+pub const Shape = @import("tamamo_link").Shape;
 
 pub fn Landing(comptime T: type) type {
     return union(enum) {

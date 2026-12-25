@@ -1,6 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
+const link = @import("tamamo_link");
 const shared = @import("tamamo_ring");
 const config = @import("tamamo_config");
 const run = @import("run.zig");
@@ -65,44 +66,13 @@ fn load(gpa: std.mem.Allocator) void {
     _ = sdl.SDL_AddEventWatch(onEvent, null);
 }
 
-fn connect() ?i32 {
-    const dir = std.c.getenv("XDG_RUNTIME_DIR") orelse return null;
-    const display = std.c.getenv("WAYLAND_DISPLAY") orelse return null;
-    var addr: linux.sockaddr.un = .{ .path = @splat(0) };
-    _ = std.fmt.bufPrint(addr.path[0 .. addr.path.len - 1], "{s}/tamamo-wm-{s}.sock", .{ dir, display }) catch return null;
-    const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-    if (linux.errno(rc) != .SUCCESS) return null;
-    const fd: i32 = @intCast(rc);
-    if (linux.errno(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un))) == .SUCCESS) return fd;
-    _ = linux.close(fd);
-    return null;
-}
-
-pub fn tell(line: []const u8) void {
-    const fd = connect() orelse return;
-    defer _ = linux.close(fd);
-    _ = linux.sendto(fd, line.ptr, line.len, linux.MSG.NOSIGNAL, null, 0);
-}
-
 fn readApps(gpa: std.mem.Allocator) void {
-    const fd = connect() orelse return;
-    defer _ = linux.close(fd);
     var buf: [16384]u8 = undefined;
-    var n: usize = 0;
-    while (n < buf.len) {
-        var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-        if (linux.poll(&p, 1, 200) != 1) break;
-        const rc = linux.read(fd, buf[n..].ptr, buf.len - n);
-        if (linux.errno(rc) != .SUCCESS or rc == 0) break;
-        n += rc;
-        if (std.mem.endsWith(u8, buf[0..n], "\n\n")) break;
-    }
-    var lines = std.mem.splitScalar(u8, buf[0..n], '\n');
+    var lines = std.mem.splitScalar(u8, link.readOnce(&buf), '\n');
     while (lines.next()) |line| {
-        if (line.len == 0 or !std.ascii.isDigit(line[0])) continue;
-        var it = std.mem.splitScalar(u8, line, '\t');
-        for (0..8) |_| _ = it.next();
-        const id = it.next() orelse continue;
+        const got = link.State.read(line) catch continue;
+        if (got != .window) continue;
+        const id = got.window.app_id;
         if (id.len == 0 or has(open_apps.items, id)) continue;
         open_apps.append(gpa, gpa.dupe(u8, id) catch continue) catch {};
     }
@@ -138,13 +108,13 @@ fn store(gpa: std.mem.Allocator) void {
     const now = config.merge(shared.Settings, base, mine, shared.load(tmp.allocator(), dvui.io));
     shared.save(tmp.allocator(), dvui.io, now) catch return run.say("設定を保存できませんでした");
     base = mine;
-    tell("ring 0\n");
+    link.tell(.@"reload-ring");
 }
 
 pub fn leave() void {
     if (!learning) return;
     learning = false;
-    tell("rest 0\n");
+    link.tell(.{ .@"pause-ring" = false });
 }
 
 fn onEvent(_: ?*anyopaque, event: [*c]sdl.SDL_Event) callconv(.c) bool {
@@ -285,7 +255,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
     if (dvui.button(@src(), if (learning) "使いたいボタンかキーを押してください(やめるにはここを押す)" else "足す", .{ .draw_focus = false }, .{ .margin = .{ .y = 6 }, .style = if (learning) .highlight else .control })) {
         if (learning) leave() else {
-            tell("rest 1\n");
+            link.tell(.{ .@"pause-ring" = true });
             learned.store(0, .release);
             @atomicStore(bool, &learning, true, .release);
         }

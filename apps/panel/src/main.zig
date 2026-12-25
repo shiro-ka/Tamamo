@@ -2,6 +2,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
 const layer = @import("tamamo_wl");
+const link = @import("tamamo_link");
 const icons = @import("icons.zig");
 const pins = @import("pins.zig");
 const popup = @import("popup.zig");
@@ -170,7 +171,7 @@ const Want = union(enum) {
     quitting: usize,
 };
 
-const RingAt = struct { seq: i32, bar: usize, x: i32, y: i32, grab: bool };
+const RingAt = struct { seq: u32, bar: usize, x: i32, y: i32, grab: bool };
 
 var ring_now: ?RingAt = null;
 var ring_born: i128 = 0;
@@ -235,7 +236,6 @@ var timer_ghost: ?*popup.Popup = null;
 var ghost_frames: u32 = 0;
 var ghost_until: i128 = 0;
 
-const tab_h = 30;
 const tab_pull = 8;
 var tab_press: ?struct { id: u32, at: dvui.Point.Physical } = null;
 const TabBar = struct { p: *popup.Popup, bar: usize, x: i32, y: i32, w: u32 };
@@ -1174,11 +1174,11 @@ fn tooltipFrame(t: *const Tooltip, wins: *layer.Windows) void {
     }
 }
 
-const arrange_pictures = [_]struct { []const u8, []const [4]f32 }{
-    .{ "左右に2つ", &.{ .{ 0, 0, 0.5, 1 }, .{ 0.5, 0, 0.5, 1 } } },
-    .{ "1つを大きく", &.{ .{ 0, 0, 0.6, 1 }, .{ 0.6, 0, 0.4, 0.5 }, .{ 0.6, 0.5, 0.4, 0.5 } } },
-    .{ "3つ並べる", &.{ .{ 0, 0, 1.0 / 3.0, 1 }, .{ 1.0 / 3.0, 0, 1.0 / 3.0, 1 }, .{ 2.0 / 3.0, 0, 1.0 / 3.0, 1 } } },
-    .{ "4つに分ける", &.{ .{ 0, 0, 0.5, 0.5 }, .{ 0.5, 0, 0.5, 0.5 }, .{ 0, 0.5, 0.5, 0.5 }, .{ 0.5, 0.5, 0.5, 0.5 } } },
+const arrange_pictures = [_]struct { []const u8, []const [4]f32, link.Shape }{
+    .{ "左右に2つ", &.{ .{ 0, 0, 0.5, 1 }, .{ 0.5, 0, 0.5, 1 } }, .two },
+    .{ "1つを大きく", &.{ .{ 0, 0, 0.6, 1 }, .{ 0.6, 0, 0.4, 0.5 }, .{ 0.6, 0.5, 0.4, 0.5 } }, .main },
+    .{ "3つ並べる", &.{ .{ 0, 0, 1.0 / 3.0, 1 }, .{ 1.0 / 3.0, 0, 1.0 / 3.0, 1 }, .{ 2.0 / 3.0, 0, 1.0 / 3.0, 1 } }, .three },
+    .{ "4つに分ける", &.{ .{ 0, 0, 0.5, 0.5 }, .{ 0.5, 0, 0.5, 0.5 }, .{ 0, 0.5, 0.5, 0.5 }, .{ 0.5, 0.5, 0.5, 0.5 } }, .four },
 };
 
 fn picture(r: dvui.Rect.Physical, spots: []const [4]f32, space: f32, color: dvui.Color) void {
@@ -1232,7 +1232,7 @@ fn arrangeFrame(wins: *layer.Windows, bi: usize) bool {
             bw.deinit();
             if (click) {
                 const o = bars[bi].bounds;
-                wins.arrange(@intCast(i), o.x + @divTrunc(o.w, 2), o.y + @divTrunc(o.h, 2));
+                wins.send(.{ .arrange = .{ .shape = it[2], .x = o.x + @divTrunc(o.w, 2), .y = o.y + @divTrunc(o.h, 2) } });
                 keep = false;
             }
         }
@@ -1489,13 +1489,14 @@ const switch_rows = 10;
 
 fn switcherFrame(wins: *layer.Windows) void {
     const sw = &wins.switcher;
-    if (sw.n == 0) return;
+    const ids = sw.ids.items();
+    if (ids.len == 0) return;
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card), .min_size_content = .{ .w = 480 }, .max_size_content = .{ .w = 480, .h = 10000 } });
     defer box.deinit();
-    const first = @min(sw.at -| (switch_rows / 2), sw.n -| switch_rows);
-    for (sw.ids[first..@min(sw.n, first + switch_rows)], first..) |id, i| {
+    const first = @min(sw.at -| (switch_rows / 2), ids.len -| switch_rows);
+    for (ids[first..@min(ids.len, first + switch_rows)], first..) |id, i| {
         const w = wins.withId(id) orelse continue;
         const on = i == sw.at;
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = on, .style = if (on) .highlight else .window, .corners = .all(tamamo_theme.current.radius.control), .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 } });
@@ -1511,7 +1512,7 @@ fn switcherFrame(wins: *layer.Windows) void {
 
 const RingLook = struct { label: []const u8, icon: []const u8 };
 
-fn ringLook(item: layer.Ring.Item) ?RingLook {
+fn ringLook(item: link.Item) ?RingLook {
     const e = dvui.entypo;
     return switch (item) {
         .none => null,
@@ -1859,7 +1860,7 @@ fn syncTabs(shell: *layer.Shell, wins: *layer.Windows) void {
         if (i < tab_n) {
             const b = &tab_bars[i];
             if (b.bar == bar) {
-                if (b.x != t.x or b.y != t.y or b.w != t.w) b.p.surf.place(t.x - o.x, t.y - o.y, t.w, tab_h);
+                if (b.x != t.x or b.y != t.y or b.w != t.w) b.p.surf.place(t.x - o.x, t.y - o.y, t.w, link.tab_height);
                 b.x = t.x;
                 b.y = t.y;
                 b.w = t.w;
@@ -1874,7 +1875,7 @@ fn syncTabs(shell: *layer.Shell, wins: *layer.Windows) void {
             .output = bars[bar].output,
             .anchor = A.top | A.left,
             .width = t.w,
-            .height = tab_h,
+            .height = link.tab_height,
             .margin = .{ t.y - o.y, 0, 0, t.x - o.x },
         }, &wakeLoop, true, 200 + i) orelse return;
         tab_bars[tab_n] = .{ .p = p, .bar = bar, .x = t.x, .y = t.y, .w = t.w };
@@ -1883,23 +1884,24 @@ fn syncTabs(shell: *layer.Shell, wins: *layer.Windows) void {
     if (tab_n > wins.tabs_n) dropTabs(wins.tabs_n);
 }
 
-fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
-    if (t.n == 0) return;
-    const active = std.mem.indexOfScalar(u32, t.ids[0..t.n], t.at) orelse 0;
+fn tabsFrame(wins: *layer.Windows, t: *const link.Tabs) void {
+    const ids = t.ids.items();
+    if (ids.len == 0) return;
+    const active = std.mem.indexOfScalar(u32, ids, t.active) orelse 0;
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .mouse or e.evt.mouse.action != .wheel_y) continue;
-        const next = if (e.evt.mouse.action.wheel_y > 0) active -| 1 else @min(active + 1, t.n - 1);
-        if (next != active) if (wins.withId(t.ids[next])) |w| w.activate();
+        const next = if (e.evt.mouse.action.wheel_y > 0) active -| 1 else @min(active + 1, ids.len - 1);
+        if (next != active) if (wins.withId(ids[next])) |w| w.activate();
         e.handled = true;
     }
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer line.deinit();
     const space = 4;
-    const each = @min(240, (@as(f32, @floatFromInt(t.w)) - space * @as(f32, @floatFromInt(t.n - 1))) / @as(f32, @floatFromInt(t.n)));
-    for (t.ids[0..t.n], 0..) |id, i| {
+    const each = @min(240, (@as(f32, @floatFromInt(t.w)) - space * @as(f32, @floatFromInt(ids.len - 1))) / @as(f32, @floatFromInt(ids.len)));
+    for (ids, 0..) |id, i| {
         const w = wins.withId(id) orelse continue;
         const on = i == active;
-        var tab = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .rect = .{ .x = @as(f32, @floatFromInt(i)) * (each + space), .w = each, .h = tab_h }, .background = true, .style = if (on) .highlight else .control, .corners = .all(@min(wins.corner, tab_h / 2)) });
+        var tab = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = id, .rect = .{ .x = @as(f32, @floatFromInt(i)) * (each + space), .w = each, .h = link.tab_height }, .background = true, .style = if (on) .highlight else .control, .corners = .all(@min(wins.corner, link.tab_height / 2)) });
         defer tab.deinit();
         for (dvui.events()) |*e| {
             if (e.handled or e.evt != .mouse) continue;
@@ -1909,7 +1911,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
                 tab_press = null;
                 dvui.captureMouse(null, e.num);
                 e.handled = true;
-                w.pull();
+                w.drag();
                 continue;
             };
             if (m.action != .press or !tab.data().borderRectScale().r.contains(m.p)) continue;
@@ -1920,7 +1922,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
         }
         if (each >= 90 and dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(tamamo_theme.current.space.part + 1), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) w.close();
         var bw: dvui.ButtonWidget = undefined;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .both, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 8, .w = 4 }, .corners = .all(@min(wins.corner, tab_h / 2)) });
+        bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .both, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 8, .w = 4 }, .corners = .all(@min(wins.corner, link.tab_height / 2)) });
         bw.processEvents();
         bw.drawBackground();
         {
@@ -1939,7 +1941,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
     }
 }
 
-fn followRing(r: layer.Ring) void {
+fn followRing(r: link.Ring) void {
     if (r.open) {
         if (ring_now) |now| if (now.seq == r.seq) return;
         ring_now = .{ .seq = r.seq, .bar = barAt(r.x, r.y), .x = r.x, .y = r.y, .grab = r.grab };
@@ -1967,12 +1969,12 @@ fn progress(since: i128, ms: i32) f32 {
 fn answer(wins: *layer.Windows) void {
     if (wins.ring) |r| followRing(r) else ring_now = null;
     ask_bar = barAt(wins.ask.x, wins.ask.y);
-    if (wins.switcher.n == 0) {
+    if (wins.switcher.ids.n == 0) {
         switch_since = 0;
         switch_bar = null;
     } else if (switch_since == 0) switch_since = nowNs();
-    if (!wins.ask.waiting) return;
-    wins.ask.waiting = false;
+    if (!wins.ask_waiting) return;
+    wins.ask_waiting = false;
     if (wins.ask.kind == .clipboard) {
         const shown_now = clip_bar != null;
         menu = null;
@@ -2027,7 +2029,7 @@ fn reap(child: std.process.Child) void {
 fn finishQuit(wins: *layer.Windows, i: usize) void {
     const it = power_items[i];
     quitting = null;
-    if (wins.remote != null and std.mem.eql(u8, it.verb, "logout")) return wins.leave();
+    if (wins.remote != null and std.mem.eql(u8, it.verb, "logout")) return wins.send(.logout);
     var buf: [64]u8 = undefined;
     const exec = std.fmt.bufPrint(&buf, "/usr/libexec/tamamo-key {s}", .{it.verb}) catch return;
     pins.launch(io, .{ .id = "tamamo-key", .path = "", .exec = exec });
@@ -2481,7 +2483,7 @@ pub fn main(init: std.process.Init) !void {
             set = next.settings;
             const dressed = tamamo_theme.reread(gpa, io) catch false;
             if (dressed) {
-                wins.reload();
+                wins.send(.@"reload-windows");
                 power_icon = null;
                 cards_gen -%= 1;
             }
@@ -2678,7 +2680,7 @@ pub fn main(init: std.process.Init) !void {
         answer(&wins);
         if (c.SDL_HasEvents(c.SDL_EVENT_DISPLAY_FIRST, c.SDL_EVENT_DISPLAY_LAST)) continue;
         const had = tab_n;
-        if (clips) |k| if (k.takePlaced() and clip_set.paste_on_pick) wins.paste();
+        if (clips) |k| if (k.takePlaced() and clip_set.paste_on_pick) wins.send(.paste);
         syncTabs(&shell, &wins);
         const had_timer = timer_win != null;
         syncTimer(&shell, &wins);

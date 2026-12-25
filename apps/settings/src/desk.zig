@@ -4,7 +4,7 @@ const desktop = @import("tamamo_desktop");
 const config = @import("tamamo_config");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
-const ring = @import("ring.zig");
+const link = @import("tamamo_link");
 
 var set: ?desktop.Settings = null;
 var base: desktop.Settings = .{};
@@ -118,7 +118,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (w.motion != .off and size("動く時間(ミリ秒)", 16, &w.glide_ms, 50, 500)) moved = true;
     if (moved) {
         store(gpa);
-        ring.tell("look 0\n");
+        link.tell(.@"reload-windows");
     }
 
     const t = &set.?.timer;

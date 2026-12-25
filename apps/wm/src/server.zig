@@ -1,5 +1,6 @@
 const std = @import("std");
 const linux = std.os.linux;
+const link = @import("tamamo_link");
 
 const max_clients = 16;
 
@@ -16,12 +17,7 @@ pub const Server = struct {
     tried: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, dir: ?[*:0]const u8, display: ?[*:0]const u8) Server {
-        var self: Server = .{ .gpa = gpa, .fd = -1, .addr = .{ .path = @splat(0) } };
-        const folder = dir orelse return self;
-        _ = std.fmt.bufPrint(self.addr.path[0 .. self.addr.path.len - 1], "{s}/tamamo-wm-{s}.sock", .{ folder, display orelse "wayland-0" }) catch {
-            self.addr.path = @splat(0);
-        };
-        return self;
+        return .{ .gpa = gpa, .fd = -1, .addr = link.address(dir, display orelse "wayland-0") orelse .{ .path = @splat(0) } };
     }
 
     pub fn start(self: *Server) void {

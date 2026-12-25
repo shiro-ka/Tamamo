@@ -1,21 +1,8 @@
 const std = @import("std");
 const config = @import("tamamo_config");
+const link = @import("tamamo_link");
 
-pub const Item = enum {
-    none,
-    copy,
-    paste,
-    cut,
-    undo,
-    screenshot,
-    close,
-    mute,
-    launcher,
-    clipboard,
-    move,
-
-    pub const old_names = .{.{ "history", "clipboard" }};
-};
+pub const Item = link.Item;
 pub const Mod = enum { shift, ctrl, alt, super };
 pub const Trigger = struct { both: bool = false, button: ?u32 = null, key: ?u32 = null, mods: []const Mod = &.{} };
 

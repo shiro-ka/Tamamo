@@ -5,7 +5,7 @@ const run = @import("run.zig");
 const ui = @import("ui.zig");
 const kde_screens = @import("kde_screens.zig");
 const config = @import("tamamo_config");
-const tell = @import("ring.zig").tell;
+const link = @import("tamamo_link");
 
 const linux = std.os.linux;
 
@@ -283,8 +283,8 @@ pub fn hold(gpa: std.mem.Allocator, args: []const []const u8) !void {
         if (rc == 1 and linux.read(0, &b, 1) == 1 and b[0] == 'k') return;
         break;
     }
-    tell("screens 1\n");
-    defer tell("screens 0\n");
+    link.tell(.{ .@"pause-screens" = true });
+    defer link.tell(.{ .@"pause-screens" = false });
     var ar: std.heap.ArenaAllocator = .init(gpa);
     defer ar.deinit();
     const a = ar.allocator();
@@ -528,7 +528,7 @@ fn tried(ok: bool) void {
     defer applying.store(false, .release);
     if (!ok) {
         tellGuard('k');
-        return tell("screens 0\n");
+        return link.tell(.{ .@"pause-screens" = false });
     }
     trying_until = run.nowNs() + 15 * std.time.ns_per_s;
     edited = false;
@@ -589,7 +589,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
                 var ar: std.heap.ArenaAllocator = .init(gpa);
                 defer ar.deinit();
                 save(ar.allocator(), dvui.io) catch |err| run.say(@errorName(err));
-                tell("screens 0\n");
+                link.tell(.{ .@"pause-screens" = false });
                 seen = 0;
             }
             if (dvui.button(@src(), "元に戻す", .{}, .{ .style = .window })) undo();
@@ -631,7 +631,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
         defer line.deinit();
         if (dvui.button(@src(), "適用", .{}, .{ .style = .highlight })) {
             if (argvFor(dvui.currentWindow().arena(), screens)) |argv| {
-                tell("screens 1\n");
+                link.tell(.{ .@"pause-screens" = true });
                 applying.store(true, .release);
                 startGuard();
                 run.steps(&.{.{ .argv = argv, .tries = 5 }}, &tried);

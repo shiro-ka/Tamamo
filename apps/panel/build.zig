@@ -7,6 +7,7 @@ pub fn build(b: *std.Build) void {
     const dvui_dep = b.dependency("dvui", .{ .target = target, .optimize = optimize, .backend = .sdl3 });
     const dvui_mod = dvui_dep.module("dvui_sdl3");
     @import("tamamo_dvui").patch(b, dvui_dep, dvui_mod);
+    const link_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_link", .{}).path("src/link.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const config_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_config", .{}).path("src/config.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const theme_mod = b.createModule(.{
         .root_source_file = b.dependency("tamamo_theme", .{}).path("src/theme.zig"),
@@ -16,6 +17,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.dependency("tamamo_wl", .{}).path("src/layer.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "tamamo_link", .module = link_mod }},
     });
 
     const exe = b.addExecutable(.{
@@ -30,6 +32,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "tamamo_theme", .module = theme_mod },
                 .{ .name = "tamamo_config", .module = config_mod },
                 .{ .name = "tamamo_wl", .module = wl_mod },
+                .{ .name = "tamamo_link", .module = link_mod },
                 .{ .name = "tamamo_secret", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_secret", .{}).path("src/secret.zig"), .target = target, .optimize = optimize }) },
                 .{ .name = "tamamo_desktop", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
             },

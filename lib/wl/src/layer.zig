@@ -1,4 +1,5 @@
 const std = @import("std");
+const link = @import("tamamo_link");
 
 pub const Interface = extern struct {
     name: [*:0]const u8,
@@ -551,21 +552,21 @@ pub const Window = struct {
     }
 
     pub fn activate(self: *Window) void {
-        if (self.proxy == null) return self.owner.command("activate", self.id);
+        if (self.proxy == null) return self.owner.send(.{ .activate = self.id });
         self.setState(0x1 | 0x2, 0x1);
     }
 
-    pub fn pull(self: *Window) void {
-        if (self.proxy == null) self.owner.command("pull", self.id);
+    pub fn drag(self: *Window) void {
+        if (self.proxy == null) self.owner.send(.{ .drag = self.id });
     }
 
     pub fn minimize(self: *Window) void {
-        if (self.proxy == null) return self.owner.command("minimize", self.id);
+        if (self.proxy == null) return self.owner.send(.{ .minimize = self.id });
         self.setState(0x2, 0x2);
     }
 
     pub fn close(self: *Window) void {
-        const proxy = self.proxy orelse return self.owner.command("close", self.id);
+        const proxy = self.proxy orelse return self.owner.send(.{ .close = self.id });
         var args = [_]Arg{.{ .u = 0 }};
         _ = wl.marshal(proxy, 4, null, self.owner.version, 0, &args);
     }
@@ -632,10 +633,11 @@ pub const Windows = struct {
     vd: ?*Proxy = null,
     wake: ?*const fn () void = null,
     remote: ?*Remote = null,
-    ask: Ask = .{},
-    switcher: Switcher = .{},
-    ring: ?Ring = null,
-    tabs: [max_tabs]Tabs = undefined,
+    ask: link.Ask = .{},
+    ask_waiting: bool = false,
+    switcher: link.Switcher = .{},
+    ring: ?link.Ring = null,
+    tabs: [max_tabs]link.Tabs = undefined,
     tabs_n: usize = 0,
     corner: f32 = 6,
     online: bool = false,
@@ -736,20 +738,10 @@ pub const Windows = struct {
         return true;
     }
 
-    pub fn arrange(self: *Windows, shape: u32, x: i32, y: i32) void {
-        var buf: [64]u8 = undefined;
-        self.send(std.fmt.bufPrint(&buf, "arrange {d} {d} {d}\n", .{ shape, x, y }) catch return);
-    }
-
-    fn command(self: *Windows, verb: []const u8, id: u32) void {
-        var buf: [64]u8 = undefined;
-        self.send(std.fmt.bufPrint(&buf, "{s} {d}\n", .{ verb, id }) catch return);
-    }
-
-    fn send(self: *Windows, line: []const u8) void {
+    pub fn send(self: *Windows, order: link.Order) void {
         const r = self.remote orelse return;
         const fd = r.fd.load(.acquire);
-        if (fd >= 0) _ = linux.sendto(fd, line.ptr, line.len, linux.MSG.NOSIGNAL, null, 0);
+        if (fd >= 0) link.send(fd, order);
     }
 
     pub fn pull(self: *Windows) void {
@@ -758,7 +750,7 @@ pub const Windows = struct {
         r.lock();
         defer r.unlock();
         for (self.list.items) |w| w.seen = false;
-        self.switcher.n = 0;
+        self.switcher = .{};
         self.online = r.latest.items.len > 0;
         if (!self.online) self.ask_seen = false;
         self.ring = null;
@@ -778,107 +770,48 @@ pub const Windows = struct {
         self.changed = true;
     }
 
-    pub fn leave(self: *Windows) void {
-        self.command("exit", 0);
-    }
-
-    pub fn reload(self: *Windows) void {
-        self.send("look 0\n");
-    }
-
-    pub fn paste(self: *Windows) void {
-        self.command("paste", 0);
-    }
-
-    fn applyTabs(self: *Windows, line: []const u8) !void {
-        if (self.tabs_n == max_tabs) return;
-        var it = std.mem.splitScalar(u8, line, '\t');
-        _ = it.first();
-        var n: [3]i32 = undefined;
-        for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
-        var t: Tabs = .{ .x = n[0], .y = n[1], .w = @intCast(@max(1, n[2])), .at = try std.fmt.parseInt(u32, it.next() orelse return error.Short, 10) };
-        while (it.next()) |text| {
-            if (t.n == t.ids.len) break;
-            t.ids[t.n] = try std.fmt.parseInt(u32, text, 10);
-            t.n += 1;
-        }
-        self.tabs[self.tabs_n] = t;
-        self.tabs_n += 1;
-    }
-
-    fn applyRing(self: *Windows, line: []const u8) !void {
-        var it = std.mem.splitScalar(u8, line, '\t');
-        _ = it.first();
-        var n: [9]i32 = undefined;
-        for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
-        var r: Ring = .{ .seq = n[0], .x = n[1], .y = n[2], .at = if (n[3] >= 0 and n[3] < 8) @intCast(n[3]) else null, .grab = n[4] != 0, .open = n[5] != 0, .appear = n[6], .fade = n[7], .linger = n[8] };
-        for (&r.items) |*x| x.* = std.meta.stringToEnum(Ring.Item, it.next() orelse return error.Short) orelse .none;
-        self.ring = r;
-    }
-
-    fn applyAsk(self: *Windows, line: []const u8) !void {
-        var it = std.mem.splitScalar(u8, line, '\t');
-        _ = it.first();
-        const seq = try std.fmt.parseInt(u32, it.next() orelse return error.Short, 10);
-        const kind = std.meta.stringToEnum(Ask.Kind, it.next() orelse return error.Short) orelse return error.Unknown;
-        const x = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
-        const y = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
-        const fresh = self.ask_seen and seq != self.ask.seq;
-        self.ask_seen = true;
-        self.ask = .{ .seq = seq, .kind = kind, .x = x, .y = y, .waiting = fresh or self.ask.waiting };
-    }
-
-    fn applySwitch(self: *Windows, line: []const u8) !void {
-        var it = std.mem.splitScalar(u8, line, '\t');
-        _ = it.first();
-        self.switcher.at = try std.fmt.parseInt(usize, it.next() orelse return error.Short, 10);
-        while (it.next()) |text| {
-            if (self.switcher.n == self.switcher.ids.len) break;
-            self.switcher.ids[self.switcher.n] = try std.fmt.parseInt(u32, text, 10);
-            self.switcher.n += 1;
-        }
-    }
-
     pub fn withId(self: *const Windows, id: u32) ?*Window {
         for (self.list.items) |w| if (w.id == id) return w;
         return null;
     }
 
     fn applyLine(self: *Windows, line: []const u8) !void {
-        if (std.mem.startsWith(u8, line, "ask\t")) return self.applyAsk(line);
-        if (std.mem.startsWith(u8, line, "look\t")) {
-            self.corner = @floatFromInt(try std.fmt.parseInt(u16, line[5..], 10));
-            return;
+        if (line.len == 0) return;
+        switch (try link.State.read(line)) {
+            .ask => |a| {
+                const fresh = self.ask_seen and a.seq != self.ask.seq;
+                self.ask_seen = true;
+                self.ask = a;
+                self.ask_waiting = fresh or self.ask_waiting;
+            },
+            .corner => |v| self.corner = @floatFromInt(v),
+            .tabs => |t| if (self.tabs_n < max_tabs) {
+                self.tabs[self.tabs_n] = t;
+                self.tabs_n += 1;
+            },
+            .ring => |r| self.ring = r,
+            .switcher => |v| self.switcher = v,
+            .window => |v| {
+                const w = self.withId(v.id) orelse blk: {
+                    const x = try self.gpa.create(Window);
+                    errdefer self.gpa.destroy(x);
+                    x.* = .{ .owner = self, .proxy = null, .id = v.id };
+                    _ = std.fmt.bufPrint(&x.uuid, "{d}", .{v.id}) catch {};
+                    try self.list.append(self.gpa, x);
+                    break :blk x;
+                };
+                w.seen = true;
+                w.flags = @intFromBool(v.focused);
+                w.here = v.here;
+                w.minimized = v.minimized;
+                w.x = v.x;
+                w.y = v.y;
+                w.w = v.w;
+                w.h = v.h;
+                copySlice(&w.app_id, v.app_id);
+                copySlice(&w.title, v.title);
+            },
         }
-        if (std.mem.startsWith(u8, line, "tabs\t")) return self.applyTabs(line);
-        if (std.mem.startsWith(u8, line, "ring\t")) return self.applyRing(line);
-        if (std.mem.startsWith(u8, line, "switch\t")) return self.applySwitch(line);
-        var it = std.mem.splitScalar(u8, line, '\t');
-        var n: [8]i32 = undefined;
-        for (&n) |*v| v.* = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
-        const app_id = it.next() orelse return error.Short;
-        const title = it.rest();
-        const id: u32 = @intCast(n[0]);
-        const w = for (self.list.items) |x| {
-            if (x.id == id) break x;
-        } else blk: {
-            const x = try self.gpa.create(Window);
-            errdefer self.gpa.destroy(x);
-            x.* = .{ .owner = self, .proxy = null, .id = id };
-            _ = std.fmt.bufPrint(&x.uuid, "{d}", .{id}) catch {};
-            try self.list.append(self.gpa, x);
-            break :blk x;
-        };
-        w.seen = true;
-        w.flags = @intFromBool(n[1] != 0);
-        w.here = n[2] != 0;
-        w.minimized = n[3] != 0;
-        w.x = n[4];
-        w.y = n[5];
-        w.w = @intCast(@max(0, n[6]));
-        w.h = @intCast(@max(0, n[7]));
-        copySlice(&w.app_id, app_id);
-        copySlice(&w.title, title);
     }
 
     pub fn connect(self: *Windows, shell: *Shell) bool {
@@ -991,34 +924,6 @@ fn copySlice(dst: []u8, src: []const u8) void {
 }
 
 pub const max_tabs = 16;
-pub const Tabs = struct { x: i32, y: i32, w: u32, at: u32, ids: [32]u32 = undefined, n: usize = 0 };
-
-pub const Ring = struct {
-    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, clipboard, move };
-
-    seq: i32,
-    x: i32,
-    y: i32,
-    at: ?usize,
-    grab: bool,
-    open: bool,
-    appear: i32,
-    fade: i32,
-    linger: i32,
-    items: [8]Item = @splat(.none),
-};
-
-pub const Switcher = struct { ids: [32]u32 = undefined, n: usize = 0, at: usize = 0 };
-
-pub const Ask = struct {
-    pub const Kind = enum { launcher, power, clipboard };
-
-    seq: u32 = 0,
-    kind: Kind = .launcher,
-    x: i32 = 0,
-    y: i32 = 0,
-    waiting: bool = false,
-};
 
 const Remote = struct {
     gpa: std.mem.Allocator,
@@ -1036,22 +941,9 @@ const Remote = struct {
         _ = std.c.pthread_mutex_unlock(&self.mutex);
     }
 
-    fn open() ?i32 {
-        const dir = std.c.getenv("XDG_RUNTIME_DIR") orelse return null;
-        const display = std.c.getenv("WAYLAND_DISPLAY") orelse return null;
-        var addr: linux.sockaddr.un = .{ .path = @splat(0) };
-        _ = std.fmt.bufPrint(addr.path[0 .. addr.path.len - 1], "{s}/tamamo-wm-{s}.sock", .{ dir, display }) catch return null;
-        const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-        if (linux.errno(rc) != .SUCCESS) return null;
-        const fd: i32 = @intCast(rc);
-        if (linux.errno(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un))) == .SUCCESS) return fd;
-        _ = linux.close(fd);
-        return null;
-    }
-
     fn run(self: *Remote) void {
         while (true) {
-            if (open()) |fd| {
+            if (link.connect()) |fd| {
                 self.fd.store(fd, .release);
                 self.listen(fd) catch {};
                 self.fd.store(-1, .release);
@@ -1075,17 +967,12 @@ const Remote = struct {
                 else => return,
             }
             try text.appendSlice(self.gpa, buf[0..rc]);
-            while (snapshotEnd(text.items)) |end| {
+            while (link.stateEnd(text.items)) |end| {
                 self.accept(text.items[0..end]);
                 std.mem.copyForwards(u8, text.items, text.items[end..]);
                 text.shrinkRetainingCapacity(text.items.len - end);
             }
         }
-    }
-
-    fn snapshotEnd(text: []const u8) ?usize {
-        if (text.len > 0 and text[0] == '\n') return 1;
-        return if (std.mem.indexOf(u8, text, "\n\n")) |i| i + 2 else null;
     }
 
     fn accept(self: *Remote, text: []const u8) void {
