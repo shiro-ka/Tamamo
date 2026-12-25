@@ -14,7 +14,6 @@ fn wakeLoop() void {
     _ = c.SDL_PushEvent(&e);
 }
 
-
 const GL_COLOR_BUFFER_BIT = 0x4000;
 const GL_DEPTH_BUFFER_BIT = 0x0100;
 const GL_DEPTH_TEST = 0x0B71;
@@ -241,9 +240,9 @@ fn upload(verts: []const Vertex) Mesh {
 fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) [16]f32 {
     const f = 1.0 / @tan(fovy / 2.0);
     return .{
-        f / aspect, 0, 0,                                 0,
-        0,          f, 0,                                 0,
-        0,          0, (far + near) / (near - far),       -1,
+        f / aspect, 0, 0,                               0,
+        0,          f, 0,                               0,
+        0,          0, (far + near) / (near - far),     -1,
         0,          0, 2.0 * far * near / (near - far), 0,
     };
 }
@@ -296,7 +295,7 @@ const Fish = struct {
         self.pos[0] += @cos(self.heading) * self.speed * dt;
         self.pos[2] += @sin(self.heading) * self.speed * dt;
         self.pos[1] += std.math.clamp(self.target[1] - self.pos[1], -0.2, 0.2) * dt;
-        self.phase += dt * (3.0 + self.speed * 6.0);
+        self.phase = @mod(self.phase + dt * (3.0 + self.speed * 6.0), std.math.tau);
     }
 };
 
@@ -341,6 +340,7 @@ const max_walls = 8;
 const Wall = struct {
     win: *c.SDL_Window,
     surf: ?layer.Surface = null,
+    drawn_at: u64 = 0,
     rect: visible.Rect,
     shown: Shown = .{},
     full: bool = true,
@@ -551,6 +551,7 @@ pub fn main(init: std.process.Init) !void {
     const cam = [3]f32{ 0.0, 0.5, 9.0 };
 
     const frame_ns: u64 = 1_000_000_000 / fps;
+    const stats = std.c.getenv("TANK_DEBUG") != null;
     var flags: Flags = .{};
     var last = c.SDL_GetTicksNS();
     var next_frame = last;
@@ -564,6 +565,7 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("始めた: {s}{s}・画面 {d} 枚・目標 {d}fps・魚 {d} 匹・魚1匹 {d} 三角形\n", .{ if (as_wall) "壁紙" else "ウィンドウ", if (tracking) "(ウィンドウの位置を見る)" else "", walls.len, fps, fish_count, @divExact(fish_mesh.count, 3) });
     printWalls(&walls);
 
+    var drawn_at = last;
     while (flags.running) {
         if (watcher) |w| if (w.take()) {
             water = waterColor(gpa, init.io) catch water;
@@ -629,7 +631,7 @@ pub fn main(init: std.process.Init) !void {
         const base = mul(perspective(0.9, span_aspect, 0.1, 60.0), translateZ(cam[2], cam[1]));
 
         for (walls.slice()) |*wall| {
-            if (wall.surf != null and !wall.ready) continue;
+            if (wall.surf) |*s| if (!wall.ready or (s.frame != null and now - wall.drawn_at < std.time.ns_per_s)) continue;
             const whole = wall.full or !tracking;
             if (!whole and wall.shown.len == 0) continue;
             wall.full = false;
@@ -674,12 +676,16 @@ pub fn main(init: std.process.Init) !void {
                     gl.glDrawArrays(GL_TRIANGLES, 0, fish_mesh.count);
                 }
             }
+            const late = if (wall.surf) |*s| s.frame != null else false;
+            if (wall.surf) |*s| s.askFrame();
             _ = c.SDL_GL_SwapWindow(wall.win);
+            wall.drawn_at = now;
+            if (!late) drawn_at = now;
         }
-        stat_frames += 1;
+        if (drawn_at == now) stat_frames += 1;
 
         const after = c.SDL_GetTicksNS();
-        if (after - stat_start >= 5_000_000_000) {
+        if (stats and after - stat_start >= 5_000_000_000) {
             const wall_ns = after - stat_start;
             const cpu = cpuNs();
             const cpu_pct = @as(f64, @floatFromInt(cpu - stat_cpu)) / @as(f64, @floatFromInt(wall_ns)) * 100.0;
@@ -699,7 +705,7 @@ pub fn main(init: std.process.Init) !void {
             stat_paused_ns = 0;
         }
 
-        next_frame += frame_ns;
+        next_frame += if (after - drawn_at > std.time.ns_per_s) std.time.ns_per_s / 4 else frame_ns;
         if (next_frame > after) {
             c.SDL_DelayPrecise(next_frame - after);
         } else {
