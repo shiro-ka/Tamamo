@@ -32,6 +32,7 @@ const tab_bar = 34;
 const tab_space = 4;
 const tab_most = 240;
 const grab_least = 12;
+const rise = 28;
 const carry_least = 40;
 const edge_reach = 16;
 const least = [2]i32{ 400, 240 };
@@ -214,6 +215,8 @@ const Window = struct {
     float_known: bool = false,
     resized: bool = false,
     proposed: ?[2]i32 = null,
+    entering: bool = true,
+    rising: bool = false,
     told_tiled: ?bool = null,
     told_max: bool = false,
     told_full: bool = false,
@@ -2710,6 +2713,7 @@ fn render() void {
     for (windows.items) |w| if (!w.visible) {
         w.obj.hide();
         w.at = null;
+        w.entering = true;
     };
     while (grips.items.len > grip_n) {
         const g = grips.pop().?;
@@ -2818,7 +2822,18 @@ fn show(o: *Output, w: *Window) void {
 
 fn glide(o: *Output, w: *Window) Rect {
     var r = w.rect;
-    var may = glide_ms > 0 and w.at != null and w.at_on == o and w.isTiled() and !w.maximized and !w.fullscreen;
+    if (w.entering) {
+        w.entering = false;
+        const tabbed = if (w.space.tiles.find(w)) |n| n.kind.leaf.tabs else false;
+        w.rising = glide_ms > 0 and w.at == null and !w.fullscreen and !tabbed;
+        if (w.rising) {
+            w.at = r;
+            w.at.?.y += rise;
+            w.goal = .{};
+            w.at_on = o;
+        }
+    }
+    var may = glide_ms > 0 and w.at != null and w.at_on == o and !w.fullscreen and (w.rising or w.isTiled() and !w.maximized);
     for (seats.items) |s| if (s.op) |op| {
         if (op.kind == .resize) may = false;
         if (op.kind == .move and op.win == w and w.isTiled() and !op.still()) {
@@ -2840,7 +2855,10 @@ fn glide(o: *Output, w: *Window) Rect {
     if (!may) w.since = 0;
     if (w.since != 0) {
         const part = @as(f32, @floatFromInt(now - w.since)) / (@as(f32, @floatFromInt(glide_ms)) * std.time.ns_per_ms);
-        if (part >= 1) w.since = 0 else {
+        if (part >= 1) {
+            w.since = 0;
+            w.rising = false;
+        } else {
             const left = 1 - part;
             const done = 1 - left * left * left;
             r = .{ .x = between(w.from.x, r.x, done), .y = between(w.from.y, r.y, done), .w = between(w.from.w, r.w, done), .h = between(w.from.h, r.h, done) };

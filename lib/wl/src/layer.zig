@@ -107,6 +107,30 @@ const lock_surface_interface: Interface = .{
     .events = &[_]Message{.{ .name = "configure", .signature = "uuu", .types = &none }},
 };
 
+const fade_surface_interface: Interface = .{
+    .name = "wp_alpha_modifier_surface_v1",
+    .version = 1,
+    .method_count = 2,
+    .methods = &[_]Message{
+        .{ .name = "destroy", .signature = "", .types = &none },
+        .{ .name = "set_multiplier", .signature = "u", .types = &none },
+    },
+    .event_count = 0,
+    .events = &[_]Message{},
+};
+
+const fade_interface: Interface = .{
+    .name = "wp_alpha_modifier_v1",
+    .version = 1,
+    .method_count = 2,
+    .methods = &[_]Message{
+        .{ .name = "destroy", .signature = "", .types = &none },
+        .{ .name = "get_surface", .signature = "no", .types = &[_]?*const Interface{ &fade_surface_interface, null } },
+    },
+    .event_count = 0,
+    .events = &[_]Message{},
+};
+
 const lock_interface: Interface = .{
     .name = "ext_session_lock_v1",
     .version = 1,
@@ -249,6 +273,7 @@ pub const SurfaceOptions = struct {
     click_through: bool = false,
     margin: [4]i32 = .{ 0, 0, 0, 0 },
     keyboard: u32 = 0,
+    see_through: bool = false,
 };
 
 pub const Shell = struct {
@@ -262,6 +287,7 @@ pub const Shell = struct {
     vd_version: u32 = 0,
     river: bool = false,
     compositor: ?*Proxy = null,
+    fades: ?*Proxy = null,
 
     fn global(data: ?*anyopaque, registry: *Proxy, name: u32, iface: [*:0]const u8, version: u32) callconv(.c) void {
         const self: *Shell = @ptrCast(@alignCast(data));
@@ -269,6 +295,11 @@ pub const Shell = struct {
             const v = @min(version, 4);
             var args = [_]Arg{ .{ .u = name }, .{ .s = "wl_compositor" }, .{ .u = v }, .{ .n = 0 } };
             self.compositor = wl.marshal(registry, 0, wl.compositor_interface, v, 0, &args);
+            return;
+        }
+        if (std.mem.orderZ(u8, iface, fade_interface.name) == .eq) {
+            var args = [_]Arg{ .{ .u = name }, .{ .s = fade_interface.name }, .{ .u = 1 }, .{ .n = 0 } };
+            self.fades = wl.marshal(registry, 0, &fade_interface, 1, 0, &args);
             return;
         }
         if (std.mem.orderZ(u8, iface, desktop_management_interface.name) == .eq) {
@@ -306,22 +337,15 @@ pub const Shell = struct {
     pub fn wrap(self: *Shell, surface: *anyopaque, opts: SurfaceOptions, out: *Surface) bool {
         var args = [_]Arg{ .{ .n = 0 }, .{ .o = surface }, .{ .o = opts.output }, .{ .u = @backingInt(opts.layer) }, .{ .s = opts.namespace } };
         const ls = wl.marshal(self.shell.?, 0, &layer_surface_interface, self.shell_version, 0, &args) orelse return false;
-        out.* = .{ .proxy = ls, .surface = @ptrCast(surface), .version = self.shell_version };
+        out.* = .{ .proxy = ls, .surface = @ptrCast(surface), .version = self.shell_version, .shell = self, .margin = opts.margin };
         _ = wl.add_listener(ls, &Surface.listener, out);
         out.request(1, &.{.{ .u = opts.anchor }});
         out.request(2, &.{.{ .i = opts.exclusive }});
         out.request(0, &.{ .{ .u = opts.width }, .{ .u = opts.height } });
         if (opts.keyboard != 0) out.request(4, &.{.{ .u = opts.keyboard }});
         if (!std.mem.allEqual(i32, &opts.margin, 0)) out.request(3, &.{ .{ .i = opts.margin[0] }, .{ .i = opts.margin[1] }, .{ .i = opts.margin[2] }, .{ .i = opts.margin[3] } });
-        if (opts.click_through) if (self.compositor) |comp| {
-            var rargs = [_]Arg{.{ .n = 0 }};
-            if (wl.marshal(comp, 1, wl.region_interface, wl.get_version(comp), 0, &rargs)) |region| {
-                var sargs = [_]Arg{.{ .o = region }};
-                _ = wl.marshal(out.surface, 5, null, wl.get_version(out.surface), 0, &sargs);
-                var dargs = [_]Arg{.{ .u = 0 }};
-                _ = wl.marshal(region, 0, null, wl.get_version(region), 1, &dargs);
-            }
-        };
+        if (opts.click_through) out.letClicksThrough();
+        if (opts.see_through) out.fade(0);
         var none_args = [_]Arg{.{ .u = 0 }};
         _ = wl.marshal(out.surface, 6, null, wl.get_version(out.surface), 0, &none_args);
         _ = wl.roundtrip(self.display);
@@ -340,6 +364,40 @@ pub const Surface = struct {
     closed: bool = false,
     wake: ?*const fn () void = null,
     frame: ?*Proxy = null,
+    shell: *Shell,
+    margin: [4]i32,
+    veil: ?*Proxy = null,
+
+    pub fn letClicksThrough(self: *Surface) void {
+        const comp = self.shell.compositor orelse return;
+        var rargs = [_]Arg{.{ .n = 0 }};
+        const region = wl.marshal(comp, 1, wl.region_interface, wl.get_version(comp), 0, &rargs) orelse return;
+        var sargs = [_]Arg{.{ .o = region }};
+        _ = wl.marshal(self.surface, 5, null, wl.get_version(self.surface), 0, &sargs);
+        var dargs = [_]Arg{.{ .u = 0 }};
+        _ = wl.marshal(region, 0, null, wl.get_version(region), 1, &dargs);
+    }
+
+    pub fn fade(self: *Surface, part: f32) void {
+        const fades = self.shell.fades orelse return;
+        if (self.veil == null) {
+            var args = [_]Arg{ .{ .n = 0 }, .{ .o = self.surface } };
+            self.veil = wl.marshal(fades, 1, &fade_surface_interface, 1, 0, &args);
+        }
+        const most: f64 = std.math.maxInt(u32);
+        var args = [_]Arg{.{ .u = @intFromFloat(std.math.clamp(part, 0, 1) * most) }};
+        _ = wl.marshal(self.veil orelse return, 1, null, 1, 0, &args);
+    }
+
+    pub fn shift(self: *Surface, x: i32, y: i32) void {
+        const m = self.margin;
+        self.request(3, &.{ .{ .i = m[0] + y }, .{ .i = m[1] - x }, .{ .i = m[2] - y }, .{ .i = m[3] + x } });
+    }
+
+    pub fn commit(self: *Surface) void {
+        var args = [_]Arg{.{ .u = 0 }};
+        _ = wl.marshal(self.surface, 6, null, wl.get_version(self.surface), 0, &args);
+    }
 
     pub fn askFrame(self: *Surface) void {
         if (self.frame) |old| wl.destroy(old);
@@ -360,14 +418,12 @@ pub const Surface = struct {
     pub fn place(self: *Surface, left: i32, top: i32, w: u32, h: u32) void {
         self.request(3, &.{ .{ .i = top }, .{ .i = 0 }, .{ .i = 0 }, .{ .i = left } });
         self.request(0, &.{ .{ .u = w }, .{ .u = h } });
-        var none_args = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(self.surface, 6, null, wl.get_version(self.surface), 0, &none_args);
+        self.commit();
     }
 
     pub fn releaseKeyboard(self: *Surface) void {
         self.request(4, &.{.{ .u = 0 }});
-        var none_args = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(self.surface, 6, null, wl.get_version(self.surface), 0, &none_args);
+        self.commit();
     }
 
     fn configure(data: ?*anyopaque, _: *Proxy, serial: u32, w: u32, h: u32) callconv(.c) void {
@@ -395,6 +451,9 @@ pub const Surface = struct {
     pub fn destroy(self: *Surface) void {
         if (self.frame) |p| wl.destroy(p);
         self.frame = null;
+        var veil_args = [_]Arg{.{ .u = 0 }};
+        if (self.veil) |v| _ = wl.marshal(v, 0, null, 1, 1, &veil_args);
+        self.veil = null;
         var args = [_]Arg{.{ .u = 0 }};
         _ = wl.marshal(self.proxy, 7, null, self.version, 1, &args);
     }

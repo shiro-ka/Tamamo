@@ -112,12 +112,14 @@ pub fn frame(gpa: std.mem.Allocator) void {
         .split_largest, .tabs => ui.note("全画面や最大化のときは、いっぱいの大きさで前に出ます。", 4),
         .shrink => {},
     }
+    ui.heading("動き", 5);
     var motion: usize = @backingInt(w.motion);
-    if (ui.choose("場所が替わるとき", 15, &.{ "デスクトップの設定に合わせる", "動かす", "動かさない" }, &motion)) {
+    if (ui.choose("ふわっと動かす", 15, &.{ "KDE の設定に合わせる", "動かす", "動かさない" }, &motion)) {
         w.motion = @fromBackingInt(@intCast(motion));
         moved = true;
     }
     if (w.motion != .off and size("動く時間(ミリ秒)", 16, &w.glide_ms, 50, 500)) moved = true;
+    ui.note("ウィンドウを開くときと場所が替わるとき、起動メニューや通知が出入りするときの動きです。", 9);
     if (moved) {
         store(gpa);
         link.tell(.@"reload-windows");

@@ -26,7 +26,7 @@ pub const Windows = struct {
     drop_center: DropCenter = .tabs,
     drag_gaps: bool = true,
     motion: Motion = .desktop,
-    glide_ms: u16 = 150,
+    glide_ms: u16 = 180,
     when_small: WhenSmall = .auto,
 
     pub const old_names = .{ .{ "middle", "drop_center" }, .{ "grab", "drag_gaps" }, .{ "crowd", "when_small" } };
