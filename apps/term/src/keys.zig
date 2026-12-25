@@ -49,7 +49,7 @@ fn physical(code: dvui.enums.Key) vt.input.Key {
     };
 }
 
-fn char(code: dvui.enums.Key) u8 {
+pub fn char(code: dvui.enums.Key) u8 {
     return switch (code) {
         .zero => '0',
         .one => '1',
@@ -94,11 +94,26 @@ pub fn makesText(ke: dvui.Event.Key) bool {
     };
 }
 
-pub fn encode(writer: *std.Io.Writer, ke: dvui.Event.Key, opts: vt.input.KeyEncodeOptions) !void {
+fn plainControl(code: dvui.enums.Key, m: vt.input.KeyMods, opts: vt.input.KeyEncodeOptions) ?u8 {
+    if (!m.ctrl or m.shift or m.super or opts.modify_other_keys_state_2 or opts.kitty_flags.int() != 0) return null;
+    return switch (code) {
+        .left_bracket => 0x1b,
+        .i => '\t',
+        .m => '\r',
+        else => null,
+    };
+}
+
+pub fn encode(writer: *std.Io.Writer, ke: dvui.Event.Key, shifted: u8, opts: vt.input.KeyEncodeOptions) !void {
     const base = char(ke.code);
+    if (plainControl(ke.code, mods(ke.mod), opts)) |byte| {
+        if (ke.action == .up) return;
+        if (ke.mod.alt()) try writer.writeByte(0x1b);
+        return writer.writeByte(byte);
+    }
     var text = [1]u8{base};
     const m = mods(ke.mod);
-    if (m.shift) text[0] = std.ascii.toUpper(base);
+    if (m.shift) text[0] = if (shifted != 0) shifted else std.ascii.toUpper(base);
     try vt.input.encodeKey(writer, .{
         .action = switch (ke.action) {
             .down => .press,

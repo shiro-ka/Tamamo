@@ -108,12 +108,14 @@ const Tab = struct {
             },
         });
         errdefer self.term.deinit(gpa);
+        self.term.setKittyGraphicsSizeLimit(gpa, 0);
         self.stream = self.term.vtStream();
         const fx = &self.stream.handler.effects;
         fx.* = .readonly;
         fx.write_pty = onWrite;
         fx.size = onSize;
         fx.title_changed = onTitle;
+        fx.reset = onTitle;
         fx.color_scheme = onScheme;
         fx.device_attributes = onAttributes;
         fx.xtversion = onVersion;
@@ -170,6 +172,7 @@ var drop_text = false;
 var wheel_rest: f32 = 0;
 var last_mouse_cell: ?vt.Coordinate = null;
 var held_button: ?vt.input.MouseButton = null;
+var held_sent = false;
 var clicks: u8 = 0;
 var last_click_ms: u64 = 0;
 var last_click_cell: vt.Coordinate = .{ .x = 0, .y = 0 };
@@ -446,7 +449,7 @@ fn sendText(text: []const u8) void {
 fn pasteText(gpa: std.mem.Allocator, raw: [*c]u8) void {
     if (raw == null) return;
     defer sdl.SDL_free(raw);
-    const text = gpa.dupe(u8, std.mem.span(@as([*:0]u8, @ptrCast(raw)))) catch return;
+    const text = std.mem.replaceOwned(u8, gpa, std.mem.span(@as([*:0]u8, @ptrCast(raw))), "\r\n", "\n") catch return;
     defer gpa.free(text);
     if (text.len == 0) return;
     cur.lock.lockUncancelable(dvui.io);
@@ -532,6 +535,13 @@ fn reap(child: std.process.Child) void {
     _ = c.wait(dvui.io) catch {};
 }
 
+fn withShift(base: u8) u8 {
+    if (base == 0) return 0;
+    const at = sdl.SDL_GetScancodeFromKey(base, null);
+    const key = sdl.SDL_GetKeyFromScancode(at, sdl.SDL_KMOD_LSHIFT, false);
+    return if (key > 0x20 and key < 0x7f) @intCast(key) else 0;
+}
+
 fn onKey(gpa: std.mem.Allocator, ke: dvui.Event.Key) void {
     if (preedit.items.len > 0) return;
     if (ke.action != .up) {
@@ -547,7 +557,7 @@ fn onKey(gpa: std.mem.Allocator, ke: dvui.Event.Key) void {
     cur.lock.unlock(dvui.io);
     var buf: [128]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    keys.encode(&w, ke, opts) catch return;
+    keys.encode(&w, ke, withShift(keys.char(ke.code)), opts) catch return;
     if (w.end == 0) return;
     if (ke.action != .up and !ke.code.isModifier()) drop_text = true;
     sendText(w.buffered());
@@ -589,7 +599,7 @@ const Grid = struct {
 };
 
 fn sendMouse(grid: Grid, action: vt.input.MouseAction, button: ?vt.input.MouseButton, mod: dvui.enums.Mod, p: dvui.Point.Physical) bool {
-    if (mod.shift()) return false;
+    if (if (held_button != null) !held_sent else mod.shift()) return false;
     cur.lock.lockUncancelable(dvui.io);
     var opts: vt.input.MouseEncodeOptions = .fromTerminal(&cur.term, .{
         .screen = .{ .width = @intFromFloat(grid.w * @as(f32, @floatFromInt(grid.cols))), .height = @intFromFloat(grid.h * @as(f32, @floatFromInt(grid.rows))) },
@@ -618,14 +628,18 @@ fn wheel(grid: Grid, me: dvui.Event.Mouse, amount: f32) void {
     if (lines == 0) return;
     wheel_rest -= @floatFromInt(lines);
     const up = lines > 0;
-    if (sendMouse(grid, .press, if (up) .four else .five, me.mod, me.p)) return;
+    const steps = @min(@abs(lines), 20);
+    if (sendMouse(grid, .press, if (up) .four else .five, me.mod, me.p)) {
+        for (1..steps) |_| _ = sendMouse(grid, .press, if (up) .four else .five, me.mod, me.p);
+        return;
+    }
     cur.lock.lockUncancelable(dvui.io);
     const arrows = cur.term.screens.active_key == .alternate and cur.term.modes.get(.mouse_alternate_scroll);
     const app_keys = cur.term.modes.get(.cursor_keys);
     cur.lock.unlock(dvui.io);
     if (!arrows) return scrollBy(-lines);
     const seq = if (app_keys) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
-    for (0..@min(@abs(lines), 20)) |_| cur.line.write(seq);
+    for (0..steps) |_| cur.line.write(seq);
 }
 
 fn dropAnchor() void {
@@ -682,6 +696,7 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
         },
         .press => {
             const b = button orelse return;
+            held_button = null;
             const sent = sendMouse(grid, .press, b, me.mod, me.p);
             if (b == .right and !sent) {
                 if (!rightPastes(gpa)) return noteLink(gpa, grid.cell(me.p));
@@ -691,6 +706,7 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
             e.handle(@src(), wd);
             dvui.captureMouse(wd, e.num);
             held_button = b;
+            held_sent = sent;
             if (sent) return;
             switch (b) {
                 .left => if (!me.mod.control() or !openUrl(gpa, grid.cell(me.p))) pressSelect(grid.cell(me.p), me.mod.shift()),
@@ -704,8 +720,9 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
             if (!dvui.captured(wd.id)) return;
             e.handle(@src(), wd);
             dvui.captureMouse(null, e.num);
+            const sent = sendMouse(grid, .release, b, me.mod, me.p);
             held_button = null;
-            if (sendMouse(grid, .release, b, me.mod, me.p)) return;
+            if (sent) return;
             if (b == .left) copySelection(gpa, true);
         },
         .motion => {
