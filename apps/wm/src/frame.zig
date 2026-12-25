@@ -128,6 +128,7 @@ pub const Frame = struct {
     look: ?Look = null,
     w: i32 = 0,
     h: i32 = 0,
+    top: i32 = 0,
 
     pub fn create(kit: *Kit, window: *river.WindowV1) !Frame {
         const root = try kit.compositor.createSurface();
@@ -146,8 +147,8 @@ pub const Frame = struct {
         self.root.destroy();
     }
 
-    pub fn update(self: *Frame, look: Look, w: i32, h: i32) !void {
-        if (self.look) |old| if (std.meta.eql(old, look) and self.w == w and self.h == h) return;
+    pub fn update(self: *Frame, look: Look, w: i32, h: i32, top: i32) !void {
+        if (self.look) |old| if (std.meta.eql(old, look) and self.w == w and self.h == h and self.top == top) return;
         const fresh = if (self.look) |old| !std.meta.eql(old, look) else true;
         const k = look.corner();
         const b = look.border;
@@ -172,12 +173,13 @@ pub const Frame = struct {
             if (i >= 4) p.view.setDestination(@max(1, s[2]), @max(1, s[3]));
             p.surface.commit();
         }
-        self.deco.setOffset(-b, -b);
+        self.deco.setOffset(-b, -b - top);
         self.deco.syncNextCommit();
         self.root.commit();
         self.look = look;
         self.w = w;
         self.h = h;
+        self.top = top;
     }
 };
 

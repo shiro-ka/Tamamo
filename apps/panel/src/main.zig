@@ -153,7 +153,7 @@ fn nowNs() i128 {
     _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
 }
-const Menu = struct { bar: usize, key: Key, y: f32 };
+const Menu = struct { bar: usize, key: Key, y: f32, at: ?[2]f32 = null };
 const TrayMenu = struct { bar: usize, item: tray_mod.Address, y: f32, after: u64 };
 const Want = union(enum) {
     none,
@@ -813,7 +813,7 @@ fn sameWant(a: Want, b: Want) bool {
     return switch (a) {
         .none => b == .none,
         .tooltip => |t| b == .tooltip and t.bar == b.tooltip.bar and t.key.eql(b.tooltip.key.text()) and t.y == b.tooltip.y and std.mem.eql(u8, t.label[0..t.label_len], b.tooltip.label[0..b.tooltip.label_len]) and sameShots(&t, &b.tooltip),
-        .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y,
+        .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y and std.meta.eql(m.at, b.menu.at),
         .launcher => |l| b == .launcher and b.launcher == l,
         .history => |l| b == .history and b.history == l,
         .arranging => |l| b == .arranging and b.arranging == l,
@@ -1964,6 +1964,23 @@ fn progress(since: i128, ms: i32) f32 {
     return std.math.clamp(gone / (@as(f32, @floatFromInt(ms)) * 1000), 0, 1);
 }
 
+fn openBarMenu(wins: *layer.Windows) void {
+    const m = wins.menu;
+    wins.menu.waiting = false;
+    const bi = barAt(m.x, m.y);
+    var buf: [64]Group = undefined;
+    for (buildGroups(wins, bi, &buf)) |*g| for (g.wins[0..g.n]) |w| if (w.id == m.id) {
+        const o = bars[bi].bounds;
+        launcher = null;
+        tray_menu = null;
+        history = null;
+        arranging = null;
+        clip_bar = null;
+        menu = .{ .bar = bi, .key = .of(g.key()), .y = 0, .at = .{ @floatFromInt(m.x - o.x), @floatFromInt(m.y - o.y) } };
+        return;
+    };
+}
+
 fn answer(wins: *layer.Windows) void {
     if (wins.ring) |r| followRing(r) else ring_now = null;
     ask_bar = barAt(wins.ask.x, wins.ask.y);
@@ -1971,6 +1988,7 @@ fn answer(wins: *layer.Windows) void {
         switch_since = 0;
         switch_bar = null;
     } else if (switch_since == 0) switch_since = nowNs();
+    if (wins.menu.waiting) openBarMenu(wins);
     if (!wins.ask.waiting) return;
     wins.ask.waiting = false;
     if (wins.ask.kind == .clipboard) {
@@ -2197,7 +2215,21 @@ fn setPinned(g: *const Group, pin_it: bool) void {
     config.save(gpa, io, next_set) catch {};
 }
 
-fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
+fn menuLook(y: f32, at: ?[2]f32, opts: dvui.Options) dvui.Options {
+    return if (at) |p| placeAt(p, opts) else placeBox(y, opts);
+}
+
+fn placeAt(at: [2]f32, opts: dvui.Options) dvui.Options {
+    const screen = dvui.windowRect();
+    var o = opts;
+    o.gravity_x = 0;
+    const low = at[1] > screen.h * 0.6;
+    o.gravity_y = if (low) 1 else 0;
+    o.margin = .{ .x = @max(4, @min(at[0], screen.w - 240)), .y = if (low) 0 else at[1], .h = if (low) @max(4, screen.h - at[1]) else 0 };
+    return o;
+}
+
+fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32, at: ?[2]f32) bool {
     var keep = true;
     var buf: [64]Group = undefined;
     const groups = buildGroups(wins, bi, &buf);
@@ -2205,7 +2237,7 @@ fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
 
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, menuLook(y, at, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
 
     var idx: usize = 0;
     if (g.n > 1) {
@@ -2622,7 +2654,7 @@ pub fn main(init: std.process.Init) !void {
             };
             switch (shown) {
                 .tooltip => |*t| tooltipFrame(t, &wins),
-                .menu => |m| if (!menuFrame(&wins, m.bar, &m.key, m.y)) {
+                .menu => |m| if (!menuFrame(&wins, m.bar, &m.key, m.y, m.at)) {
                     menu = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },

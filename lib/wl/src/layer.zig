@@ -640,6 +640,8 @@ pub const Windows = struct {
     corner: f32 = 6,
     online: bool = false,
     ask_seen: bool = false,
+    menu: MenuAsk = .{},
+    menu_seen: bool = false,
 
     fn notify(self: *Windows) void {
         self.changed = true;
@@ -760,7 +762,10 @@ pub const Windows = struct {
         for (self.list.items) |w| w.seen = false;
         self.switcher.n = 0;
         self.online = r.latest.items.len > 0;
-        if (!self.online) self.ask_seen = false;
+        if (!self.online) {
+            self.ask_seen = false;
+            self.menu_seen = false;
+        }
         self.ring = null;
         self.tabs_n = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
@@ -828,6 +833,18 @@ pub const Windows = struct {
         self.ask = .{ .seq = seq, .kind = kind, .x = x, .y = y, .waiting = fresh or self.ask.waiting };
     }
 
+    fn applyMenu(self: *Windows, line: []const u8) !void {
+        var it = std.mem.splitScalar(u8, line, '\t');
+        _ = it.first();
+        const seq = try std.fmt.parseInt(u32, it.next() orelse return error.Short, 10);
+        const id = try std.fmt.parseInt(u32, it.next() orelse return error.Short, 10);
+        const x = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
+        const y = try std.fmt.parseInt(i32, it.next() orelse return error.Short, 10);
+        const fresh = self.menu_seen and seq != self.menu.seq;
+        self.menu_seen = true;
+        self.menu = .{ .seq = seq, .id = id, .x = x, .y = y, .waiting = fresh or self.menu.waiting };
+    }
+
     fn applySwitch(self: *Windows, line: []const u8) !void {
         var it = std.mem.splitScalar(u8, line, '\t');
         _ = it.first();
@@ -846,6 +863,7 @@ pub const Windows = struct {
 
     fn applyLine(self: *Windows, line: []const u8) !void {
         if (std.mem.startsWith(u8, line, "ask\t")) return self.applyAsk(line);
+        if (std.mem.startsWith(u8, line, "menu\t")) return self.applyMenu(line);
         if (std.mem.startsWith(u8, line, "look\t")) {
             self.corner = @floatFromInt(try std.fmt.parseInt(u16, line[5..], 10));
             return;
@@ -1009,6 +1027,8 @@ pub const Ring = struct {
 };
 
 pub const Switcher = struct { ids: [32]u32 = undefined, n: usize = 0, at: usize = 0 };
+
+pub const MenuAsk = struct { seq: u32 = 0, id: u32 = 0, x: i32 = 0, y: i32 = 0, waiting: bool = false };
 
 pub const Ask = struct {
     pub const Kind = enum { launcher, power, clipboard };

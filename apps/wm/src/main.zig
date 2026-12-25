@@ -6,6 +6,7 @@ const Server = @import("server.zig").Server;
 const ring = @import("ring");
 const devices = @import("devices.zig");
 const frames = @import("frame.zig");
+const bars = @import("bar.zig");
 const desktop = @import("tamamo_desktop");
 const wp = wayland.client.wp;
 const wl = wayland.client.wl;
@@ -22,6 +23,10 @@ var gap: i32 = (desktop.Windows{}).gap;
 var border: i32 = (desktop.Windows{}).border;
 var radius: i32 = (desktop.Windows{}).corner();
 var kit: ?frames.Kit = null;
+var title_bar = (desktop.Windows{}).title_bar;
+var bar_colors: ?bars.Colors = null;
+var bar_font: f32 = 14;
+var bar_generation: u32 = 0;
 const tab_bar = 34;
 const tab_height = 30;
 const tab_space = 4;
@@ -182,6 +187,9 @@ const Window = struct {
     node: *river.NodeV1,
     space: *Space = undefined,
     frame: ?frames.Frame = null,
+    bar: ?bars.Bar = null,
+    hint: river.WindowV1.DecorationHint = .no_preference,
+    told_own: ?bool = null,
     fresh: bool = true,
     born: i128 = 0,
     closed: bool = false,
@@ -219,6 +227,28 @@ const Window = struct {
     fn isTiled(self: *const Window) bool {
         return self.space.tiles.find(@constCast(self)) != null;
     }
+
+    fn drawsOwn(self: *const Window) bool {
+        return self.hint == .only_supports_csd or self.hint == .prefers_csd;
+    }
+
+    fn takesBar(self: *const Window) bool {
+        return title_bar and kit != null and bar_colors != null and !self.drawsOwn();
+    }
+
+    fn barHeight(self: *const Window) i32 {
+        if (!self.takesBar() or self.fullscreen or self.fresh) return 0;
+        if (!self.maximized) if (self.space.tiles.find(@constCast(self))) |n| if (n.kind.leaf.tabs) return 0;
+        return bars.height;
+    }
+
+    fn inside(self: *const Window, r: Rect, edge: i32) Rect {
+        var out = r.inset(edge);
+        const h = self.barHeight();
+        out.y += h;
+        out.h = @max(1, out.h - h);
+        return out;
+    }
 };
 
 const Op = struct {
@@ -234,9 +264,14 @@ const Op = struct {
     checked: bool = false,
     released: bool = false,
     gap: bool = false,
+    bar: bool = false,
     carry: bool = false,
     moved: bool = false,
     born: i128 = 0,
+
+    fn still(self: *const Op) bool {
+        return self.kind == .move and !self.carry and !self.moved;
+    }
 };
 
 const Grip = struct { strip: frames.Strip, win: *Window, side: Dir };
@@ -274,6 +309,10 @@ const Seat = struct {
     shape: ?*wp.CursorShapeDeviceV1 = null,
     serial: u32 = 0,
     over: ?*Grip = null,
+    on_bar: ?*Window = null,
+    bar_x: i32 = 0,
+    bar_down: ?bars.Button = null,
+    bar_tap: struct { id: u32 = 0, at: i128 = 0 } = .{},
     carry: ?*Window = null,
     tapped: struct { id: u32 = 0, side: Dir = .left, at: i128 = 0 } = .{},
     sync: ?*wl.Callback = null,
@@ -447,6 +486,8 @@ var locked = false;
 var next_id: u32 = 0;
 var ask_seq: u32 = 0;
 var asked_for: Ask = .launcher;
+var menu_seq: u32 = 0;
+var menu_for: struct { u32, i32, i32 } = .{ 0, 0, 0 };
 var tap = false;
 var switching: Switch = .{};
 var registry_obj: ?*wl.Registry = null;
@@ -616,6 +657,7 @@ fn publishTabs(n: *const tree.Tree(*Window).Node) !void {
 fn publish() !void {
     snapshot.clearRetainingCapacity();
     if (current) |o| try snapshot.print(gpa, "ask\t{d}\t{s}\t{d}\t{d}\n", .{ ask_seq, @tagName(asked_for), o.rect.x + @divTrunc(o.rect.w, 2), o.rect.y + @divTrunc(o.rect.h, 2) });
+    try snapshot.print(gpa, "menu\t{d}\t{d}\t{d}\t{d}\n", .{ menu_seq, menu_for[0], menu_for[1], menu_for[2] });
     if (ring_view) |v| {
         const ms: [3]u16 = if (ring_moves) .{ ring_set.appear_ms, ring_set.fade_ms, ring_set.linger_ms } else .{ 0, 0, 0 };
         try snapshot.print(gpa, "ring\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}", .{ v.seq, v.center[0], v.center[1], if (v.at) |i| @as(i32, @intCast(i)) else -1, @intFromBool(v.grab), @intFromBool(v.open), ms[0], ms[1], ms[2] });
@@ -745,6 +787,7 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
             w.resized = p[0] != d.width or p[1] != d.height;
         },
         .parent => |p| adopt(w, p.parent),
+        .decoration_hint => |h| w.hint = h.hint,
         .pointer_move_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .move),
         .pointer_resize_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .resize),
         .maximize_requested => w.maximized = w.maximized or mayMaximize(w),
@@ -1551,20 +1594,39 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
             s.over = for (grips.items) |g| {
                 if (g.strip.root == e.surface) break g;
             } else null;
+            s.on_bar = for (windows.items) |w| {
+                if (w.bar) |b| if (b.root == e.surface) break w;
+            } else null;
+            s.bar_x = e.surface_x.toInt();
+            if (s.on_bar != null) manager.?.manageDirty();
             point(s);
         },
         .leave => {
             s.over = null;
+            if (s.on_bar != null) manager.?.manageDirty();
+            s.on_bar = null;
+            s.bar_down = null;
             if (s.op == null) point(s);
         },
+        .motion => |e| if (s.on_bar) |w| {
+            const was = barButton(s, w);
+            s.bar_x = e.surface_x.toInt();
+            if (barButton(s, w) != was) manager.?.manageDirty();
+        },
         .button => |e| {
-            if (e.button != btn_left) return;
-            if (e.state == .released) {
-                if (s.op) |*op| if (op.gap and !op.begun) {
-                    op.released = true;
-                };
+            if (e.button == btn_right) {
+                if (e.state == .pressed) if (s.on_bar) |w| askMenu(s, w);
                 return;
             }
+            if (e.button != btn_left) return;
+            if (e.state == .released) {
+                if (s.op) |*op| if ((op.gap or op.bar) and !op.begun) {
+                    op.released = true;
+                };
+                if (s.on_bar) |w| releaseBar(s, w);
+                return;
+            }
+            if (s.on_bar) |w| return pressBar(s, w);
             const g = s.over orelse return;
             const n = g.win.space.tiles.edge(g.win, g.side) orelse return;
             if (!mayStart(s)) return;
@@ -1574,6 +1636,52 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
         },
         else => {},
     }
+}
+
+fn barButton(s: *const Seat, w: *const Window) ?bars.Button {
+    const b = w.bar orelse return null;
+    return bars.buttonAt(b.look orelse return null, s.bar_x);
+}
+
+fn pressBar(s: *Seat, w: *Window) void {
+    if (locked) return;
+    defer manager.?.manageDirty();
+    s.bar_down = barButton(s, w);
+    if (s.bar_down != null) return;
+    const now = nowNs();
+    const twice = s.bar_tap.id == w.id and now - s.bar_tap.at < 400 * std.time.ns_per_ms;
+    s.bar_tap = if (twice) .{} else .{ .id = w.id, .at = now };
+    if (twice) {
+        if (canMaximize(w)) w.maximized = !w.maximized;
+        return;
+    }
+    startOp(s, w, .move);
+    if (s.op) |*op| if (op.win == w) {
+        op.bar = true;
+    };
+}
+
+fn releaseBar(s: *Seat, w: *Window) void {
+    const down = s.bar_down orelse return;
+    s.bar_down = null;
+    manager.?.manageDirty();
+    if (locked or barButton(s, w) != down) return;
+    switch (down) {
+        .close => w.want_close = true,
+        .maximize => w.maximized = !w.maximized,
+        .minimize => setMinimized(w, true),
+    }
+}
+
+fn canMaximize(w: *const Window) bool {
+    return !w.fixed and w.parent == null;
+}
+
+fn askMenu(s: *Seat, w: *Window) void {
+    if (locked) return;
+    menu_seq +%= 1;
+    menu_for = .{ w.id, @intCast(s.pointer[0]), @intCast(s.pointer[1]) };
+    publish() catch |err| std.log.err("publish: {}", .{err});
 }
 
 fn point(s: *Seat) void {
@@ -1696,12 +1804,17 @@ fn loadLook() void {
     if (tokens.load(Theme, gpa, arena.allocator(), io)) |t| {
         focus_color = t.accent;
         border_color = blend(t.line_strong, t.bg);
+        bars.setFamily(t.font_family);
+        bar_font = @max(9, t.font_size - 2);
+        bar_generation +%= 1;
+        bar_colors = if (bars.ready()) .{ .on = t.accent_tint, .on_text = t.text, .off = t.item, .off_text = t.text_control, .accent = t.accent, .danger = t.err } else null;
     } else |err| std.log.err("テーマを読めません: {}", .{err});
     const look = desktop.load(arena.allocator(), io).windows;
     gap = @min(look.gap, 64);
     border = @min(look.border, 16);
     radius = look.corner();
     drop_center = look.drop_center;
+    title_bar = look.title_bar;
     drag_gaps = look.drag_gaps;
     when_small = look.when_small;
     const moves = switch (look.motion) {
@@ -1932,11 +2045,13 @@ fn runOp(s: *Seat) !void {
         op.from = s.pointer;
         s.obj.opStartPointer();
     }
-    if (op.gap and !op.moved) {
+    if (!op.moved) {
         op.moved = @max(@abs(op.dx), @abs(op.dy)) >= 4;
-        if (!op.moved and op.released) tapGap(s, op);
+        if (op.gap and !op.moved and op.released) tapGap(s, op);
     }
-    if (op.gap and (!op.moved or !w.isTiled())) {} else if (op.kind == .resize) {
+    if (op.still()) {
+        if (op.released) focus(w);
+    } else if (op.gap and (!op.moved or !w.isTiled())) {} else if (op.kind == .resize) {
         if (w.isTiled()) {
             for (op.side, op.ratio, [_]i32{ op.dx, op.dy }) |side, ratio, d| {
                 const start = ratio orelse continue;
@@ -2307,11 +2422,13 @@ fn sweep() !void {
             };
             if (s.hover == w) s.hover = null;
             if (s.carry == w) s.carry = null;
+            if (s.on_bar == w) s.on_bar = null;
             if (s.focused == w) s.focused = null;
             s.refocus = true;
         }
         w.node.destroy();
         dropFrame(w);
+        dropBar(w);
         w.obj.destroy();
         w.app_id.deinit(gpa);
         w.title.deinit(gpa);
@@ -2358,7 +2475,6 @@ fn manage() !void {
     try sweep();
     for (windows.items) |w| if (w.fresh) {
         w.fresh = false;
-        w.obj.useSsd();
         w.obj.setCapabilities(.{ .maximize = true, .fullscreen = true, .minimize = true });
         w.floating = w.parent != null or w.fixed;
         const home = if (windowOf(w.parent)) |p| p.space else if (current) |c| c.space() else &limbo;
@@ -2394,6 +2510,12 @@ fn manage() !void {
             w.want_close = false;
             w.obj.close();
         }
+    }
+    for (windows.items) |w| {
+        const own = title_bar and w.hint == .prefers_csd;
+        if (w.told_own == own) continue;
+        w.told_own = own;
+        if (own) w.obj.useCsd() else w.obj.useSsd();
     }
     for (outputs.items) |o| arrange(o);
     if (current) |c| if (c.layer) |l| l.setDefault();
@@ -2447,6 +2569,7 @@ fn needs(w: *const Window) [2]i32 {
     for (&out, w.min) |*a, min| if (min >= 100) {
         a.* = min + 2 * border;
     };
+    if (w.min[1] >= 100 and w.takesBar()) out[1] += bars.height;
     return out;
 }
 
@@ -2526,18 +2649,19 @@ fn arrange(o: *Output) void {
         }
         if (w.maximized) {
             w.rect = a;
-            propose(w, a.w, a.h);
+            const r = w.inside(a, 0);
+            propose(w, r.w, r.h);
         } else if (tiled) |n| {
             w.rect = n.rect;
             if (n.kind.leaf.tabs) {
                 w.rect.y += tab_bar;
                 w.rect.h = @max(1, w.rect.h - tab_bar);
             }
-            const r = w.rect.inset(border);
+            const r = w.inside(w.rect, border);
             propose(w, r.w, r.h);
         } else if (w.float_known) {
             w.rect = w.float;
-            const r = w.float.inset(border);
+            const r = w.inside(w.float, border);
             propose(w, r.w, r.h);
         } else propose(w, 0, 0);
     }
@@ -2629,7 +2753,7 @@ fn show(o: *Output, w: *Window) void {
         const a = o.area();
         const around = if (!w.float_known) a else w.float;
         const width = @min(w.w + 2 * border, a.w);
-        const height = @min(w.h + 2 * border, a.h);
+        const height = @min(w.h + 2 * border + w.barHeight(), a.h);
         const middle = !w.float_known or w.parent != null;
         const x = if (middle) around.x + @divTrunc(around.w - width, 2) else around.x;
         const y = if (middle) around.y + @divTrunc(around.h - height, 2) else around.y;
@@ -2640,7 +2764,7 @@ fn show(o: *Output, w: *Window) void {
         }
         w.float_known = true;
         w.rect = w.float;
-        const r = w.float.inset(border);
+        const r = w.inside(w.float, border);
         const asked = if (w.proposed) |p| p[0] == r.w and p[1] == r.h else false;
         if (!asked) {
             w.proposed = .{ w.w, w.h };
@@ -2649,12 +2773,16 @@ fn show(o: *Output, w: *Window) void {
     }
     w.obj.show();
     const edge: i32 = if (w.maximized or w.fullscreen) 0 else border;
-    const r = glide(o, w).inset(edge);
+    const r = w.inside(glide(o, w), edge);
     w.node.setPosition(r.x, r.y);
     w.node.placeTop();
-    if (w.fullscreen) return dropFrame(w);
+    if (w.fullscreen) {
+        dropBar(w);
+        return dropFrame(w);
+    }
     const clip = w.isTiled() and (w.w > r.w or w.h > r.h);
     w.obj.setContentClipBox(0, 0, if (clip) r.w else 0, if (clip) r.h else 0);
+    const bar_h = showBar(o, w, if (clip) @min(w.w, r.w) else w.w, edge);
     const c = if (w == focused()) focus_color else border_color;
     if (kit) |*k| if (edge > 0) {
         if (w.frame == null) w.frame = frames.Frame.create(k, w.obj) catch null;
@@ -2662,7 +2790,7 @@ fn show(o: *Output, w: *Window) void {
             w.obj.setBorders(.{}, 0, 0, 0, 0, 0);
             const width = if (clip) @min(w.w, r.w) else w.w;
             const height = if (clip) @min(w.h, r.h) else w.h;
-            f.update(.{ .radius = radius, .border = edge, .color = c, .scale = @max(1, o.scale) }, width + 2 * edge, height + 2 * edge) catch |err| std.log.err("frame: {}", .{err});
+            f.update(.{ .radius = radius, .border = edge, .color = c, .scale = @max(1, o.scale) }, width + 2 * edge, height + 2 * edge + bar_h, bar_h) catch |err| std.log.err("frame: {}", .{err});
             return;
         }
     };
@@ -2675,7 +2803,7 @@ fn glide(o: *Output, w: *Window) Rect {
     var may = glide_ms > 0 and w.at != null and w.at_on == o and w.isTiled() and !w.maximized and !w.fullscreen;
     for (seats.items) |s| if (s.op) |op| {
         if (op.kind == .resize) may = false;
-        if (op.kind == .move and op.win == w and w.isTiled()) {
+        if (op.kind == .move and op.win == w and w.isTiled() and !op.still()) {
             r.x += op.dx;
             r.y += op.dy;
             w.goal = .{};
@@ -2709,6 +2837,41 @@ fn glide(o: *Output, w: *Window) Rect {
 
 fn between(a: i32, b: i32, part: f32) i32 {
     return a + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(b - a)) * part)));
+}
+
+fn showBar(o: *const Output, w: *Window, width: i32, edge: i32) i32 {
+    const h = w.barHeight();
+    if (h == 0) {
+        dropBar(w);
+        return 0;
+    }
+    if (w.bar == null) w.bar = bars.Bar.create(&kit.?, w.obj) catch return 0;
+    var look: bars.Look = .{
+        .w = width,
+        .scale = @max(1, o.scale),
+        .radius = @max(0, if (edge == 0) 0 else radius - edge),
+        .focused = w == focused(),
+        .maximized = w.maximized,
+        .can_maximize = canMaximize(w),
+        .can_minimize = w.parent == null,
+        .colors = bar_colors.?,
+        .size = bar_font,
+        .generation = bar_generation,
+    };
+    for (seats.items) |s| if (s.on_bar == w and s.op == null) {
+        look.hover = bars.buttonAt(look, s.bar_x);
+        look.down = s.bar_down != null and s.bar_down == look.hover;
+    };
+    w.bar.?.update(look, if (w.title.items.len > 0) w.title.items else w.app_id.items) catch |err| std.log.err("bar: {}", .{err});
+    return h;
+}
+
+fn dropBar(w: *Window) void {
+    if (w.bar) |*b| b.destroy();
+    w.bar = null;
+    for (seats.items) |s| if (s.on_bar == w) {
+        s.on_bar = null;
+    };
 }
 
 fn dropFrame(w: *Window) void {

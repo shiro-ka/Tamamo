@@ -93,6 +93,8 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (most > 0 and size("角の丸み", 11, &w.radius, 0, most)) moved = true;
     if (size("ウィンドウの間", 12, &w.gap, 0, 32)) moved = true;
     ui.note("丸みは、中のアプリの角を枠で隠せる範囲で選べます。枠の太さを変えると、いちばん大きい丸みになります。", 2);
+    if (ui.check("タイトルバーを出す", 21, &w.title_bar)) moved = true;
+    ui.note("題名と、閉じるなどのボタンが出ます。自分でボタンを描くアプリ、全画面、タブで重ねたものには出しません。", 7);
     var at_center: usize = @backingInt(w.drop_center);
     if (ui.choose("真ん中に落とすと", 13, &.{ "タブにする", "入れ替える" }, &at_center)) {
         w.drop_center = @fromBackingInt(@intCast(at_center));
