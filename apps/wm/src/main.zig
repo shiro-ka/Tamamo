@@ -35,6 +35,7 @@ const grab_least = 12;
 const carry_least = 40;
 const edge_reach = 16;
 const least = [2]i32{ 400, 240 };
+const tile_least = 100;
 const space_count = 9;
 const nudge_px = 40;
 const no_display = 3;
@@ -51,7 +52,7 @@ const Space = struct {
     touched: bool = false,
 
     fn init() Space {
-        return .{ .tiles = .{ .gpa = gpa } };
+        return .{ .tiles = .{ .gpa = gpa, .needs = &groupNeeds } };
     }
 
     fn deinit(self: *Space) void {
@@ -2267,7 +2268,7 @@ fn remember(o: *Output) !void {
     const m = old orelse blk: {
         try memos.ensureUnusedCapacity(gpa, 1);
         const m = try gpa.create(Memo);
-        m.* = .{ .name = o.name, .active = o.active, .rect = o.rect, .trees = @splat(.{ .gpa = gpa }), .tiling = @splat(true) };
+        m.* = .{ .name = o.name, .active = o.active, .rect = o.rect, .trees = @splat(.{ .gpa = gpa, .needs = &groupNeeds }), .tiling = @splat(true) };
         memos.appendAssumeCapacity(m);
         break :blk m;
     };
@@ -2576,6 +2577,18 @@ fn needs(w: *const Window) [2]i32 {
         a.* = min + 2 * border;
     };
     if (w.min[1] >= 100 and w.takesBar()) out[1] += bars.height;
+    return out;
+}
+
+fn groupNeeds(g: *const tree.Tree(*Window).Group) [2]i32 {
+    var out = [2]i32{ tile_least, tile_least };
+    for (g.items.items) |w| {
+        const need = needs(w);
+        for (&out, need, w.min) |*a, b, min| if (min >= 100) {
+            a.* = @max(a.*, b);
+        };
+    }
+    if (g.tabs) out[1] += tab_bar;
     return out;
 }
 

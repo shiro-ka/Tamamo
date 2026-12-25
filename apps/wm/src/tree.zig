@@ -87,6 +87,7 @@ pub fn Tree(comptime T: type) type {
             parent: ?*Node = null,
             rect: Rect = .{},
             share: f32 = 1,
+            room: f32 = 1,
             kind: union(enum) {
                 leaf: Group,
                 split: Split,
@@ -96,6 +97,7 @@ pub fn Tree(comptime T: type) type {
         pub const Split = struct {
             axis: Axis,
             kids: std.ArrayList(*Node) = .empty,
+            held: bool = false,
 
             fn at(s: *const Split, n: *const Node) usize {
                 for (s.kids.items, 0..) |k, i| if (k == n) return i;
@@ -127,6 +129,11 @@ pub fn Tree(comptime T: type) type {
             }
 
             pub fn ratio(e: Edge) f32 {
+                const s = &e.split.kind.split;
+                if (s.held) {
+                    for (s.kids.items) |k| k.share = k.room;
+                    s.held = false;
+                }
                 const a, const b = e.pair();
                 return a.share / (a.share + b.share);
             }
@@ -182,6 +189,7 @@ pub fn Tree(comptime T: type) type {
         gpa: std.mem.Allocator,
         root: ?*Node = null,
         whole: Rect = .{ .w = 1600, .h = 900 },
+        needs: ?*const fn (*const Group) [2]i32 = null,
 
         pub fn deinit(self: *Self) void {
             if (self.root) |r| self.free(r);
@@ -213,7 +221,7 @@ pub fn Tree(comptime T: type) type {
         }
 
         pub fn copy(self: *const Self) !Self {
-            var out: Self = .{ .gpa = self.gpa, .whole = self.whole };
+            var out: Self = .{ .gpa = self.gpa, .whole = self.whole, .needs = self.needs };
             if (self.root) |r| out.root = try out.copyNode(r, null);
             return out;
         }
@@ -277,7 +285,7 @@ pub fn Tree(comptime T: type) type {
             const leaf = try self.newLeaf(p, item);
             leaf.share = share;
             s.kids.insertAssumeCapacity(at, leaf);
-            place(p, p.rect, 0);
+            self.place(p, p.rect, 0);
         }
 
         fn newLeaf(self: *Self, parent: ?*Node, item: T) !*Node {
@@ -348,7 +356,7 @@ pub fn Tree(comptime T: type) type {
                 const half = n.share / 2;
                 try self.addKid(p, if (side.after()) i + 1 else i, item, half);
                 n.share = half;
-                return place(p, p.rect, 0);
+                return self.place(p, p.rect, 0);
             };
             try self.wrap(n, item, side);
         }
@@ -365,7 +373,7 @@ pub fn Tree(comptime T: type) type {
             self.replace(n, split);
             n.parent = split;
             n.share = 1;
-            place(split, split.rect, 0);
+            self.place(split, split.rect, 0);
         }
 
         fn replace(self: *Self, old: *Node, new: *Node) void {
@@ -432,10 +440,56 @@ pub fn Tree(comptime T: type) type {
 
         pub fn layout(self: *Self, whole: Rect, gap: i32) void {
             self.whole = whole;
-            if (self.root) |r| place(r, whole, gap);
+            if (self.root) |r| self.place(r, whole, gap);
         }
 
-        fn place(n: *Node, r: Rect, gap: i32) void {
+        fn need(self: *const Self, n: *const Node, gap: i32) [2]i32 {
+            const ask = self.needs orelse return .{ 0, 0 };
+            switch (n.kind) {
+                .leaf => |*g| return ask(g),
+                .split => |s| {
+                    const along: usize = @backingInt(s.axis);
+                    var out = [2]i32{ 0, 0 };
+                    out[along] = gap * (@as(i32, @intCast(s.kids.items.len)) - 1);
+                    for (s.kids.items) |k| {
+                        const x = self.need(k, gap);
+                        out[along] += x[along];
+                        out[1 - along] = @max(out[1 - along], x[1 - along]);
+                    }
+                    return out;
+                },
+            }
+        }
+
+        fn divide(self: *const Self, s: *Split, total: f32, gap: i32) void {
+            const along: usize = @backingInt(s.axis);
+            s.held = false;
+            for (s.kids.items) |k| k.room = k.share * total / s.sum();
+            var least: f32 = 0;
+            for (s.kids.items) |k| least += @floatFromInt(self.need(k, gap)[along]);
+            if (least == 0 or least > total) return;
+            for (s.kids.items) |_| {
+                var free_room = total;
+                var free_share: f32 = 0;
+                var short = false;
+                for (s.kids.items) |k| {
+                    const low: f32 = @floatFromInt(self.need(k, gap)[along]);
+                    if (k.room <= low and low > 0) {
+                        short = short or k.room < low;
+                        k.room = low;
+                        free_room -= low;
+                    } else free_share += k.share;
+                }
+                if (!short) return;
+                s.held = true;
+                for (s.kids.items) |k| {
+                    const low: f32 = @floatFromInt(self.need(k, gap)[along]);
+                    if (low == 0 or k.room != low) k.room = k.share * free_room / free_share;
+                }
+            }
+        }
+
+        fn place(self: *const Self, n: *Node, r: Rect, gap: i32) void {
             n.rect = r;
             const s = switch (n.kind) {
                 .leaf => return,
@@ -443,15 +497,15 @@ pub fn Tree(comptime T: type) type {
             };
             const k: i32 = @intCast(s.kids.items.len);
             const total: f32 = @floatFromInt(@max(k, (if (s.axis == .row) r.w else r.h) - gap * (k - 1)));
-            const all = s.sum();
+            self.divide(s, total, gap);
             var before: f32 = 0;
             var from: i32 = 0;
             for (s.kids.items, 0..) |kid, i| {
-                before += kid.share;
-                const to: i32 = @intFromFloat(@round(total * before / all));
+                before += kid.room;
+                const to: i32 = @intFromFloat(@round(before));
                 const size = @max(1, to - from);
                 const at = from + gap * @as(i32, @intCast(i));
-                place(kid, if (s.axis == .row) .{ .x = r.x + at, .y = r.y, .w = size, .h = r.h } else .{ .x = r.x, .y = r.y + at, .w = r.w, .h = size }, gap);
+                self.place(kid, if (s.axis == .row) .{ .x = r.x + at, .y = r.y, .w = size, .h = r.h } else .{ .x = r.x, .y = r.y + at, .w = r.w, .h = size }, gap);
                 from = to;
             }
         }
@@ -577,7 +631,7 @@ pub fn Tree(comptime T: type) type {
             defer all.deinit(self.gpa);
             try self.gather(self.root orelse return, &all);
             const items = all.items;
-            var out: Self = .{ .gpa = self.gpa, .whole = self.whole };
+            var out: Self = .{ .gpa = self.gpa, .whole = self.whole, .needs = self.needs };
             errdefer out.deinit();
             if (shape == .main) {
                 const at = if (first) |f| std.mem.indexOfScalar(T, items, f) orelse 0 else 0;
@@ -998,4 +1052,37 @@ test "束の中のものを閉じる" {
     try testing.expectEqual(@as(u32, 3), t.find(3).?.kind.leaf.active());
     t.remove(3);
     try testing.expect(t.root == null);
+}
+
+fn testNeeds(g: *const Tree(u32).Group) [2]i32 {
+    return .{ if (g.active() == 1) 640 else 100, 100 };
+}
+
+test "それより細くならないものがあるときは、隣が縮む" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator, .needs = &testNeeds };
+    defer t.deinit();
+    try t.insert(1, null);
+    try t.insert(2, 1);
+    t.layout(area, 10);
+    try testing.expectEqual(Rect{ .w = 640, .h = 600 }, rectOf(&t, 1));
+    try testing.expectEqual(Rect{ .x = 650, .w = 360, .h = 600 }, rectOf(&t, 2));
+
+    const wide: Rect = .{ .w = 2010, .h = 600 };
+    t.layout(wide, 10);
+    try testing.expectEqual(@as(i32, 1000), rectOf(&t, 1).w);
+    t.layout(area, 10);
+    const e = t.edge(1, .right).?;
+    e.set(e.ratio() + 0.1);
+    t.layout(area, 10);
+    try testing.expectEqual(@as(i32, 740), rectOf(&t, 1).w);
+    e.set(0.1);
+    t.layout(area, 10);
+    try testing.expectEqual(@as(i32, 640), rectOf(&t, 1).w);
+    e.set(0.99);
+    t.layout(area, 10);
+    try testing.expectEqual(@as(i32, 100), rectOf(&t, 2).w);
+
+    t.layout(.{ .w = 610, .h = 600 }, 10);
+    try testing.expectEqual(@as(i32, 610), rectOf(&t, 2).x + rectOf(&t, 2).w);
+    try testing.expect(rectOf(&t, 1).w < 640);
 }
