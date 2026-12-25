@@ -830,12 +830,18 @@ fn lookOutside() void {
     say("ほかで変更されたので、読み直しました");
 }
 
+fn saveAndClose() void {
+    close_after = true;
+    _ = save(false);
+}
+
 fn askClose() void {
     if (!buf.dirty()) {
         quit = true;
         return;
     }
     enter(.closing);
+    dvui.focusWidget(null, null, null);
 }
 
 fn frame() !dvui.App.Result {
@@ -878,6 +884,11 @@ fn globalKeys() void {
         if (ke.code == .escape and mode != .edit) {
             e.handled = true;
             leave();
+            continue;
+        }
+        if (mode == .closing and ke.action == .down and (ke.code == .enter or ke.code == .kp_enter) and dvui.focusedWidgetId() == null) {
+            e.handled = true;
+            saveAndClose();
             continue;
         }
         if (ke.code == .f3) {
@@ -1005,10 +1016,7 @@ fn bar() void {
             if (go and fieldText(&path_buf).len > 0) saveAs(fieldText(&path_buf));
         },
         .closing => {
-            if (button(@src(), "保存して閉じる", true)) {
-                close_after = true;
-                _ = save(false);
-            }
+            if (button(@src(), "保存して閉じる", true)) saveAndClose();
             if (button(@src(), "保存しないで閉じる", false)) quit = true;
         },
         .changed => {
@@ -1152,6 +1160,7 @@ fn textArea() !void {
     for (dvui.events()) |*e| {
         if (e.evt == .key) held = e.evt.key.mod;
         if (!dvui.eventMatchSimple(e, wd)) continue;
+        if (mode == .closing and (e.evt == .key or e.evt == .text)) continue;
         switch (e.evt) {
             .key => |ke| if (ke.action != .up and preedit.items.len == 0) {
                 if (key(ke)) e.handle(@src(), wd);
