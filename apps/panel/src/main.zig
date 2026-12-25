@@ -1610,6 +1610,7 @@ fn loadWidgets() void {
     if (clips) |k| k.keep = @max(1, clip_set.max_items);
     if (clips) |k| {
         k.on.store(clip_set.on, .release);
+        k.refill.store(clip_set.keep_after_close, .release);
         if (!clip_set.on) k.forget(null);
     }
 }
@@ -2415,7 +2416,10 @@ pub fn main(init: std.process.Init) !void {
         agent = polkit.Agent.start(gpa, &wakeLoop);
     }
     if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.max_items), &wakeLoop);
-    if (clips) |k| k.on.store(clip_set.on, .release);
+    if (clips) |k| {
+        k.on.store(clip_set.on, .release);
+        k.refill.store(clip_set.keep_after_close, .release);
+    }
     watcher = config.watch(gpa, init.io, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
     if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop) else center = notify.Center.start(gpa, init.io, &wakeLoop);

@@ -147,6 +147,7 @@ pub const Clips = struct {
     items: std.ArrayList(Item) = .empty,
     keep: usize = 50,
     on: std.atomic.Value(bool) = .init(true),
+    refill: std.atomic.Value(bool) = .init(true),
     generation: u64 = 0,
     next_id: u64 = 1,
     wanted: ?u64 = null,
@@ -462,7 +463,7 @@ pub const Clips = struct {
             self.take();
             if (self.emptied) {
                 self.emptied = false;
-                if (!self.hidden) _ = self.serve();
+                if (!self.hidden and self.refill.load(.acquire)) _ = self.serve();
             }
             _ = wl.flush(self.display);
             var p = [_]linux.pollfd{

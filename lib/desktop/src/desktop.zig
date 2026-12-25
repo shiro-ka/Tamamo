@@ -13,6 +13,7 @@ pub const Clipboard = struct {
     on: bool = true,
     max_items: u16 = 50,
     paste_on_pick: bool = true,
+    keep_after_close: bool = true,
 
     pub const old_names = .{ .{ "keep", "max_items" }, .{ "paste", "paste_on_pick" } };
 };

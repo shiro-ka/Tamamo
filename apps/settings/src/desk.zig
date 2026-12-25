@@ -142,6 +142,8 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (!k.on) return;
     ui.note("電源を切るかログアウトすると消えます。パスワード管理のアプリが秘密の印を付けたものは、覚えません。", 1);
     if (ui.check("選んだら、そのまま貼り付ける", 3, &k.paste_on_pick)) store(gpa);
+    if (ui.check("コピーした元のアプリを閉じても、貼り付けられるようにする", 5, &k.keep_after_close)) store(gpa);
+    ui.note("オンのあいだは、アプリがわざと空にしたコピーも戻ります。パスワードなどを時間で消すアプリを使うなら、オフにしてください。", 6);
     var r = ui.row("覚える数", 4);
     defer r.deinit();
     var f: f32 = @floatFromInt(k.max_items);
