@@ -31,6 +31,7 @@ pub const Engine = struct {
     frame: u64 = 0,
     query: ?[:0]u8 = null,
     query_page: u32 = 0,
+    query_from: u32 = 0,
     hits: std.ArrayList(Hit) = .empty,
 
     pub fn start(self: *Engine) !void {
@@ -101,13 +102,14 @@ pub const Engine = struct {
         if (self.want_n > 0) self.poke();
     }
 
-    pub fn search(self: *Engine, text: []const u8) void {
+    pub fn search(self: *Engine, text: []const u8, from: usize) void {
         const q: ?[:0]u8 = if (text.len > 0) self.gpa.dupeSentinel(u8, text, 0) catch null else null;
         self.lock();
         defer self.unlock();
         if (self.query) |old| self.gpa.free(old);
         self.query = q;
         self.query_page = 0;
+        self.query_from = @intCast(from);
         self.hits.clearRetainingCapacity();
         self.poke();
     }
@@ -209,7 +211,7 @@ pub const Engine = struct {
     }
 
     fn findNext(self: *Engine) void {
-        const page = self.query_page;
+        const page: u32 = @intCast((self.query_page + self.query_from) % self.doc.sizes.len);
         self.query_page += 1;
         const id = self.doc_id;
         const q = self.gpa.dupeSentinel(u8, self.query.?, 0) catch return;
@@ -222,7 +224,9 @@ pub const Engine = struct {
         self.doneDoc();
         self.lock();
         if (id != self.doc_id or self.query == null or !std.mem.eql(u8, self.query.?, q)) return;
-        for (found.items) |r| self.hits.append(self.gpa, .{ .page = page, .rect = r }) catch break;
+        var at: usize = 0;
+        while (at < self.hits.items.len and self.hits.items[at].page < page) at += 1;
+        for (found.items, at..) |r, i| self.hits.insert(self.gpa, i, .{ .page = page, .rect = r }) catch break;
         if (found.items.len > 0 or self.query_page == self.doc.sizes.len) self.wake();
     }
 };

@@ -60,16 +60,18 @@ pub const List = struct {
         self.names = .empty;
     }
 
-    pub fn indexOf(self: *const List, path: []const u8) ?usize {
-        for (self.names.items, 0..) |n, i| if (std.mem.eql(u8, n, path)) return i;
-        return null;
+    pub fn placeOf(self: *const List, path: []const u8) usize {
+        for (self.names.items, 0..) |n, i| if (!naturalLess(n, path)) return i;
+        return self.names.items.len;
     }
 
     pub fn beside(self: *const List, path: []const u8, d: i32) ?[]const u8 {
-        const at: i64 = @intCast(self.indexOf(path) orelse return null);
+        if (self.names.items.len == 0) return null;
+        const at: i64 = @intCast(self.placeOf(path));
         const last: i64 = @as(i64, @intCast(self.names.items.len)) - 1;
-        const next = std.math.clamp(at + d, 0, last);
-        return if (next == at) null else self.names.items[@intCast(next)];
+        const listed = at <= last and std.mem.eql(u8, self.names.items[@intCast(at)], path);
+        const next = self.names.items[@intCast(std.math.clamp(if (listed or d < 0) at + d else at + d - 1, 0, last))];
+        return if (std.mem.eql(u8, next, path)) null else next;
     }
 };
 
@@ -112,4 +114,18 @@ fn naturalLess(a: []const u8, b: []const u8) bool {
 test naturalLess {
     try std.testing.expect(naturalLess("p2.jpg", "p10.jpg"));
     try std.testing.expect(!naturalLess("p10.jpg", "p2.jpg"));
+}
+
+test "a file that is not listed still has neighbours" {
+    const t = std.testing;
+    var list: List = .{};
+    defer list.names.deinit(t.allocator);
+    for ([_][]const u8{ "/a/1.png", "/a/3.png", "/a/10.png" }) |n| try list.names.append(t.allocator, @constCast(n));
+    try t.expectEqualStrings("/a/3.png", list.beside("/a/2.png", 1).?);
+    try t.expectEqualStrings("/a/1.png", list.beside("/a/2.png", -1).?);
+    try t.expectEqualStrings("/a/10.png", list.beside("/a/2.png", 1_000_000).?);
+    try t.expectEqualStrings("/a/10.png", list.beside("/a/20.png", -1).?);
+    try t.expectEqualStrings("/a/10.png", list.beside("/a/3.png", 1).?);
+    try t.expectEqual(null, list.beside("/a/1.png", -1));
+    try t.expectEqual(null, list.beside("/a/10.png", 1));
 }

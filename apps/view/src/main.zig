@@ -213,8 +213,12 @@ fn sync() void {
     }
     eng.tiles.clearRetainingCapacity();
     if (hits.items.len != eng.hits.items.len) {
+        const now = if (hit_at) |i| (if (i < hits.items.len) hits.items[i] else null) else null;
         hits.clearRetainingCapacity();
         hits.appendSlice(gpa, eng.hits.items) catch {};
+        if (now) |h| hit_at = for (hits.items, 0..) |x, i| {
+            if (std.meta.eql(x, h)) break i;
+        } else null;
         if (hit_at == null and hits.items.len > 0) jumpHit(firstHitFrom());
     }
     hits_done = eng.query == null or eng.query_page >= sizes.len;
@@ -471,7 +475,12 @@ fn frame() !dvui.App.Result {
 }
 
 fn icon(src: std.builtin.SourceLocation, name: []const u8, svg: []const u8) bool {
-    return dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(18), .padding = .all(tamamo_theme.current.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(tamamo_theme.current.radius.part) });
+    return letGo(dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(18), .padding = .all(tamamo_theme.current.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(tamamo_theme.current.radius.part) }));
+}
+
+fn letGo(clicked: bool) bool {
+    if (clicked) dvui.focusWidget(null, null, null);
+    return clicked;
 }
 
 fn toolbar() void {
@@ -491,7 +500,7 @@ fn toolbar() void {
     }
     var buf: [32]u8 = undefined;
     const percent = std.fmt.bufPrint(&buf, "{d:.0} %", .{k / onePercent() * 100}) catch "";
-    if (dvui.button(@src(), percent, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 64 }, .font = small, .margin = .{ .x = 2, .w = 2 } })) {
+    if (letGo(dvui.button(@src(), percent, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 64 }, .font = small, .margin = .{ .x = 2, .w = 2 } }))) {
         fit = .free;
         zoomTo(onePercent(), middle());
     }
@@ -500,14 +509,14 @@ fn toolbar() void {
         zoomTo(k * 1.25, middle());
     }
     if (is_pdf) {
-        if (dvui.button(@src(), "幅に合わせる", .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (fit == .width) .highlight else .control, .margin = .{ .x = 2, .w = 2 } })) fit = .width;
-        if (dvui.button(@src(), "1ページ", .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (fit == .page) .highlight else .control, .margin = .{ .x = 2, .w = 2 } })) fit = .page;
-    } else if (dvui.button(@src(), "全体", .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (fit == .page) .highlight else .control, .margin = .{ .x = 2, .w = 2 } })) fit = .page;
+        if (letGo(tamamo_theme.ui.choice(@src(), "幅に合わせる", fit == .width))) fit = .width;
+        if (letGo(tamamo_theme.ui.choice(@src(), "1ページ", fit == .page))) fit = .page;
+    } else if (letGo(tamamo_theme.ui.choice(@src(), "全体", fit == .page))) fit = .page;
     var where: [48]u8 = undefined;
     const text = if (!is_pdf and around.names.items.len == 0) "" else if (is_pdf)
         std.fmt.bufPrint(&where, "{d} / {d}", .{ if (sizes.len == 0) 0 else currentPage() + 1, sizes.len }) catch ""
     else
-        std.fmt.bufPrint(&where, "{d} / {d}", .{ (around.indexOf(path) orelse 0) + 1, around.names.items.len }) catch "";
+        std.fmt.bufPrint(&where, "{d} / {d}", .{ @min(around.placeOf(path) + 1, around.names.items.len), around.names.items.len }) catch "";
     dvui.labelNoFmt(@src(), text, .{ .align_x = 1 }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 80 } });
     dvui.labelNoFmt(@src(), std.fs.path.basename(path), .{}, .{ .gravity_y = 0.5, .expand = .horizontal });
 }
@@ -522,7 +531,7 @@ fn closeSearch() void {
     search_buf = @splat(0);
     hits.clearRetainingCapacity();
     hit_at = null;
-    eng.search("");
+    eng.search("", 0);
 }
 
 fn searchBar() void {
@@ -540,7 +549,7 @@ fn searchBar() void {
     if (changed) {
         hits.clearRetainingCapacity();
         hit_at = null;
-        eng.search(text);
+        eng.search(text, currentPage());
     } else if (entered) nextHit(if (sdl.SDL_GetModState() & sdl.SDL_KMOD_SHIFT != 0) -1 else 1);
     const empty = text.len == 0;
     te.deinit();
@@ -672,12 +681,23 @@ fn whole(v: f64) i32 {
     return @intFromFloat(@max(1, @ceil(v - 0.001)));
 }
 
+fn detailCovers(slot: *const Slot, x: f64, y: f64, w: f64, h: f64) bool {
+    const d = (slot.detail orelse return false).want;
+    if (d.turn != turn) return false;
+    const z = k / d.k;
+    const left = @as(f64, @floatFromInt(d.x)) * z;
+    const top = @as(f64, @floatFromInt(d.y)) * z;
+    return left <= std.math.clamp(area.x - x, 0, w) and top <= std.math.clamp(area.y - y, 0, h) and
+        left + @as(f64, @floatFromInt(d.w)) * z + 1 >= std.math.clamp(area.x + area.w - x, 0, w) and
+        top + @as(f64, @floatFromInt(d.h)) * z + 1 >= std.math.clamp(area.y + area.h - y, 0, h);
+}
+
 fn drawPage(i: usize, wants: *std.ArrayList(docs.Want), arena: std.mem.Allocator) void {
     const r = pageRect(i);
     const slot = &slots[i];
     const rect: Physical = .{ .x = @floatCast(r.x), .y = @floatCast(r.y), .w = @floatCast(r.w), .h = @floatCast(r.h) };
     if (is_pdf) rect.fill(.{}, .{ .color = .{ .color = .white } });
-    if (slot.base) |h| if (h.want.turn == turn) dvui.renderTexture(h.tex, .{ .r = rect, .s = 1 }, .{}) catch {};
+    if (slot.base) |h| if (h.want.turn == turn and !detailCovers(slot, r.x, r.y, r.w, r.h)) dvui.renderTexture(h.tex, .{ .r = rect, .s = 1 }, .{}) catch {};
     wantBase(i, wants, arena);
 
     const x0 = std.math.clamp(area.x - r.x, 0, r.w);
