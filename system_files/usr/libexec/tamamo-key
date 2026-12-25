@@ -20,20 +20,36 @@ light() {
     [ -n "$level" ] && show video-display-brightness light "明るさ $level%" "$level"
 }
 
+unsaved() {
+    rm -f "$file"
+    notify-send -a Tamamo -u critical -i dialog-error "保存できませんでした" "空きが足りないか、スクショのフォルダに書き込めません"
+    exit 1
+}
+
 shot() {
     dir=$(xdg-user-dir PICTURES)/Screenshots
     file=$dir/$(date +%Y-%m-%d_%H-%M-%S).png
-    mkdir -p "$dir"
+    if [ "$1" != choose ]; then
+        flock -n -E 9 "$XDG_RUNTIME_DIR/tamamo-shot.lock" true
+        [ $? = 9 ] && exit 0
+    fi
+    mkdir -p "$dir" || unsaved
     case $1 in
         choose)
             tamamo-shot "$file"
-            case $? in 0) ;; 3) exit 0 ;; *) area=$(slurp) && grim -g "$area" "$file" || exit 1 ;; esac ;;
-        window) area=$(tamamo-shot --focused) && grim -g "$area" "$file" || exit 1 ;;
-        area) area=$(slurp) && grim -g "$area" "$file" || exit 0 ;;
-        *) grim "$file" || exit 1 ;;
+            case $? in
+                0) ;;
+                3) exit 0 ;;
+                4) unsaved ;;
+                *) area=$(slurp) || exit 0; grim -g "$area" "$file" || unsaved ;;
+            esac ;;
+        window) area=$(tamamo-shot --focused) || exit 0; grim -g "$area" "$file" || unsaved ;;
+        area) area=$(slurp) || exit 0; grim -g "$area" "$file" || unsaved ;;
+        *) grim "$file" || unsaved ;;
     esac
-    wl-copy -t image/png < "$file"
-    answer=$(notify-send -a Tamamo -i "$file" -A default=開く "コピーして保存しました" "$(basename "$file")")
+    title=保存しました
+    wl-copy -t image/png < "$file" && title=コピーして保存しました
+    answer=$(notify-send -a Tamamo -i "$file" -A default=開く "$title" "$(basename "$file")")
     [ "$answer" = default ] && xdg-open "$file"
 }
 

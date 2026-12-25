@@ -18,6 +18,7 @@ const Screen = struct { rect: Rect, picture: area.Picture, output: *anyopaque, p
 const max_screens = 8;
 const reach = 10;
 const left = 3;
+const unsaved = 4;
 const lock_now = 2 | 4;
 
 var gpa: std.mem.Allocator = undefined;
@@ -26,6 +27,8 @@ var wake_type: u32 = 0;
 var screens: [max_screens]Screen = undefined;
 var screen_n: usize = 0;
 var windows: std.ArrayList(Rect) = .empty;
+var active_window: ?usize = null;
+var lock_fd: ?i32 = null;
 var mode: Mode = .area;
 var chosen: Rect = .{};
 var over: [2]f32 = .{ 0, 0 };
@@ -77,7 +80,12 @@ pub fn main(init: std.process.Init) !u8 {
     if (state != .take) return left;
     store();
     const target = targetNow() orelse return 1;
-    try save(word, target);
+    if (lock_fd) |fd| _ = linux.close(fd);
+    save(word, target) catch |err| {
+        std.log.err("save: {}", .{err});
+        std.Io.Dir.cwd().deleteFile(io, word) catch {};
+        return unsaved;
+    };
     return 0;
 }
 
@@ -87,6 +95,7 @@ fn alone() bool {
     const path = std.fmt.bufPrintSentinel(&buf, "{s}/tamamo-shot.lock", .{dir}, 0) catch return true;
     const rc = linux.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600);
     if (linux.errno(rc) != .SUCCESS) return true;
+    lock_fd = @intCast(rc);
     return linux.errno(linux.syscall2(.flock, rc, lock_now)) == .SUCCESS;
 }
 
@@ -97,6 +106,7 @@ fn readWindows(wins: *layer.Windows) void {
         io.sleep(.fromMilliseconds(5), .awake) catch {};
     }
     for (wins.list.items) |w| if (w.here and !w.minimized and w.w > 0 and w.h > 0) {
+        if (w.active()) active_window = windows.items.len;
         windows.append(gpa, .{ .x = @floatFromInt(w.x), .y = @floatFromInt(w.y), .w = @floatFromInt(w.w), .h = @floatFromInt(w.h) }) catch return;
     };
 }
@@ -174,6 +184,11 @@ fn screenAt(x: f32, y: f32) ?usize {
 }
 
 fn windowAt(x: f32, y: f32) ?usize {
+    if (active_window) |i| {
+        const r = windows.items[i];
+        const s = screens[screenAt(x, y) orelse at_screen].rect;
+        if (r.contains(x, y) and r.w * r.h > s.w * s.h * 0.8) return i;
+    }
     var best: ?usize = null;
     for (windows.items, 0..) |r, i| if (r.contains(x, y)) {
         if (best == null or r.w * r.h < windows.items[best.?].w * windows.items[best.?].h) best = i;
@@ -239,7 +254,9 @@ fn frame(s: *Screen, index: usize) void {
         if (e.handled) continue;
         switch (e.evt) {
             .mouse => |m| onMouse(s, index, e, m, k),
-            .key => |ke| if (ke.action == .down) onKey(ke),
+            .key => |ke| if (ke.action == .down and onKey(ke)) {
+                e.handled = true;
+            },
             else => {},
         }
     }
@@ -320,15 +337,16 @@ fn take() void {
     if (targetNow() != null) state = .take;
 }
 
-fn onKey(k: dvui.Event.Key) void {
+fn onKey(k: dvui.Event.Key) bool {
     switch (k.code) {
         .escape => state = .leave,
         .enter, .kp_enter, .space => take(),
         .s => setMode(.area),
         .w => setMode(.window),
         .c => if (k.mod.control()) take() else setMode(.screen),
-        else => {},
+        else => return false,
     }
+    return true;
 }
 
 fn onMouse(s: *Screen, index: usize, e: *dvui.Event, m: dvui.Event.Mouse, k: f32) void {
@@ -384,12 +402,12 @@ fn save(path: []const u8, target: Rect) !void {
     var pictures: [max_screens]area.Picture = undefined;
     for (screens[0..screen_n], pictures[0..screen_n]) |s, *p| p.* = s.picture;
     const got = try area.cut(gpa, pictures[0..screen_n], target);
+    var png: std.Io.Writer.Allocating = .init(gpa);
+    try dvui.PNGEncoder.writeWithResolution(&png.writer, std.mem.sliceAsBytes(got.pixels), @intCast(got.w), @intCast(got.h), 0);
+    if (!std.mem.endsWith(u8, png.written(), "IEND\xaeB`\x82")) return error.Encode;
     const file = try std.Io.Dir.cwd().createFile(io, path, .{});
     defer file.close(io);
-    var buf: [1 << 16]u8 = undefined;
-    var w = file.writer(io, &buf);
-    try dvui.PNGEncoder.writeWithResolution(&w.interface, std.mem.sliceAsBytes(got.pixels), @intCast(got.w), @intCast(got.h), 0);
-    try w.interface.flush();
+    try file.writeStreamingAll(io, png.written());
 }
 
 fn statePath(buf: []u8) ?[]const u8 {
