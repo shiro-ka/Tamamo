@@ -14,6 +14,7 @@
         .tamamo_config = .{ .path = "../../lib/config" },
         .tamamo_theme = .{ .path = "../../lib/theme" },
         .tamamo_wl = .{ .path = "../../lib/wl" },
+        .tamamo_popup = .{ .path = "../../lib/popup" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src" },
 }
