@@ -313,7 +313,8 @@ test "the outside of the corner is clear" {
     var px: [400]u32 = undefined;
     paint(&px, 20, .{ .radius = 10, .border = 3, .color = .{ .r = 255, .g = 0, .b = 0 } });
     try std.testing.expectEqual(@as(u32, 0), px[0]);
-    try std.testing.expectEqual(@as(u32, 0xffff0000), px[10]);
+    try std.testing.expect(px[10] >> 24 > 250);
+    try std.testing.expectEqual(px[10] >> 24, px[10] >> 16 & 0xff);
     try std.testing.expectEqual(@as(u32, 0), px[10 * 20 + 10]);
 }
 

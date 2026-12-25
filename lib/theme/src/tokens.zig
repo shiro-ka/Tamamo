@@ -108,6 +108,8 @@ pub fn contrast(top: Rgba, under: Rgba) f64 {
     return (@max(a, b) + 0.05) / (@min(a, b) + 0.05);
 }
 
+const allowed = [_][2][]const u8{ .{ "err", "err_tint" }, .{ "line_strong", "bg" }, .{ "line_strong", "panel" } };
+
 pub const Low = struct { top: []const u8, under: []const u8, got: f64, need: f64 };
 
 pub fn lows(t: Tokens(Rgba), out: []Low) []Low {
@@ -141,7 +143,14 @@ test "contrast of the loaded theme" {
     const theme = try parse(Sample, t.allocator, arena.allocator(), default_source, "default.zon");
     try t.expectApproxEqAbs(21, contrast(.{ .r = 255, .g = 255, .b = 255 }, .{ .r = 0, .g = 0, .b = 0 }), 0.01);
     var buf: [32]Low = undefined;
-    for (lows(theme, &buf)) |l| std.debug.print("{s} / {s}: {d:.2} < {d}\n", .{ l.top, l.under, l.got, l.need });
+    for (lows(theme, &buf)) |l| {
+        const known = for (allowed) |a| {
+            if (std.mem.eql(u8, a[0], l.top) and std.mem.eql(u8, a[1], l.under)) break true;
+        } else false;
+        if (known) continue;
+        std.debug.print("{s} / {s}: {d:.2} < {d}\n", .{ l.top, l.under, l.got, l.need });
+        return error.HardToRead;
+    }
 }
 
 test "a theme file changes only what it names" {

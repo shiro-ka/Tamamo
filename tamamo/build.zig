@@ -19,4 +19,6 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run tamamo");
     run_step.dependOn(&run_cmd.step);
+
+    b.step("test", "").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module })).step);
 }

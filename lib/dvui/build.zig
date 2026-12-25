@@ -1,7 +1,8 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    _ = b;
+    const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("clusters.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true }) });
+    b.step("test", "").dependOn(&b.addRunArtifact(t).step);
 }
 
 const changed = [_][]const u8{ "FontCache.zig", "render.zig", "widgets/TextEntryWidget.zig", "widgets/TextLayoutWidget.zig" };

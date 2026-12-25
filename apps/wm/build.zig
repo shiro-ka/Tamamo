@@ -55,6 +55,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(b.addExecutable(.{ .name = "tamamo-wm", .root_module = mod }));
 
     const test_step = b.step("test", "");
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     for ([_]std.Build.LazyPath{ b.path("src/tree.zig"), b.path("src/kde_input.zig"), b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), b.dependency("tamamo_ring", .{}).path("src/ring.zig"), b.dependency("tamamo_config", .{}).path("src/config.zig") }) |path| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = path,

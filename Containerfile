@@ -18,7 +18,7 @@ RUN set -eu; \
     tar -xJf "/tmp/$f" -C /opt/zig --strip-components=1; \
     rm "/tmp/$f"
 COPY tamamo /src
-RUN cd /src && /opt/zig/zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux --prefix /out
+RUN cd /src && /opt/zig/zig build test && /opt/zig/zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux --prefix /out
 
 FROM quay.io/fedora/fedora:45 AS apps-build
 RUN dnf -y install SDL3-devel wayland-devel && dnf clean all
@@ -46,6 +46,14 @@ RUN set -eu; \
             sleep $((n * 20)); \
             n=$((n + 1)); \
         done; \
+    done; \
+    for a in lib/dvui lib/theme apps/wm; do \
+        cd /src/$a; \
+        /opt/zig/zig build test --summary failures; \
+    done; \
+    for a in edit files monitor panel settings store tank term view; do \
+        cd /src/apps/$a; \
+        /opt/zig/zig build test -fsys=sdl3 --summary failures; \
     done; \
     cd /src/apps/wm; \
     /opt/zig/zig build -Doptimize=ReleaseFast -Dcpu=x86_64_v3 --prefix /out; \

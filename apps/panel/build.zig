@@ -63,12 +63,13 @@ pub fn build(b: *std.Build) void {
             .{ .name = "tamamo_desktop", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
         },
     }) })).step);
-    for ([_][]const u8{ "src/notify.zig", "src/tray.zig", "src/watcher.zig", "src/preview.zig", "src/clip.zig", "src/pins.zig" }) |file| {
+    for ([_][]const u8{ "src/notify.zig", "src/tray.zig", "src/watcher.zig", "src/preview.zig", "src/clip.zig", "src/pins.zig", "src/icons.zig", "src/config.zig" }) |file| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "tamamo_config", .module = config_mod }},
         }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }

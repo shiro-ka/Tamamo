@@ -2728,3 +2728,7 @@ fn blend(top: tokens.Rgba, under: tokens.Rgba) tokens.Rgba {
 fn wide(v: u8, a: u8) u32 {
     return @as(u32, @intCast(@as(u32, v) * a / 255)) * 0x01010101;
 }
+
+test {
+    _ = frames;
+}
