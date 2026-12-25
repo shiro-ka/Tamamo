@@ -35,6 +35,12 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "tamamo_wl", .module = wl_mod },
                 .{ .name = "tamamo_entry", .module = entry_mod },
                 .{ .name = "tamamo_link", .module = link_mod },
+                .{ .name = "tamamo_popup", .module = b.createModule(.{
+                    .root_source_file = b.dependency("tamamo_popup", .{}).path("src/popup.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{ .{ .name = "dvui", .module = dvui_mod }, .{ .name = "tamamo_theme", .module = theme_mod }, .{ .name = "tamamo_wl", .module = wl_mod } },
+                }) },
                 .{ .name = "tamamo_secret", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_secret", .{}).path("src/secret.zig"), .target = target, .optimize = optimize }) },
                 .{ .name = "tamamo_desktop", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
             },

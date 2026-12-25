@@ -24,14 +24,16 @@ shot() {
     dir=$(xdg-user-dir PICTURES)/Screenshots
     file=$dir/$(date +%Y-%m-%d_%H-%M-%S).png
     mkdir -p "$dir"
-    if [ "$1" = area ]; then
-        area=$(slurp) || exit 0
-        grim -g "$area" "$file" || exit 1
-    else
-        grim "$file" || exit 1
-    fi
+    case $1 in
+        choose)
+            tamamo-shot "$file"
+            case $? in 0) ;; 3) exit 0 ;; *) area=$(slurp) && grim -g "$area" "$file" || exit 1 ;; esac ;;
+        window) area=$(tamamo-shot --focused) && grim -g "$area" "$file" || exit 1 ;;
+        area) area=$(slurp) && grim -g "$area" "$file" || exit 0 ;;
+        *) grim "$file" || exit 1 ;;
+    esac
     wl-copy -t image/png < "$file"
-    answer=$(notify-send -a Tamamo -i "$file" -A default=開く "スクリーンショット" "$(basename "$file")")
+    answer=$(notify-send -a Tamamo -i "$file" -A default=開く "コピーして保存しました" "$(basename "$file")")
     [ "$answer" = default ] && xdg-open "$file"
 }
 
@@ -60,6 +62,8 @@ case $1 in
     previous) playerctl previous ;;
     screenshot) shot ;;
     screenshot-area) shot area ;;
+    screenshot-choose) shot choose ;;
+    screenshot-window) shot window ;;
     wake) wake ;;
     suspend) systemctl suspend ;;
     reboot | poweroff | logout)
