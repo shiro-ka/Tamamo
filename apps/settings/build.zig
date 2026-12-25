@@ -21,7 +21,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dvui", .module = dvui_mod },
             .{ .name = "tamamo_theme", .module = theme_mod },
             .{ .name = "tamamo_config", .module = config_mod },
-            .{ .name = "tamamo_widgets", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
+            .{ .name = "tamamo_desktop", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
             .{ .name = "tamamo_ring", .module = b.createModule(.{ .root_source_file = b.dependency("tamamo_ring", .{}).path("src/ring.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} }) },
         },
     });

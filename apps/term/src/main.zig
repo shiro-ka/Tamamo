@@ -2,7 +2,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const vt = @import("ghostty-vt");
 const tamamo_theme = @import("tamamo_theme");
-const widgets = @import("tamamo_widgets");
+const desktop = @import("tamamo_desktop");
 const keys = @import("keys.zig");
 const Pty = @import("pty.zig").Pty;
 const url = @import("url.zig");
@@ -24,8 +24,8 @@ pub const dvui_app: dvui.App = .{
 pub fn main(main_init: std.process.Init) !u8 {
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, "tamamo-term");
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
-    const desktop = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, desktop, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
+    const session = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
+    if (std.mem.indexOf(u8, session, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
     const args = try main_init.minimal.args.toSlice(main_init.arena.allocator());
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -713,7 +713,7 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
 fn rightPastes(gpa: std.mem.Allocator) bool {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    return widgets.load(arena.allocator(), dvui.io).term.right == .paste;
+    return desktop.load(arena.allocator(), dvui.io).term.menu_button == .paste;
 }
 
 var link_buf: [2048]u8 = undefined;

@@ -6,7 +6,7 @@ const icons = @import("icons.zig");
 const pins = @import("pins.zig");
 const popup = @import("popup.zig");
 const tray_mod = @import("tray.zig");
-const widgets = @import("tamamo_widgets");
+const desktop = @import("tamamo_desktop");
 const timer_mod = @import("timer.zig");
 const clip = @import("clip.zig");
 const polkit = @import("polkit.zig");
@@ -221,8 +221,8 @@ var ask_view: polkit.View = .{};
 var ask_bar: usize = 0;
 var password: secrets.Field(c) = .{};
 var clips: ?*clip.Clips = null;
-var clip_set: widgets.Clipboard = .{};
-var notes_set: widgets.Notes = .{};
+var clip_set: desktop.Clipboard = .{};
+var notes_set: desktop.Notifications = .{};
 var clip_bar: ?usize = null;
 var clip_at: usize = 0;
 var clip_query: [128]u8 = @splat(0);
@@ -1500,7 +1500,7 @@ fn ringLook(item: layer.Ring.Item) ?RingLook {
         .close => .{ .label = "閉じる", .icon = e.cross },
         .mute => .{ .label = "ミュート", .icon = e.sound_mute },
         .launcher => .{ .label = "起動メニュー", .icon = e.grid },
-        .history => .{ .label = "コピー履歴", .icon = e.archive },
+        .clipboard => .{ .label = "コピー履歴", .icon = e.archive },
         .move => .{ .label = "動かす", .icon = e.hand },
     };
 }
@@ -1575,16 +1575,16 @@ fn deskArea() [4]i32 {
 fn loadWidgets() void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const all = widgets.load(arena.allocator(), io);
+    const all = desktop.load(arena.allocator(), io);
     timer.set = all.timer;
     clip_set = all.clipboard;
-    if (notes_set.corner != all.notes.corner) cards_dirty = true;
-    notes_set = all.notes;
+    if (notes_set.corner != all.notifications.corner) cards_dirty = true;
+    notes_set = all.notifications;
     if (center) |n| {
         n.show.store(notes_set.show, .release);
         n.default_ms.store(@as(u32, notes_set.seconds) * 1000, .release);
     }
-    if (clips) |k| k.keep = @max(1, clip_set.keep);
+    if (clips) |k| k.keep = @max(1, clip_set.max_items);
     if (clips) |k| {
         k.on.store(clip_set.on, .release);
         if (!clip_set.on) k.forget(null);
@@ -1595,11 +1595,11 @@ fn saveWidgets() void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const d = deskArea();
-    timer.set.x = widgets.partOf(timer_at[0] - d[0], d[2], timer_mod.size);
-    timer.set.y = widgets.partOf(timer_at[1] - d[1], d[3], timer_mod.size);
-    var all = widgets.load(arena.allocator(), io);
+    timer.set.x = desktop.partOf(timer_at[0] - d[0], d[2], timer_mod.size);
+    timer.set.y = desktop.partOf(timer_at[1] - d[1], d[3], timer_mod.size);
+    var all = desktop.load(arena.allocator(), io);
     all.timer = timer.set;
-    widgets.save(arena.allocator(), io, all) catch {};
+    desktop.save(arena.allocator(), io, all) catch {};
 }
 
 fn syncTimer(shell: *layer.Shell, wins: *const layer.Windows) void {
@@ -1610,7 +1610,7 @@ fn syncTimer(shell: *layer.Shell, wins: *const layer.Windows) void {
     }
     if (timer.grab != null or timer_ghost != null) return;
     const d = deskArea();
-    const at: [2]i32 = .{ d[0] + widgets.placed(timer.set.x, d[2], timer_mod.size), d[1] + widgets.placed(timer.set.y, d[3], timer_mod.size) };
+    const at: [2]i32 = .{ d[0] + desktop.placed(timer.set.x, d[2], timer_mod.size), d[1] + desktop.placed(timer.set.y, d[3], timer_mod.size) };
     if (timer_win) |p| {
         if (!std.meta.eql(at, timer_at)) p.surf.place(at[0], at[1], timer_mod.size, timer_mod.size);
         timer_at = at;
@@ -2361,7 +2361,7 @@ pub fn main(init: std.process.Init) !void {
         password.lockMemory();
         agent = polkit.Agent.start(gpa, &wakeLoop);
     }
-    if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.keep), &wakeLoop);
+    if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.max_items), &wakeLoop);
     if (clips) |k| k.on.store(clip_set.on, .release);
     watcher = config.watch(gpa, init.io, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
@@ -2610,7 +2610,7 @@ pub fn main(init: std.process.Init) !void {
         wins.pull();
         answer(&wins);
         const had = tab_n;
-        if (clips) |k| if (k.takePlaced() and clip_set.paste) wins.paste();
+        if (clips) |k| if (k.takePlaced() and clip_set.paste_on_pick) wins.paste();
         syncTabs(&shell, &wins);
         const had_timer = timer_win != null;
         syncTimer(&shell, &wins);

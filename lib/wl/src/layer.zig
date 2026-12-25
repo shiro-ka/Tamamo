@@ -965,7 +965,7 @@ pub const max_tabs = 16;
 pub const Tabs = struct { x: i32, y: i32, w: u32, at: u32, ids: [32]u32 = undefined, n: usize = 0 };
 
 pub const Ring = struct {
-    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history, move };
+    pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, clipboard, move };
 
     seq: i32,
     x: i32,

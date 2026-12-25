@@ -2,7 +2,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const Zoir = std.zig.Zoir;
 
-pub const State = enum { missing, ok, partly, broken };
+pub const State = enum { missing, ok, renamed, partly, broken };
 
 pub fn Read(comptime T: type) type {
     return struct { value: T, state: State };
@@ -24,6 +24,7 @@ const Picker = struct {
     ast: *const std.zig.Ast,
     zoir: *const Zoir,
     bad: bool = false,
+    renamed: bool = false,
 
     fn whole(self: *Picker, comptime T: type, node: Zoir.Node.Index) ?T {
         var diagnostics: std.zon.parse.Diagnostics = undefined;
@@ -45,6 +46,14 @@ const Picker = struct {
                 self.into(info.child, node, &inner);
                 out.* = inner;
                 return;
+            },
+            .@"enum" => if (@hasDecl(T, "old_names")) switch (node.get(self.zoir)) {
+                .enum_literal => |n| inline for (T.old_names) |pair| if (std.mem.eql(u8, n.get(self.zoir), pair[0])) {
+                    out.* = @field(T, pair[1]);
+                    self.renamed = true;
+                    return;
+                },
+                else => {},
             },
             else => {},
         }
@@ -68,9 +77,20 @@ const Picker = struct {
                     self.into(@FieldType(T, field), got.vals.at(@intCast(i)), &@field(out, field));
                     break true;
                 }
-            } else false;
+            } else self.oldField(T, got.names, name, got.vals.at(@intCast(i)), out);
             if (!known) self.bad = true;
         }
+    }
+
+    fn oldField(self: *Picker, comptime T: type, names: anytype, name: []const u8, node: Zoir.Node.Index, out: *T) bool {
+        if (!@hasDecl(T, "old_names")) return false;
+        inline for (T.old_names) |pair| if (std.mem.eql(u8, name, pair[0])) {
+            self.renamed = true;
+            for (names) |n| if (std.mem.eql(u8, n.get(self.zoir), pair[1])) return true;
+            self.into(@FieldType(T, pair[1]), node, &@field(out, pair[1]));
+            return true;
+        };
+        return false;
     }
 
     fn items(self: *Picker, comptime Child: type, node: Zoir.Node.Index, out: *[]const Child) void {
@@ -102,20 +122,34 @@ pub fn parse(comptime T: type, arena: std.mem.Allocator, text: [:0]const u8, def
     var p: Picker = .{ .arena = arena, .ast = &ast, .zoir = &zoir };
     var out = default;
     p.into(T, .root, &out);
-    return .{ .value = out, .state = if (p.bad) .partly else .ok };
+    return .{ .value = out, .state = if (p.bad) .partly else if (p.renamed) .renamed else .ok };
 }
 
 pub fn read(comptime T: type, arena: std.mem.Allocator, io: std.Io, file: []const u8, default: T) Read(T) {
     const text = std.Io.Dir.cwd().readFileAllocOptions(io, file, arena, .limited(1 << 20), .of(u8), 0) catch |err|
         return .{ .value = default, .state = if (err == error.FileNotFound) .missing else .broken };
     const out = parse(T, arena, text, default);
-    if (out.state != .ok) std.log.warn("{s}: 読めない所は既定の値にしました", .{file});
+    if (out.state == .partly or out.state == .broken) std.log.warn("{s}: 読めない所は既定の値にしました", .{file});
     return out;
 }
 
 pub fn load(comptime T: type, arena: std.mem.Allocator, io: std.Io, name: []const u8) T {
     const file = path(arena, name) catch return .{};
     return read(T, arena, io, file, .{}).value;
+}
+
+pub fn loadFirst(comptime T: type, arena: std.mem.Allocator, io: std.Io, names: []const []const u8) T {
+    const files = arena.alloc([]const u8, names.len) catch return .{};
+    for (files, names) |*file, name| file.* = path(arena, name) catch return .{};
+    return readFirst(T, arena, io, files);
+}
+
+pub fn readFirst(comptime T: type, arena: std.mem.Allocator, io: std.Io, files: []const []const u8) T {
+    for (files) |file| {
+        const got = read(T, arena, io, file, .{});
+        if (got.state != .missing) return got.value;
+    }
+    return .{};
 }
 
 pub fn save(comptime T: type, arena: std.mem.Allocator, io: std.Io, name: []const u8, value: T) !void {
@@ -127,7 +161,8 @@ pub fn write(comptime T: type, arena: std.mem.Allocator, io: std.Io, file: []con
     try cwd.createDirPath(io, std.fs.path.dirname(file).?);
     switch (read(T, arena, io, file, value).state) {
         .missing, .ok => {},
-        .partly, .broken => try keepOld(arena, io, file),
+        .renamed => try keepOld(arena, io, file, "old"),
+        .partly, .broken => try keepOld(arena, io, file, "bad"),
     }
     var out: std.Io.Writer.Allocating = .init(arena);
     try std.zon.stringify.serialize(value, .{ .emit_default_optional_fields = false }, &out.writer);
@@ -139,12 +174,12 @@ pub fn write(comptime T: type, arena: std.mem.Allocator, io: std.Io, file: []con
     try to.replace(io);
 }
 
-fn keepOld(arena: std.mem.Allocator, io: std.Io, file: []const u8) !void {
+fn keepOld(arena: std.mem.Allocator, io: std.Io, file: []const u8, comptime end: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     const text = try cwd.readFileAlloc(io, file, arena, .limited(16 << 20));
     var k: usize = 1;
     while (k < 100) : (k += 1) {
-        const name = if (k == 1) try std.fmt.allocPrint(arena, "{s}.bad", .{file}) else try std.fmt.allocPrint(arena, "{s}.bad{d}", .{ file, k });
+        const name = if (k == 1) try std.fmt.allocPrint(arena, "{s}." ++ end, .{file}) else try std.fmt.allocPrint(arena, "{s}." ++ end ++ "{d}", .{ file, k });
         var to = cwd.createFile(io, name, .{ .exclusive = true }) catch |err| {
             if (err == error.PathAlreadyExists) continue;
             return err;

@@ -6,7 +6,7 @@ const Server = @import("server.zig").Server;
 const ring = @import("ring");
 const devices = @import("devices.zig");
 const frames = @import("frame.zig");
-const widgets = @import("tamamo_widgets");
+const desktop = @import("tamamo_desktop");
 const wp = wayland.client.wp;
 const wl = wayland.client.wl;
 const zwlr = wayland.client.zwlr;
@@ -18,9 +18,9 @@ const Dir = tree.Dir;
 const Theme = tokens.Tokens(tokens.Rgba);
 const Mods = river.SeatV1.Modifiers;
 
-var gap: i32 = (widgets.Windows{}).gap;
-var border: i32 = (widgets.Windows{}).border;
-var radius: i32 = (widgets.Windows{}).corner();
+var gap: i32 = (desktop.Windows{}).gap;
+var border: i32 = (desktop.Windows{}).border;
+var radius: i32 = (desktop.Windows{}).corner();
 var kit: ?frames.Kit = null;
 const tab_bar = 34;
 const tab_height = 30;
@@ -435,9 +435,9 @@ var mode: Mode = .normal;
 var ahead: ?Ahead = null;
 var board: ?frames.Board = null;
 var grips: std.ArrayList(*Grip) = .empty;
-var in_middle: widgets.Windows.Middle = .tabs;
-var grab = true;
-var crowd: widgets.Windows.Crowd = .care;
+var drop_center: desktop.Windows.DropCenter = .tabs;
+var drag_gaps = true;
+var when_small: desktop.Windows.WhenSmall = .auto;
 var glide_ms: u16 = 0;
 var glide_at: i128 = 0;
 var shapes: ?*wp.CursorShapeManagerV1 = null;
@@ -1064,7 +1064,7 @@ fn wantsTrigger(s: *Seat, t: *Trigger) bool {
     if (ring_rest > nowNs()) return false;
     const w = (if (t.obj == .key) focused() else s.hover) orelse return true;
     if (w.fullscreen) return false;
-    for (ring_set.off) |id| if (std.ascii.eqlIgnoreCase(id, w.app_id.items)) return false;
+    for (ring_set.hidden_apps) |id| if (std.ascii.eqlIgnoreCase(id, w.app_id.items)) return false;
     return true;
 }
 
@@ -1155,7 +1155,7 @@ fn runHold(s: *Seat) void {
                     s.obj.opStartPointer();
                 }
             }
-            const slop: i32 = @min(ring_set.distance, 500);
+            const slop: i32 = @min(ring_set.drag_distance, 500);
             if (h.lost) {
                 if (finishOp(s, h)) h.phase = .leaving;
             } else if (h.trigger.kind == .plain) {
@@ -1314,7 +1314,7 @@ fn onDone(cb: *wl.Callback, _: wl.Callback.Event, s: *Seat) void {
 fn itemAt(h: Hold, i: usize) ring.Item {
     const item = ring_set.items[i];
     return switch (item) {
-        .none, .launcher, .screenshot, .mute, .history => item,
+        .none, .launcher, .screenshot, .mute, .clipboard => item,
         .close, .move => if (h.win == null) .none else item,
         else => if (h.win) |w| if (ring.pressFor(item, w.app_id.items) == null) .none else item else .none,
     };
@@ -1329,7 +1329,7 @@ fn doItem(s: *Seat, item: ring.Item, win: ?*Window) !void {
         },
         .move => s.carry = win,
         .launcher => ask(.launcher),
-        .history => ask(.clipboard),
+        .clipboard => ask(.clipboard),
         .screenshot => spawn("/usr/libexec/tamamo-key screenshot-area"),
         .mute => spawn("/usr/libexec/tamamo-key volume-mute"),
         .copy, .paste, .cut, .undo => {
@@ -1689,13 +1689,13 @@ fn sendTo(w: *Window, s: *Space) !void {
 fn loadLook() void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const look = widgets.load(arena.allocator(), io).windows;
+    const look = desktop.load(arena.allocator(), io).windows;
     gap = @min(look.gap, 64);
     border = @min(look.border, 16);
     radius = look.corner();
-    in_middle = look.middle;
-    grab = look.grab;
-    crowd = look.crowd;
+    drop_center = look.drop_center;
+    drag_gaps = look.drag_gaps;
+    when_small = look.when_small;
     const moves = switch (look.motion) {
         .desktop => ring.desktopMoves(arena.allocator(), io),
         .on => true,
@@ -2043,7 +2043,7 @@ fn landing(w: *Window, o: *Output, x: i32, y: i32) ?Landing {
     if (near == w) return null;
     if (!on_tabs) if (dropSide(near.rect, x, y)) |d| return .{ .beside = .{ .target = near, .side = d } };
     if (n == s.tiles.find(w)) return null;
-    if (tabs or in_middle == .tabs) return .{ .join = near };
+    if (tabs or drop_center == .tabs) return .{ .join = near };
     return if (s == w.space) .{ .swap = near } else null;
 }
 
@@ -2401,7 +2401,7 @@ fn manage() !void {
 }
 
 fn openIn(s: *Space, w: *Window) !void {
-    if (crowd == .same or !s.wants(w)) return s.add(w);
+    if (when_small == .shrink or !s.wants(w)) return s.add(w);
     if (s.top()) |t| if (t.maximized or t.fullscreen) {
         w.maximized = true;
     };
@@ -2410,9 +2410,9 @@ fn openIn(s: *Space, w: *Window) !void {
     const n = s.tiles.find(near).?;
     if (n.kind.leaf.tabs) try s.tiles.land(w, .{ .near = near }) else {
         const at = if (halves(n, w)) |side| .{ n, side } else at: {
-            if (crowd == .tabs) break :at null;
+            if (when_small == .tabs) break :at null;
             const big = s.tiles.biggest().?;
-            if (crowd == .care) for (big.kind.leaf.items.items) |x| if (x.mine) break :at null;
+            if (when_small == .auto) for (big.kind.leaf.items.items) |x| if (x.mine) break :at null;
             break :at .{ big, halves(big, w) orelse break :at null };
         };
         try s.tiles.land(w, if (at) |a| .{ .beside = .{ .target = a[0].kind.leaf.active(), .side = a[1] } } else .{ .join = near });
@@ -2553,7 +2553,7 @@ fn render() void {
         };
         for ([_]bool{ true, false }) |low| {
             for (s.stack.items) |w| if (w.visible and (w.isTiled() and !w.maximized and !w.fullscreen) == low) show(o, w);
-            if (low and grab and !locked) if (s.tiles.root) |root| layGrips(root, &grip_n) catch |err| std.log.err("grip: {}", .{err});
+            if (low and drag_gaps and !locked) if (s.tiles.root) |root| layGrips(root, &grip_n) catch |err| std.log.err("grip: {}", .{err});
         }
         for (seats.items) |seat| if (seat.op) |op| if (op.kind == .move) op.win.node.placeTop();
     }

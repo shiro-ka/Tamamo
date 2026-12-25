@@ -1,7 +1,21 @@
 const std = @import("std");
 const config = @import("tamamo_config");
 
-pub const Item = enum { none, copy, paste, cut, undo, screenshot, close, mute, launcher, history, move };
+pub const Item = enum {
+    none,
+    copy,
+    paste,
+    cut,
+    undo,
+    screenshot,
+    close,
+    mute,
+    launcher,
+    clipboard,
+    move,
+
+    pub const old_names = .{.{ "history", "clipboard" }};
+};
 pub const Mod = enum { shift, ctrl, alt, super };
 pub const Trigger = struct { both: bool = false, button: ?u32 = null, key: ?u32 = null, mods: []const Mod = &.{} };
 
@@ -11,13 +25,15 @@ pub const Settings = struct {
     on: bool = true,
     triggers: []const Trigger = &.{.{ .both = true }},
     items: [8]Item = .{ .copy, .screenshot, .paste, .close, .cut, .mute, .undo, .launcher },
-    distance: u16 = 8,
+    drag_distance: u16 = 8,
     settle_ms: u16 = 60,
-    off: []const []const u8 = &.{},
+    hidden_apps: []const []const u8 = &.{},
     motion: Motion = .desktop,
     appear_ms: u16 = 100,
     fade_ms: u16 = 250,
     linger_ms: u16 = 120,
+
+    pub const old_names = .{ .{ "distance", "drag_distance" }, .{ "off", "hidden_apps" } };
 };
 
 pub const reach = 150;
@@ -127,4 +143,50 @@ test "motion follows the desktop" {
     try std.testing.expect(stillIn("[General]\nx=1\n[KDE]\nAnimationDurationFactor=0\n"));
     try std.testing.expect(!stillIn("[KDE]\nAnimationDurationFactor=0.5\n"));
     try std.testing.expect(!stillIn("[Other]\nAnimationDurationFactor=0\n"));
+}
+
+test "settings written before the names changed keep every value" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\.{
+        \\    .on = false,
+        \\    .triggers = .{ .{ .both = true, .mods = .{} }, .{ .both = false, .button = 275, .mods = .{ .super } } },
+        \\    .items = .{ .copy, .history, .paste, .move, .none, .mute, .undo, .launcher },
+        \\    .distance = 21,
+        \\    .settle_ms = 61,
+        \\    .off = .{ "foot", "org.kde.krita" },
+        \\    .motion = .on,
+        \\    .appear_ms = 1,
+        \\    .fade_ms = 2,
+        \\    .linger_ms = 3,
+        \\}
+    ;
+    const got = config.parse(Settings, a, text, .{});
+    try t.expectEqual(config.State.renamed, got.state);
+    const want: Settings = .{
+        .on = false,
+        .triggers = &.{ .{ .both = true }, .{ .button = 275, .mods = &.{.super} } },
+        .items = .{ .copy, .clipboard, .paste, .move, .none, .mute, .undo, .launcher },
+        .drag_distance = 21,
+        .settle_ms = 61,
+        .hidden_apps = &.{ "foot", "org.kde.krita" },
+        .motion = .on,
+        .appear_ms = 1,
+        .fade_ms = 2,
+        .linger_ms = 3,
+    };
+    try t.expectEqualDeep(want, got.value);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "ring.zon", .data = text });
+    const name = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), "ring.zon" });
+    for (0..2) |_| try config.write(Settings, a, t.io, name, got.value);
+    try t.expectEqualStrings(text, try tmp.dir.readFileAlloc(t.io, "ring.zon.old", a, .limited(4000)));
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "ring.zon.old2", .{}));
+    const again = config.read(Settings, a, t.io, name, .{});
+    try t.expectEqual(config.State.ok, again.state);
+    try t.expectEqualDeep(want, again.value);
 }

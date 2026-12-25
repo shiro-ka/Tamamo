@@ -1,7 +1,7 @@
 .{
-    .name = .tamamo_widgets,
+    .name = .tamamo_desktop,
     .version = "0.0.0",
-    .fingerprint = 0xfd4b793cef0757c6,
+    .fingerprint = 0x6972985971b53df7,
     .minimum_zig_version = "0.17.0",
     .paths = .{ "build.zig", "build.zig.zon", "src" },
 }

@@ -1,12 +1,12 @@
 const std = @import("std");
 const dvui = @import("dvui");
-const widgets = @import("tamamo_widgets");
+const desktop = @import("tamamo_desktop");
 
 pub const size = 200;
 const ns_per_min = 60 * std.time.ns_per_s;
 
 pub const Timer = struct {
-    set: widgets.Timer = .{},
+    set: desktop.Timer = .{},
     state: enum { idle, running, paused, over } = .idle,
     ends: i128 = 0,
     left: i128 = 0,

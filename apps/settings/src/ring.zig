@@ -23,7 +23,7 @@ const item_names = names: {
         .close => "ウィンドウを閉じる",
         .mute => "音のミュート",
         .launcher => "起動メニュー",
-        .history => "コピー履歴",
+        .clipboard => "コピー履歴",
         .move => "ウィンドウを動かす",
     };
     break :names out;
@@ -56,7 +56,7 @@ fn load(gpa: std.mem.Allocator) void {
             sized = true;
         } else if (t.button != null or t.key != null) extra.append(gpa, t) catch {};
     }
-    off.appendSlice(gpa, s.off) catch {};
+    off.appendSlice(gpa, s.hidden_apps) catch {};
     readApps(gpa);
     _ = sdl.SDL_AddEventWatch(onEvent, null);
 }
@@ -118,7 +118,7 @@ fn store(gpa: std.mem.Allocator) void {
     if (sized) list.append(gpa, .{ .button = right, .mods = &.{.super} }) catch return;
     list.appendSlice(gpa, extra.items) catch return;
     s.triggers = list.items;
-    s.off = off.items;
+    s.hidden_apps = off.items;
     var tmp: std.heap.ArenaAllocator = .init(gpa);
     defer tmp.deinit();
     shared.save(tmp.allocator(), dvui.io, s) catch {
@@ -291,9 +291,9 @@ pub fn frame(gpa: std.mem.Allocator) void {
         ui.heading("動かしたと見なす距離", 4);
         var r = ui.row("ピクセル", 200);
         defer r.deinit();
-        var f: f32 = @as(f32, @floatFromInt(s.distance));
+        var f: f32 = @as(f32, @floatFromInt(s.drag_distance));
         if (dvui.sliderEntry(@src(), "{d:0.0}", .{ .value = &f, .min = 2, .max = 40, .interval = 1 }, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
-            s.distance = @intFromFloat(@round(std.math.clamp(f, 2, 40)));
+            s.drag_distance = @intFromFloat(@round(std.math.clamp(f, 2, 40)));
             store(gpa);
         }
     }

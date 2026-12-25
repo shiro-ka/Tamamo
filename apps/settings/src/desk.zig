@@ -1,24 +1,24 @@
 const std = @import("std");
 const dvui = @import("dvui");
-const widgets = @import("tamamo_widgets");
+const desktop = @import("tamamo_desktop");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 const ring = @import("ring.zig");
 
-var set: ?widgets.Settings = null;
+var set: ?desktop.Settings = null;
 
 fn store(gpa: std.mem.Allocator) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var now = widgets.load(arena.allocator(), dvui.io);
+    var now = desktop.load(arena.allocator(), dvui.io);
     now.timer.on = set.?.timer.on;
     now.timer.sound = set.?.timer.sound;
     now.clipboard = set.?.clipboard;
     now.windows = set.?.windows;
     now.idle = set.?.idle;
     now.term = set.?.term;
-    now.notes = set.?.notes;
-    widgets.save(arena.allocator(), dvui.io, now) catch run.say("設定を保存できませんでした");
+    now.notifications = set.?.notifications;
+    desktop.save(arena.allocator(), dvui.io, now) catch run.say("設定を保存できませんでした");
 }
 
 fn size(label: []const u8, idx: usize, value: *u16, min: u16, max: u16) bool {
@@ -31,7 +31,7 @@ fn size(label: []const u8, idx: usize, value: *u16, min: u16, max: u16) bool {
 }
 
 pub fn printIdle(arena: std.mem.Allocator, io: std.Io) void {
-    const s = widgets.load(arena, io).idle.seconds();
+    const s = desktop.load(arena, io).idle.seconds();
     var buf: [64]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "{d} {d} {d}\n", .{ s[0], s[1], s[2] }) catch return;
     _ = std.c.write(1, text.ptr, text.len);
@@ -41,7 +41,7 @@ fn load(gpa: std.mem.Allocator) void {
     if (set != null) return;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    set = widgets.load(arena.allocator(), dvui.io);
+    set = desktop.load(arena.allocator(), dvui.io);
 }
 
 const minutes = [_]u16{ 0, 1, 3, 5, 10, 15, 30, 60, 120 };
@@ -61,9 +61,9 @@ pub fn powerFrame(gpa: std.mem.Allocator) void {
     load(gpa);
     const i = &set.?.idle;
     ui.heading("触っていないとき", 0);
-    var changed = after("ロックするまで", 0, &i.lock);
-    if (after("画面を消すまで", 1, &i.screen_off)) changed = true;
-    if (after("スリープするまで", 2, &i.sleep)) changed = true;
+    var changed = after("ロックするまで", 0, &i.lock_minutes);
+    if (after("画面を消すまで", 1, &i.screen_off_minutes)) changed = true;
+    if (after("スリープするまで", 2, &i.sleep_minutes)) changed = true;
     ui.note("動画の再生中など、アプリが止めている間は数えません。スリープするときは、いつもロックします。", 0);
     if (!changed) return;
     store(gpa);
@@ -72,7 +72,7 @@ pub fn powerFrame(gpa: std.mem.Allocator) void {
 
 pub fn notesFrame(gpa: std.mem.Allocator) void {
     load(gpa);
-    const n = &set.?.notes;
+    const n = &set.?.notifications;
     ui.heading("通知", 0);
     if (ui.check("通知を画面に出す", 0, &n.show)) store(gpa);
     ui.note("出さないときも、届いた通知はパネルのベルから読めます。急ぎの通知は、いつも出します。", 0);
@@ -90,27 +90,27 @@ pub fn frame(gpa: std.mem.Allocator) void {
     ui.heading("ウィンドウ", 2);
     const w = &set.?.windows;
     var moved = size("枠の太さ", 10, &w.border, 0, 8);
-    const most = widgets.Windows.most(w.border);
+    const most = desktop.Windows.most(w.border);
     if (moved) w.radius = most;
     if (most > 0 and size("角の丸み", 11, &w.radius, 0, most)) moved = true;
     if (size("ウィンドウの間", 12, &w.gap, 0, 32)) moved = true;
     ui.note("丸みは、中のアプリの角を枠で隠せる範囲で選べます。枠の太さを変えると、いちばん大きい丸みになります。", 2);
-    var middle: usize = @backingInt(w.middle);
-    if (ui.choose("真ん中に落とすと", 13, &.{ "タブにする", "入れ替える" }, &middle)) {
-        w.middle = @fromBackingInt(@intCast(middle));
+    var at_center: usize = @backingInt(w.drop_center);
+    if (ui.choose("真ん中に落とすと", 13, &.{ "タブにする", "入れ替える" }, &at_center)) {
+        w.drop_center = @fromBackingInt(@intCast(at_center));
         moved = true;
     }
-    if (ui.check("ウィンドウの間をつかんで大きさを変える", 14, &w.grab)) moved = true;
-    if (w.grab) ui.note("間を2回続けて押すと、同じ大きさに戻ります。", 3);
-    var crowd: usize = @backingInt(w.crowd);
-    if (ui.choose("小さすぎるとき", 17, &.{ "場面に合わせて選ぶ", "いちばん大きいものを半分にする", "タブで重ねる", "そのまま小さくする" }, &crowd)) {
-        w.crowd = @fromBackingInt(@intCast(crowd));
+    if (ui.check("ウィンドウの間をつかんで大きさを変える", 14, &w.drag_gaps)) moved = true;
+    if (w.drag_gaps) ui.note("間を2回続けて押すと、同じ大きさに戻ります。", 3);
+    var small: usize = @backingInt(w.when_small);
+    if (ui.choose("小さすぎるとき", 17, &.{ "場面に合わせて選ぶ", "いちばん大きいものを半分にする", "タブで重ねる", "そのまま小さくする" }, &small)) {
+        w.when_small = @fromBackingInt(@intCast(small));
         moved = true;
     }
-    switch (w.crowd) {
-        .care => ui.note("新しく開くウィンドウが使えない小ささになるときは、いちばん大きいウィンドウの場所を半分にします。それを自分で並べていたときは、タブで重ねます。全画面や最大化のときは、いっぱいの大きさで前に出ます。", 4),
-        .biggest, .tabs => ui.note("全画面や最大化のときは、いっぱいの大きさで前に出ます。", 4),
-        .same => {},
+    switch (w.when_small) {
+        .auto => ui.note("新しく開くウィンドウが使えない小ささになるときは、いちばん大きいウィンドウの場所を半分にします。それを自分で並べていたときは、タブで重ねます。全画面や最大化のときは、いっぱいの大きさで前に出ます。", 4),
+        .split_largest, .tabs => ui.note("全画面や最大化のときは、いっぱいの大きさで前に出ます。", 4),
+        .shrink => {},
     }
     var motion: usize = @backingInt(w.motion);
     if (ui.choose("場所が替わるとき", 15, &.{ "デスクトップの設定に合わせる", "動かす", "動かさない" }, &motion)) {
@@ -132,9 +132,9 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
 
     ui.heading("ターミナル", 4);
-    var right: usize = @backingInt(set.?.term.right);
-    if (ui.choose("副のボタンを押すと", 18, &.{ "メニューを出す", "貼り付ける" }, &right)) {
-        set.?.term.right = @fromBackingInt(@intCast(right));
+    var button: usize = @backingInt(set.?.term.menu_button);
+    if (ui.choose("副のボタンを押すと", 18, &.{ "メニューを出す", "貼り付ける" }, &button)) {
+        set.?.term.menu_button = @fromBackingInt(@intCast(button));
         store(gpa);
     }
 
@@ -143,12 +143,12 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (ui.check("コピーしたものを覚えて、Super+V で選ぶ", 2, &k.on)) store(gpa);
     if (!k.on) return;
     ui.note("電源を切るかログアウトすると消えます。パスワード管理のアプリが秘密の印を付けたものは、覚えません。", 1);
-    if (ui.check("選んだら、そのまま貼り付ける", 3, &k.paste)) store(gpa);
+    if (ui.check("選んだら、そのまま貼り付ける", 3, &k.paste_on_pick)) store(gpa);
     var r = ui.row("覚える数", 4);
     defer r.deinit();
-    var f: f32 = @floatFromInt(k.keep);
+    var f: f32 = @floatFromInt(k.max_items);
     if (dvui.sliderEntry(@src(), "{d:0.0}", .{ .value = &f, .min = 10, .max = 200, .interval = 10 }, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
-        k.keep = @intFromFloat(@round(std.math.clamp(f, 10, 200)));
+        k.max_items = @intFromFloat(@round(std.math.clamp(f, 10, 200)));
         store(gpa);
     }
 }

@@ -12,7 +12,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.dependency("tamamo_theme", .{}).path("src/theme.zig"),
         .imports = &.{ .{ .name = "dvui", .module = dvui_mod }, .{ .name = "tamamo_config", .module = config_mod } },
     });
-    const widgets_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_widgets", .{}).path("src/widgets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} });
+    const desktop_mod = b.createModule(.{ .root_source_file = b.dependency("tamamo_desktop", .{}).path("src/desktop.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "tamamo_config", .module = config_mod }} });
     const vt_mod = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .@"app-runtime" = .none }).module("ghostty-vt");
 
     const exe = b.addExecutable(.{
@@ -27,7 +27,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "dvui", .module = dvui_mod },
                 .{ .name = "tamamo_theme", .module = theme_mod },
                 .{ .name = "ghostty-vt", .module = vt_mod },
-                .{ .name = "tamamo_widgets", .module = widgets_mod },
+                .{ .name = "tamamo_desktop", .module = desktop_mod },
             },
         }),
     });
