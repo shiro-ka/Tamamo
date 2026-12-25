@@ -117,6 +117,7 @@ fn side() void {
 }
 
 fn frame() !dvui.App.Result {
+    const closing = tamamo_theme.wantsClose();
     run.focus(sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window) & sdl.SDL_WINDOW_INPUT_FOCUS != 0);
     var all = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .background = true, .style = .window });
     defer all.deinit();
@@ -146,7 +147,7 @@ fn frame() !dvui.App.Result {
         .notes => desk.notesFrame(gpa),
         .panel => {},
     }
-    return .ok;
+    return if (closing) .close else .ok;
 }
 
 test {

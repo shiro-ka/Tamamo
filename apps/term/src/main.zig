@@ -2,6 +2,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const vt = @import("ghostty-vt");
 const tamamo_theme = @import("tamamo_theme");
+const widgets = @import("tamamo_widgets");
 const keys = @import("keys.zig");
 const Pty = @import("pty.zig").Pty;
 const url = @import("url.zig");
@@ -328,7 +329,7 @@ fn findBar(gpa: std.mem.Allocator) void {
     if (dvui.buttonIcon(@src(), "下へ", dvui.entypo.chevron_down, .{}, .{}, small)) step = .prev;
     if (dvui.buttonIcon(@src(), "上へ", dvui.entypo.chevron_up, .{}, .{}, small)) step = .next;
     if (find_buf[0] != 0) dvui.label(@src(), "{d} / {d}", .{ find_now[0], find_now[1] }, .{ .font = font, .gravity_x = 1, .gravity_y = 0.5 });
-    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &find_buf }, .placeholder = "探す文字" }, .{ .font = font, .expand = .horizontal });
+    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &find_buf }, .placeholder = "探す" }, .{ .font = font, .expand = .horizontal });
     if (find_focus) {
         find_focus = false;
         dvui.focusWidget(te.data().id, null, null);
@@ -662,10 +663,16 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
         },
         .press => {
             const b = button orelse return;
+            const sent = sendMouse(grid, .press, b, me.mod, me.p);
+            if (b == .right and !sent) {
+                if (!rightPastes(gpa)) return noteLink(gpa, grid.cell(me.p));
+                e.handle(@src(), wd);
+                return pasteText(gpa, sdl.SDL_GetClipboardText());
+            }
             e.handle(@src(), wd);
             dvui.captureMouse(wd, e.num);
             held_button = b;
-            if (sendMouse(grid, .press, b, me.mod, me.p)) return;
+            if (sent) return;
             switch (b) {
                 .left => if (!me.mod.control() or !openUrl(gpa, grid.cell(me.p))) pressSelect(grid.cell(me.p), me.mod.shift()),
                 .middle => pasteText(gpa, sdl.SDL_GetPrimarySelectionText()),
@@ -703,6 +710,46 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
     }
 }
 
+fn rightPastes(gpa: std.mem.Allocator) bool {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    return widgets.load(arena.allocator(), dvui.io).term.right == .paste;
+}
+
+var link_buf: [2048]u8 = undefined;
+var link_len: usize = 0;
+
+fn noteLink(gpa: std.mem.Allocator, at: vt.Coordinate) void {
+    const link = urlAt(gpa, at) orelse "";
+    link_len = if (link.len < link_buf.len) link.len else 0;
+    @memcpy(link_buf[0..link_len], link[0..link_len]);
+    link_buf[link_len] = 0;
+}
+
+fn menu(gpa: std.mem.Allocator, rect: dvui.Rect.Physical) void {
+    cur.lock.lockUncancelable(dvui.io);
+    const some = cur.term.screens.active.selection != null;
+    cur.lock.unlock(dvui.io);
+    const items = [_]tamamo_theme.MenuItem{
+        .{ .text = "リンクを開く" },
+        .{ .text = "リンクをコピー" },
+        .{ .text = "コピー", .on = some },
+        .{ .text = "貼り付け", .on = sdl.SDL_HasClipboardText() },
+        .{ .text = "検索" },
+        .{ .text = "新しいタブ" },
+    };
+    const skip: usize = if (link_len > 0) 0 else 2;
+    const chosen = tamamo_theme.contextMenu(@src(), rect, items[skip..]) orelse return;
+    switch (chosen + skip) {
+        0 => _ = openLink(link_buf[0..link_len]),
+        1 => _ = sdl.SDL_SetClipboardText(&link_buf),
+        2 => copySelection(gpa, false),
+        3 => pasteText(gpa, sdl.SDL_GetClipboardText()),
+        4 => openFind(),
+        else => newTab(gpa),
+    }
+}
+
 fn urlAt(_: std.mem.Allocator, at: vt.Coordinate) ?[]const u8 {
     const start = cur.view.viewportStart() + at.y;
     if (start >= cur.view.row_data.len) return null;
@@ -717,7 +764,10 @@ fn urlAt(_: std.mem.Allocator, at: vt.Coordinate) ?[]const u8 {
 }
 
 fn openUrl(gpa: std.mem.Allocator, at: vt.Coordinate) bool {
-    const link = urlAt(gpa, at) orelse return false;
+    return openLink(urlAt(gpa, at) orelse return false);
+}
+
+fn openLink(link: []const u8) bool {
     const child = std.process.spawn(dvui.io, .{
         .argv = &.{ "xdg-open", link },
         .stdin = .ignore,
@@ -744,7 +794,7 @@ fn frame() !dvui.App.Result {
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);
     term_id = wd.id;
-    if (!finding and dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
+    if (!finding and !tamamo_theme.menu_open and dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
     const focused = dvui.focusedWidgetId() == wd.id and sdl.SDL_GetKeyboardFocus() != null;
 
     const mono: dvui.Font = .find(.{ .family = mono_family, .size = font_size });
@@ -779,6 +829,7 @@ fn frame() !dvui.App.Result {
         }
         if (tabs.items.len == 0) return .close;
     }
+    menu(gpa, rs.r);
     try fitTerminal(grid);
     for (tabs.items) |t| if (t.title_dirty.swap(false, .acq_rel)) {
         t.lock.lockUncancelable(dvui.io);

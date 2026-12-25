@@ -50,7 +50,14 @@ pub const Idle = struct {
 pub const Corner = enum { top_left, top_right, bottom_left, bottom_right };
 pub const Notes = struct { show: bool = true, seconds: u16 = 6, corner: Corner = .top_right };
 
+pub const Term = struct {
+    right: Right = .menu,
+
+    pub const Right = enum { menu, paste };
+};
+
 pub const Settings = struct {
+    term: Term = .{},
     timer: Timer = .{},
     clipboard: Clipboard = .{},
     windows: Windows = .{},

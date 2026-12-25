@@ -420,6 +420,7 @@ fn updateSelection() void {
 }
 
 fn frame() !dvui.App.Result {
+    const closing = tamamo_theme.wantsClose();
     takeDrop();
     sync();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window });
@@ -462,7 +463,7 @@ fn frame() !dvui.App.Result {
             dvui.timer(f.data().id, 500_000);
         }
     }
-    return keys();
+    return if (closing) .close else keys();
 }
 
 fn icon(src: std.builtin.SourceLocation, name: []const u8, svg: []const u8) bool {
@@ -499,7 +500,7 @@ fn toolbar() void {
         if (dvui.button(@src(), "1ページ", .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (fit == .page) .highlight else .control, .margin = .{ .x = 2, .w = 2 } })) fit = .page;
     } else if (dvui.button(@src(), "全体", .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (fit == .page) .highlight else .control, .margin = .{ .x = 2, .w = 2 } })) fit = .page;
     var where: [48]u8 = undefined;
-    const text = if (is_pdf)
+    const text = if (!is_pdf and around.names.items.len == 0) "" else if (is_pdf)
         std.fmt.bufPrint(&where, "{d} / {d}", .{ if (sizes.len == 0) 0 else currentPage() + 1, sizes.len }) catch ""
     else
         std.fmt.bufPrint(&where, "{d} / {d}", .{ (around.indexOf(path) orelse 0) + 1, around.names.items.len }) catch "";
@@ -732,7 +733,7 @@ fn scrollMark(_: *dvui.WidgetData) void {
     const h: f32 = @floatCast(@max(24 * unit, area.h * area.h / all.h));
     const y: f32 = @floatCast(oy / (all.h - area.h) * (area.h - h));
     const w: f32 = @floatCast(5 * unit);
-    (Physical{ .x = area.x + area.w - w - 2, .y = area.y + y, .w = w, .h = h }).fill(.all(w / 2), .{ .color = .{ .color = dvui.themeGet().color(.control, .text).opacity(0.5) } });
+    (Physical{ .x = area.x + area.w - w - 2, .y = area.y + y, .w = w, .h = h }).fill(.all(w / 2), .{ .color = .{ .color = tamamo_theme.current.text_disabled } });
 }
 
 fn keys() dvui.App.Result {
@@ -744,7 +745,6 @@ fn keys() dvui.App.Result {
         const ctrl = ke.mod.control();
         e.handled = true;
         switch (ke.code) {
-            .q, .w => if (ctrl) return .close,
             .f => if (ctrl and is_pdf) openSearch(),
             .c => if (ctrl) copy(),
             .f11 => toggleFull(),

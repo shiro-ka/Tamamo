@@ -176,6 +176,7 @@ fn colorRow(label: []const u8, idx: usize, custom: *bool, hsv: *dvui.Color.HSV) 
 }
 
 fn frame() !dvui.App.Result {
+    const closing = tamamo_theme.wantsClose();
     var changed = false;
     {
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .style = .window });
@@ -234,5 +235,5 @@ fn frame() !dvui.App.Result {
         }
     }
     if (changed) save();
-    return .ok;
+    return if (closing) .close else .ok;
 }

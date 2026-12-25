@@ -190,7 +190,11 @@ fn small() dvui.Font {
     return f.withSize(@max(9, f.size - 2));
 }
 
+var search_asked = false;
+
 fn frame() !dvui.App.Result {
+    const closing = tamamo_theme.wantsClose();
+    search_asked = tamamo_theme.pressed(.f);
     try sync();
     follow();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(8) });
@@ -202,7 +206,6 @@ fn frame() !dvui.App.Result {
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .key or e.evt.key.action != .down) continue;
         const ke = e.evt.key;
-        if (ke.mod.control() and (ke.code == .q or ke.code == .w)) return .close;
         if (ke.code == .escape) {
             if (armed == .ask) armed = .no else {
                 picked = null;
@@ -211,7 +214,7 @@ fn frame() !dvui.App.Result {
         } else if (ke.code == .delete and picked != null) press();
         dvui.refresh(null, @src(), null);
     }
-    return .ok;
+    return if (closing) .close else .ok;
 }
 
 fn cards() void {
@@ -303,6 +306,7 @@ fn tools() void {
     {
         const w = std.math.clamp(dvui.windowRect().w - 560, 80, 220);
         var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = filter_buf[0 .. filter_buf.len - 1] }, .placeholder = "絞り込む" }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = w, .h = dvui.themeGet().font_body.lineHeight() }, .max_size_content = .{ .w = w, .h = 100 } });
+        if (search_asked) dvui.focusWidget(te.data().id, null, null);
         if (te.text_changed) {
             stale = true;
             rank.clearRetainingCapacity();

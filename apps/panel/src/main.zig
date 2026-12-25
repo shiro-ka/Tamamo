@@ -773,7 +773,7 @@ fn trayMenuFrame(m: TrayMenu) bool {
         const mark: []const u8 = if (e.toggle) |on| (if (on) "✓ " else "   ") else "";
         const label = std.fmt.bufPrint(&label_buf, "{s}{s}{s}", .{ indent[0..@min(indent.len, @as(usize, e.depth) * 3)], mark, e.label.get() }) catch e.label.get();
         if (!e.enabled) {
-            dvui.labelNoFmt(@src(), label, .{}, .{ .id_extra = i, .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 }, .color_text = .{ .color = dvui.themeGet().color(.control, .text).opacity(0.5) } });
+            dvui.labelNoFmt(@src(), label, .{}, .{ .id_extra = i, .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 }, .color_text = .{ .color = tamamo_theme.current.text_disabled } });
             continue;
         }
         if (menuItem(label, i)) {
@@ -1372,7 +1372,7 @@ fn historyFrame() bool {
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer head.deinit();
-        if (dvui.button(@src(), "全部消す", .{}, .{ .font = fonts[1], .gravity_x = 1, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 } })) {
+        if (tamamo_theme.pressTwice(@src(), "", "全部消す", "もう一度押すと消す", .{ .font = fonts[1], .gravity_x = 1, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 } })) {
             cc.forget();
             keep = false;
         }
@@ -1715,7 +1715,7 @@ fn clipsFrame() bool {
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer head.deinit();
-        forget = dvui.button(@src(), "全部消す", .{ .draw_focus = false }, .{ .font = fonts[1], .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 } });
+        forget = tamamo_theme.pressTwice(@src(), "", "全部消す", "もう一度押すと消す", .{ .font = fonts[1], .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 } });
         var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = clip_query[0 .. clip_query.len - 1] }, .placeholder = "コピーしたものから探す" }, .{ .expand = .horizontal });
         if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
         if (te.text_changed) clip_at = 0;
@@ -2025,9 +2025,9 @@ fn quitFrame(wins: *layer.Windows) void {
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
     defer line.deinit();
     const look: dvui.Options = .{ .font = fonts[1], .padding = .{ .x = 14, .y = 6, .w = 14, .h = 6 }, .margin = .{ .x = 8 }, .corners = .all(6) };
-    if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) quitting = null;
     var buf: [96]u8 = undefined;
-    if (dvui.button(@src(), std.fmt.bufPrint(&buf, "保存せずに{s}", .{it.label}) catch it.label, .{ .draw_focus = false }, look.override(.{ .style = .err }))) finishQuit(wins, q.item);
+    const go = dvui.button(@src(), std.fmt.bufPrint(&buf, "保存せずに{s}", .{it.label}) catch it.label, .{ .draw_focus = false }, look.override(.{ .style = .err }));
+    if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) quitting = null else if (go) finishQuit(wins, q.item);
 }
 
 fn powerFrame(wins: *layer.Windows) bool {
@@ -2086,7 +2086,7 @@ fn launcherFrame(wins: *layer.Windows) bool {
 
     var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
     const power = powerButton();
-    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query_buf[0 .. query_buf.len - 1] }, .placeholder = "検索" }, .{ .expand = .horizontal });
+    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query_buf[0 .. query_buf.len - 1] }, .placeholder = "アプリを探す" }, .{ .expand = .horizontal });
     if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
     const entered = te.enter_pressed;
     const q = te.getText();

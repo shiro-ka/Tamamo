@@ -1,5 +1,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const tamamo_theme = @import("tamamo_theme");
 const run = @import("run.zig");
 const ui = @import("ui.zig");
 
@@ -221,7 +222,7 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
                 asking_n = s.ssid.len;
             }
         }
-        if (saved) |uuid| if (dvui.button(@src(), "忘れる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
+        if (saved) |uuid| if (tamamo_theme.pressTwice(@src(), uuid, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
         var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
         defer box.deinit();
         dvui.labelNoFmt(@src(), s.ssid, .{}, .{ .padding = .{} });
@@ -232,11 +233,15 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
     if (!asked) return;
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 8 } });
     defer line.deinit();
-    const cancel = dvui.button(@src(), "やめる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window });
+    var cancel = dvui.button(@src(), "やめる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window });
     var go = dvui.button(@src(), "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .highlight });
     var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &password }, .password_char = "•", .placeholder = "パスワード" }, .{ .expand = .horizontal, .gravity_y = 0.5 });
     if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
     if (te.enter_pressed) go = true;
+    for (dvui.events()) |*e| if (!e.handled and e.evt == .key and e.evt.key.action == .down and e.evt.key.code == .escape) {
+        e.handled = true;
+        cancel = true;
+    };
     const typed = te.getText();
     if (go and typed.len > 0) {
         const input = std.fmt.allocPrint(a, "{s}\n", .{typed}) catch return;

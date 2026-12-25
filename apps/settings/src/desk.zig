@@ -16,6 +16,7 @@ fn store(gpa: std.mem.Allocator) void {
     now.clipboard = set.?.clipboard;
     now.windows = set.?.windows;
     now.idle = set.?.idle;
+    now.term = set.?.term;
     now.notes = set.?.notes;
     widgets.save(arena.allocator(), dvui.io, now) catch run.say("設定を保存できませんでした");
 }
@@ -128,6 +129,13 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (t.on) {
         ui.note("何もない所を押したまま動かすと、場所を変えられます。時間は、ホイールで1分ずつ変わります。", 0);
         if (ui.check("時間が来たら音を鳴らす", 1, &t.sound)) store(gpa);
+    }
+
+    ui.heading("ターミナル", 4);
+    var right: usize = @backingInt(set.?.term.right);
+    if (ui.choose("副のボタンを押すと", 18, &.{ "メニューを出す", "貼り付ける" }, &right)) {
+        set.?.term.right = @fromBackingInt(@intCast(right));
+        store(gpa);
     }
 
     const k = &set.?.clipboard;

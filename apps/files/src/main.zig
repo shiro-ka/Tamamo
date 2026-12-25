@@ -2946,6 +2946,9 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
 }
 
 fn frame() !dvui.App.Result {
+    const closing = mode == .browse and tamamo_theme.pressed(.q);
+    const tab_closing = mode == .browse and filter_on and tamamo_theme.pressed(.w);
+    const tab_opening = mode == .browse and filter_on and tamamo_theme.pressed(.t);
     const gpa = dvui.currentWindow().gpa;
     const font = dvui.themeGet().font_body;
     const small = font.withSize(tamamo_theme.current.font_size - 2);
@@ -2953,7 +2956,7 @@ fn frame() !dvui.App.Result {
     if (drives_dirty.swap(false, .acq_rel)) loadDrives(gpa);
     var next_path: ?[]const u8 = null;
     var open_path: ?[]const u8 = null;
-    var action: Action = .none;
+    var action: Action = if (tab_closing) .close_tab else if (tab_opening) .new_tab else .none;
 
     finishJob(gpa);
     updateWatch(gpa, dvui.currentWindow());
@@ -3058,16 +3061,19 @@ fn frame() !dvui.App.Result {
         }
 
         {
-            var tools = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 4, .w = 4 }, .min_size_content = .{ .h = 49 } });
+            var tools = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .x = 4, .w = 4 }, .min_size_content = .{ .h = 49 } });
             defer tools.deinit();
 
             const count = markedCount();
             switch (mode) {
                 .browse, .goto => switch (view) {
                     .folder => {
-                        if (dvui.button(@src(), "新しいフォルダ", .{}, .{ .font = small })) action = .new_folder;
-                        if (dvui.button(@src(), "新しいファイル", .{}, .{ .font = small })) action = .new_file;
-                        if (count == 1) {
+                        const w = tools.data().contentRect().w;
+                        if (count == 0 or w > small.size * 60) {
+                            if (dvui.button(@src(), "新しいフォルダ", .{}, .{ .font = small })) action = .new_folder;
+                            if (dvui.button(@src(), "新しいファイル", .{}, .{ .font = small })) action = .new_file;
+                        }
+                        if (count == 1 and w > small.size * 38) {
                             if (dvui.button(@src(), "名前を変える", .{}, .{ .font = small })) action = .rename;
                         }
                         if (count > 0) {
@@ -3113,7 +3119,7 @@ fn frame() !dvui.App.Result {
                 },
                 .confirm_delete, .confirm_empty => {
                     const n = if (mode == .confirm_empty) entries.items.len else count;
-                    dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(4), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
+                    dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(4), .padding = .all(6), .margin = .all(4) });
                     if (dvui.button(@src(), "消す", .{}, .{ .font = small })) action = if (mode == .confirm_empty) .empty else .delete;
                     if (dvui.button(@src(), "やめる", .{}, .{ .font = small })) action = .cancel;
                 },
@@ -3260,6 +3266,7 @@ fn frame() !dvui.App.Result {
     }
 
     propsWindow(gpa, small);
+    const last_tab = action == .close_tab and tabs.items.len < 2;
     run(gpa, action, &next_path, &open_path) catch |err| showError(err);
     if (next_path) |path| changeDir(gpa, path) catch |err| {
         gpa.free(path);
@@ -3267,5 +3274,9 @@ fn frame() !dvui.App.Result {
     };
     if (open_path) |path| openFile(gpa, path) catch |err| showError(err);
     if (action != .none) dvui.refresh(null, @src(), null);
+    if (!closing and !last_tab) return .ok;
+    if (job == null) return .close;
+    showInfo("作業が終わってから閉じてください");
+    dvui.refresh(null, @src(), null);
     return .ok;
 }

@@ -44,7 +44,6 @@ var found_for: ?u64 = null;
 var detail: ?[]const u8 = null;
 var detail_text: []const u8 = "";
 var detail_arena: std.heap.ArenaAllocator = undefined;
-var armed = false;
 var icons: std.StringHashMapUnmanaged(?[]const u8) = .empty;
 var installed: []work.Installed = &.{};
 var snap: std.heap.ArenaAllocator = undefined;
@@ -157,7 +156,11 @@ fn search() void {
     for (hits.items) |h| found.append(gpa, h.at) catch return;
 }
 
+var search_asked = false;
+
 fn frame() !dvui.App.Result {
+    const closing = tamamo_theme.wantsClose();
+    search_asked = tamamo_theme.pressed(.f);
     sync();
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(8) });
     defer all.deinit();
@@ -170,15 +173,13 @@ fn frame() !dvui.App.Result {
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .key or e.evt.key.action != .down) continue;
         const ke = e.evt.key;
-        if (ke.mod.control() and (ke.code == .q or ke.code == .w)) return .close;
         if (ke.code == .escape or (ke.mod.alt() and ke.code == .left)) close();
     }
-    return .ok;
+    return if (closing) .close else .ok;
 }
 
 fn close() void {
     detail = null;
-    armed = false;
     dvui.refresh(null, @src(), null);
 }
 
@@ -203,7 +204,7 @@ fn top() void {
     const h = dvui.themeGet().font_body.lineHeight();
     const w = std.math.clamp(dvui.windowRect().w - 460, 100, 320);
     var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query[0 .. query.len - 1] }, .placeholder = "名前や説明で探す" }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = w, .h = h }, .max_size_content = .{ .w = w, .h = h + 20 } });
-    if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
+    if (dvui.firstFrame(te.data().id) or search_asked) dvui.focusWidget(te.data().id, null, null);
     if (te.text_changed) {
         page = .find;
         close();
@@ -309,7 +310,6 @@ fn show(id: []const u8) void {
     const a = detail_arena.allocator();
     detail = a.dupe(u8, id) catch return;
     detail_text = "";
-    armed = false;
     if (by_id.get(id)) |i| {
         detail_text = catalog.describe(a, &apps[i]) catch "";
         if (!statusOf(id).on) back.askSize(apps[i].ref);
@@ -415,10 +415,7 @@ fn showDetail(id: []const u8) void {
         } else if (s.on) {
             if (tab(@src(), "開く", true)) launch(id);
             if (s.update and tab(@src(), "更新", false)) back.add(.update, id, s.ref);
-            if (dvui.button(@src(), if (armed) "もう一度押すと消す" else "消す", .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (armed) .err else .control, .margin = .{ .x = 2, .w = 2 } })) {
-                if (armed) back.add(.uninstall, id, s.ref);
-                armed = !armed;
-            }
+            if (tamamo_theme.pressTwice(@src(), id, "消す", "もう一度押すと消す", .{ .gravity_y = 0.5, .margin = .{ .x = 2, .w = 2 } })) back.add(.uninstall, id, s.ref);
         } else if (app) |x| {
             if (tab(@src(), "入れる", true)) back.add(.install, id, x.ref);
             back.lock();

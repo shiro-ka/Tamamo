@@ -541,6 +541,30 @@ fn indent(out: bool) void {
     if (one) moveTo(@max(from, at -| (len - text.items.len)), false) else anchor = from;
 }
 
+fn menu(rect: Physical) void {
+    const s = selection();
+    const some = s[0] != s[1];
+    const chosen = tamamo_theme.contextMenu(@src(), rect, &.{
+        .{ .text = "コピー", .on = some },
+        .{ .text = "切り取り", .on = some },
+        .{ .text = "貼り付け", .on = sdl.SDL_HasClipboardText() },
+        .{ .text = "全部選ぶ", .on = buf.text.items.len > 0 },
+        .{ .text = "元に戻す", .on = buf.done.items.len > 0 },
+    }) orelse return;
+    switch (chosen) {
+        0 => copy(false),
+        1 => copy(true),
+        2 => paste(false),
+        3 => {
+            anchor = 0;
+            cursor = buf.text.items.len;
+            want_col = null;
+        },
+        else => step(true),
+    }
+    dvui.refresh(null, @src(), null);
+}
+
 fn copy(cut: bool) void {
     var s = selection();
     if (s[0] == s[1]) {
@@ -802,8 +826,16 @@ fn label(src: std.builtin.SourceLocation, text: []const u8) void {
 
 fn bar() void {
     if (mode == .edit) return;
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = @backingInt(mode), .expand = .horizontal, .padding = .all(6) });
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = @backingInt(mode), .expand = .horizontal, .padding = .all(6) });
     defer row.deinit();
+    const notice: []const u8 = switch (mode) {
+        .closing => "保存していない変更があります",
+        .changed => "開いたあとに、ほかで変更されています",
+        else => "",
+    };
+    if (notice.len > 0) dvui.labelNoFmt(@src(), notice, .{}, .{ .margin = .all(4) });
+    var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+    defer group.deinit();
     switch (mode) {
         .edit => {},
         .find => {
@@ -842,7 +874,6 @@ fn bar() void {
             if (go and fieldText(&path_buf).len > 0) saveAs(fieldText(&path_buf));
         },
         .closing => {
-            label(@src(), "保存していない変更があります");
             if (button(@src(), "保存して閉じる", true)) {
                 close_after = true;
                 save(false);
@@ -850,7 +881,6 @@ fn bar() void {
             if (button(@src(), "保存しないで閉じる", false)) quit = true;
         },
         .changed => {
-            label(@src(), "開いたあとに、ほかで変更されています");
             if (button(@src(), "上書きする", true)) save(true);
             if (button(@src(), "読み直す", false)) {
                 close_after = false;
@@ -859,7 +889,7 @@ fn bar() void {
             }
         },
     }
-    if (icon(@src(), "閉じる", entypo.cross)) leave();
+    if (icon(@src(), if (mode == .find or mode == .line) "閉じる" else "やめる", entypo.cross)) leave();
 }
 
 fn statusBar() void {
@@ -941,7 +971,7 @@ fn textArea() !void {
     defer box.deinit();
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);
-    if (focus_text or mode == .edit and dvui.focusedWidgetId() != wd.id) {
+    if (focus_text or mode == .edit and !tamamo_theme.menu_open and dvui.focusedWidgetId() != wd.id) {
         focus_text = false;
         dvui.focusWidget(wd.id, null, null);
     }
@@ -982,6 +1012,7 @@ fn textArea() !void {
             else => {},
         }
     }
+    menu(rs.r);
     top.line = @min(top.line, buf.lineCount() - 1);
     top.row = @min(top.row, rowsOf(top.line).len - 1);
     if (follow) {
@@ -1095,6 +1126,12 @@ fn mouse(wd: *dvui.WidgetData, e: *dvui.Event, me: dvui.Event.Mouse) void {
             dvui.focusWidget(wd.id, null, e.num);
         },
         .press => {
+            if (me.button == .right) {
+                const at = placeAt(me.p);
+                const s = selection();
+                if (at < s[0] or at >= s[1]) moveTo(at, false);
+                return;
+            }
             if (me.button != .left and me.button != .middle) return;
             e.handle(@src(), wd);
             const at = placeAt(me.p);
@@ -1221,7 +1258,7 @@ fn colorsOf(arena: std.mem.Allocator, line: usize) ?[]const syntax.Kind {
 fn inkOf(kind: syntax.Kind) dvui.Color {
     return switch (kind) {
         .plain => theme.text,
-        .comment => theme.text.opacity(0.5),
+        .comment => theme.text_disabled,
         .string => .{ .r = 0x9f, .g = 0xd3, .b = 0x9a },
         .number => .{ .r = 0xf0, .g = 0xb0, .b = 0x7c },
         .keyword, .heading => theme.accent,
@@ -1265,7 +1302,7 @@ fn draw(fonts: *const Fonts, focused: bool) !void {
         if (v.r.row == 0) {
             const num = try std.fmt.allocPrint(arena, "{d}", .{v.r.line + 1});
             const w = grid.w * @as(f32, @floatFromInt(num.len));
-            try fonts.draw(.mono, num, .{ .x = grid.x + grid.gutter - grid.w - w, .y = spot(y, 0, 1).y, .w = w, .h = grid.h }, if (now_line) theme.text else theme.text.opacity(0.4));
+            try fonts.draw(.mono, num, .{ .x = grid.x + grid.gutter - grid.w - w, .y = spot(y, 0, 1).y, .w = w, .h = grid.h }, if (now_line) theme.text else theme.text_disabled);
         }
         if (mode == .find and hits_for.len > 0) {
             var i = hitFrom(v.from -| hits_for.len);
@@ -1356,7 +1393,7 @@ fn scrollMark(rs: dvui.RectScale) void {
     const h = @max(24 * rs.s, rs.r.h * rows / (lines + rows));
     const y = @min(1, @as(f32, @floatFromInt(top.line)) / lines) * (rs.r.h - h);
     const w = 5 * rs.s;
-    (Physical{ .x = rs.r.x + rs.r.w - w - 2, .y = rs.r.y + y, .w = w, .h = h }).fill(.all(w / 2), .{ .color = .{ .color = theme.text.opacity(0.35) } });
+    (Physical{ .x = rs.r.x + rs.r.w - w - 2, .y = rs.r.y + y, .w = w, .h = h }).fill(.all(w / 2), .{ .color = .{ .color = theme.text_disabled } });
 }
 
 test {

@@ -5,6 +5,6 @@ GenericName=Image and PDF Viewer
 GenericName[ja]=画像と PDF を見る
 Keywords=photo;picture;pdf;写真;画像;
 Exec=tamamo-view %f
-Icon=image-viewer
+Icon=org.kde.gwenview
 Categories=Graphics;Viewer;
 MimeType=image/png;image/jpeg;image/webp;image/gif;image/avif;image/heic;image/heif;image/jxl;image/svg+xml;image/bmp;image/tiff;image/x-icon;image/qoi;application/pdf;
