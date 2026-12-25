@@ -286,14 +286,14 @@ fn draw() void {
     var tm: Tm = undefined;
     _ = localtime_r(&at, &tm);
     var buf: [64]u8 = undefined;
-    dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d}:{d:0>2}", .{ @as(u32, @intCast(tm.hour)), @as(u32, @intCast(tm.min)) }) catch "", .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .padding = .{}, .min_size_content = .{ .w = 420 }, .font = t.font_body.withWeight(.bold).withSize(84) });
-    dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d}月{d}日({s})", .{ @as(u32, @intCast(tm.mon + 1)), @as(u32, @intCast(tm.mday)), days[@intCast(tm.wday)] }) catch "", .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .padding = .{}, .margin = .{ .h = 36 }, .font = t.font_body.withSize(18) });
+    dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d}:{d:0>2}", .{ @as(u32, @intCast(tm.hour)), @as(u32, @intCast(tm.min)) }) catch "", .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .padding = .{}, .min_size_content = .{ .w = 420 }, .font = t.font_body.withWeight(.bold).withSize(tamamo_theme.current.font_size * 5.25) });
+    dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d}月{d}日({s})", .{ @as(u32, @intCast(tm.mon + 1)), @as(u32, @intCast(tm.mday)), days[@intCast(tm.wday)] }) catch "", .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .padding = .{}, .margin = .{ .h = 36 }, .font = t.font_body.withSize(tamamo_theme.current.font_size + 2) });
     {
-        var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(8), .min_size_content = .{ .w = 300, .h = 44 }, .max_size_content = .{ .w = 300, .h = 44 } });
+        var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .min_size_content = .{ .w = 300, .h = 44 }, .max_size_content = .{ .w = 300, .h = 44 } });
         defer field.deinit();
         const n = secret.count();
         if (n == 0 or stateNow() == .checking) {
-            dvui.labelNoFmt(@src(), if (stateNow() == .checking) "確かめています" else "パスワード", .{ .align_x = 0.5 }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .font = t.font_body.withSize(15) });
+            dvui.labelNoFmt(@src(), if (stateNow() == .checking) "確かめています" else "パスワード", .{ .align_x = 0.5 }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .font = t.font_body.withSize(tamamo_theme.current.font_size - 1) });
         } else {
             const shown = @min(n, 20);
             var dots = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
@@ -306,5 +306,5 @@ fn draw() void {
         .broken => "確かめられませんでした。もう一度試してください",
         else => if (c.SDL_GetModState() & c.SDL_KMOD_CAPS != 0) "Caps Lock が入っています" else " ",
     };
-    dvui.labelNoFmt(@src(), message, .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .margin = .{ .y = 12 }, .padding = .{}, .min_size_content = .{ .w = 420 }, .font = t.font_body.withSize(15) });
+    dvui.labelNoFmt(@src(), message, .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .margin = .{ .y = 12 }, .padding = .{}, .min_size_content = .{ .w = 420 }, .font = t.font_body.withSize(tamamo_theme.current.font_size - 1) });
 }

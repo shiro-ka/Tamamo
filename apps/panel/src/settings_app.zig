@@ -182,7 +182,7 @@ fn frame() !dvui.App.Result {
     {
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .style = .window });
         defer scroll.deinit();
-        var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .all(18) });
+        var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.page - 2) });
         defer body.deinit();
 
         heading("位置と大きさ", 0);

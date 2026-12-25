@@ -139,9 +139,7 @@ const Tooltip = struct {
     shots: [preview.max]Shot = undefined,
     shot_n: usize = 0,
 };
-const shot_pad = 8;
 const shot_gap = 6;
-const item_pad = 4;
 const item_gap = 4;
 const close_size = 20;
 const tip_grace_ns = 350 * std.time.ns_per_ms;
@@ -247,7 +245,6 @@ var notes_inside = false;
 var notes_ns: i64 = 0;
 
 const card_w = 340;
-const card_pad = 12;
 const card_icon = 32;
 const card_gap = 8;
 const card_lines = 4;
@@ -609,20 +606,28 @@ fn makeTip(bi: usize, key: []const u8, y: f32, label: []const u8, g: ?*const Gro
     return t;
 }
 
+fn shotPad() u32 {
+    return @intFromFloat(@max(0, tamamo_theme.current.space.card));
+}
+
+fn itemPad() u32 {
+    return @intFromFloat(@max(0, tamamo_theme.current.space.part));
+}
+
 fn addShots(t: *Tooltip, g: *const Group, bounds: c.SDL_Rect, line_h: f32) void {
     const ps: u32 = @max(48, set.preview_size);
     const box_h = ps * 3 / 4;
     const scale = dvui.windowNaturalScale();
     const title_h: u32 = @max(close_size, @as(u32, @intFromFloat(@ceil(line_h))));
     const room: i64 = if (set.vertical()) bounds.h else bounds.w;
-    var used: i64 = 2 * shot_pad;
+    var used: i64 = 2 * shotPad();
     var w: u32 = 0;
     var h: u32 = 0;
     for (g.wins[0..g.n]) |win| {
         if (t.shot_n == preview.max) break;
         const d = preview.fit(win.w, win.h, ps, box_h);
-        const item_w = ps + 2 * item_pad;
-        const item_h = title_h + shot_gap + d[1] + 2 * item_pad;
+        const item_w = ps + 2 * itemPad();
+        const item_h = title_h + shot_gap + d[1] + 2 * itemPad();
         const along: i64 = if (set.vertical()) item_h else item_w;
         const extra: i64 = if (t.shot_n == 0) along else along + item_gap;
         if (used + extra > room) break;
@@ -646,8 +651,8 @@ fn addShots(t: *Tooltip, g: *const Group, bounds: c.SDL_Rect, line_h: f32) void 
         }
     }
     if (t.shot_n == 0) return;
-    t.w = w + 2 * shot_pad;
-    t.h = h + 2 * shot_pad;
+    t.w = w + 2 * shotPad();
+    t.h = h + 2 * shotPad();
 }
 
 fn sameShots(a: *const Tooltip, b: *const Tooltip) bool {
@@ -685,7 +690,7 @@ fn trayButtons(b: *Bar, bi: usize) bool {
         if (it.passive) continue;
         var bw: dvui.ButtonWidget = undefined;
         const open = if (tray_menu) |m| m.bar == bi and m.item.eql(&it.address()) else false;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 1, .h = 1 } else .{ .x = 1, .w = 1 }, .padding = .all(6) });
+        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 1, .h = 1 } else .{ .x = 1, .w = 1 }, .padding = .all(tamamo_theme.current.space.part + 2) });
         var right = false;
         var middle = false;
         for (dvui.events()) |*e| {
@@ -760,7 +765,7 @@ fn trayMenuFrame(m: TrayMenu) bool {
     var keep = true;
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(m.y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(4), .min_size_content = .{ .w = 160 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(m.y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
     for (entries[0..n], 0..) |e, i| {
         if (e.separator) {
             const first = for (entries[0..i]) |p| {
@@ -980,9 +985,13 @@ fn wrapBody(card: *Card, font: dvui.Font, width: f32) void {
     }
 }
 
+fn cardPad() f32 {
+    return @max(1, tamamo_theme.current.space.card + 4);
+}
+
 fn noteFonts() [2]dvui.Font {
     const body = dvui.themeGet().font_body;
-    return .{ body.withWeight(.bold).withSize(15), body.withSize(14) };
+    return .{ body.withWeight(.bold).withSize(body.size - 1), tamamo_theme.ui.small() };
 }
 
 fn layoutCards() void {
@@ -996,9 +1005,9 @@ fn layoutCards() void {
     const fonts = noteFonts();
     for (cc.notes[0..card_n], cards[0..card_n]) |n, *card| {
         card.* = .{ .note = n };
-        wrapBody(card, fonts[1], card_w - 2 * card_pad - card_icon - 10 - 30);
+        wrapBody(card, fonts[1], card_w - 2 * cardPad() - card_icon - 10 - 30);
         const text_h = @ceil(fonts[0].textHeight()) + 4 + @ceil(fonts[1].textHeight()) * @as(f32, @floatFromInt(card.line_n));
-        card.h = 2 * card_pad + @max(card_icon, text_h + @as(f32, if (n.value != null) 10 else 0)) + @as(f32, if (n.action_n > 0) 48 else 0);
+        card.h = 2 * cardPad() + @max(card_icon, text_h + @as(f32, if (n.value != null) 10 else 0)) + @as(f32, if (n.action_n > 0) 48 else 0);
     }
 }
 
@@ -1056,15 +1065,15 @@ fn notesFrame() void {
         var box = dvui.box(@src(), .{}, .{
             .id_extra = n.id,
             .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = card.h - 2 * card_pad },
-            .max_size_content = .height(card.h - 2 * card_pad),
+            .min_size_content = .{ .w = 0, .h = card.h - 2 * cardPad() },
+            .max_size_content = .height(card.h - 2 * cardPad()),
             .margin = .{ .y = if (i == 0) 0 else card_gap },
-            .padding = .all(card_pad - 1),
+            .padding = .all(cardPad() - 1),
             .background = true,
             .style = .window,
             .border = .all(1),
             .color_border = .{ .color = if (n.critical) dvui.themeGet().err.border orelse dvui.themeGet().focus else dvui.themeGet().border },
-            .corners = .all(8),
+            .corners = .all(tamamo_theme.current.radius.card),
         });
         defer box.deinit();
         {
@@ -1078,7 +1087,7 @@ fn notesFrame() void {
                 const size: dvui.Size = .all(card_icon);
                 _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 10 } });
             }
-            if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, .{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(4), .margin = .{} })) cc.close(n.id, .dismissed);
+            if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, .{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(tamamo_theme.current.space.part), .margin = .{} })) cc.close(n.id, .dismissed);
             var texts = dvui.box(@src(), .{}, .{ .expand = .horizontal });
             defer texts.deinit();
             dvui.labelNoFmt(@src(), n.summary.get(), .{}, .{ .font = fonts[0], .padding = .{}, .margin = .{ .h = 4 }, .expand = .horizontal });
@@ -1111,7 +1120,7 @@ fn findWindow(wins: *layer.Windows, uuid: []const u8) ?*layer.Window {
 
 fn tooltipFrame(t: *const Tooltip, wins: *layer.Windows) void {
     if (t.shot_n == 0) {
-        var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .{ .x = 9, .y = 5, .w = 9, .h = 5 } });
+        var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .{ .x = 9, .y = 5, .w = 9, .h = 5 } });
         defer box.deinit();
         dvui.labelNoFmt(@src(), t.label[0..t.label_len], .{}, .{ .padding = .{}, .gravity_y = 0.5 });
         return;
@@ -1121,13 +1130,13 @@ fn tooltipFrame(t: *const Tooltip, wins: *layer.Windows) void {
         thumbs[i] = nt;
     };
     const dir: dvui.enums.Direction = if (set.vertical()) .vertical else .horizontal;
-    var box = dvui.box(@src(), .{ .dir = dir }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(shot_pad) });
+    var box = dvui.box(@src(), .{ .dir = dir }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(@floatFromInt(shotPad())) });
     defer box.deinit();
     const ps: f32 = @floatFromInt(@max(48, set.preview_size));
     for (t.shots[0..t.shot_n], 0..) |s, i| {
         const m: dvui.Rect = if (i == 0) .{} else if (set.vertical()) .{ .y = item_gap } else .{ .x = item_gap };
         var item: dvui.ButtonWidget = undefined;
-        item.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .margin = m, .padding = .all(item_pad), .corners = .all(6), .style = .window, .background = true, .min_size_content = .{ .w = ps }, .max_size_content = .{ .w = ps, .h = 10000 } });
+        item.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .margin = m, .padding = .all(@floatFromInt(itemPad())), .corners = .all(tamamo_theme.current.radius.control), .style = .window, .background = true, .min_size_content = .{ .w = ps }, .max_size_content = .{ .w = ps, .h = 10000 } });
         item.processHover();
         item.drawBackground();
         var vbox = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
@@ -1136,7 +1145,7 @@ fn tooltipFrame(t: *const Tooltip, wins: *layer.Windows) void {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = close_size } });
             defer row.deinit();
             dvui.labelNoFmt(@src(), s.title[0..s.title_len], .{}, .{ .padding = .{}, .gravity_y = 0.5, .max_size_content = .{ .w = ps - close_size - 4, .h = 1000 } });
-            if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .margin = .{}, .padding = .all(3), .corners = .all(4), .min_size_content = .{ .w = close_size - 6, .h = close_size - 6 } })) closed = true;
+            if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .margin = .{}, .padding = .all(tamamo_theme.current.space.part - 1), .corners = .all(tamamo_theme.current.radius.part), .min_size_content = .{ .w = close_size - 6, .h = close_size - 6 } })) closed = true;
         }
         const size: dvui.Size = .{ .w = @floatFromInt(s.tw), .h = @floatFromInt(s.th) };
         const opts: dvui.Options = .{ .margin = .{ .y = shot_gap }, .gravity_x = 0.5, .min_size_content = size, .max_size_content = .size(size) };
@@ -1146,7 +1155,7 @@ fn tooltipFrame(t: *const Tooltip, wins: *layer.Windows) void {
             var o = opts;
             o.background = true;
             o.style = .control;
-            o.corners = .all(4);
+            o.corners = .all(tamamo_theme.current.radius.part);
             var ph = dvui.box(@src(), .{}, o);
             ph.deinit();
         }
@@ -1179,7 +1188,7 @@ fn picture(r: dvui.Rect.Physical, spots: []const [4]f32, space: f32, color: dvui
 fn arrangeButton(bi: usize) void {
     const open = arranging == bi;
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 4 } else .{ .x = 2, .w = 4 }, .padding = .all(4) });
+    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 4 } else .{ .x = 2, .w = 4 }, .padding = .all(tamamo_theme.current.space.part) });
     bw.processEvents();
     bw.drawBackground();
     var spot = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .{ .w = 18, .h = 14 } });
@@ -1201,13 +1210,13 @@ fn arrangeFrame(wins: *layer.Windows, bi: usize) bool {
     var keep = true;
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(arrange_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(8), .padding = .all(8) }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(arrange_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card) }));
     for (0..2) |line| {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = line });
         defer row.deinit();
         for (arrange_pictures[line * 2 ..][0..2], line * 2..) |it, i| {
             var bw: dvui.ButtonWidget = undefined;
-            bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = .control, .background = false, .margin = .all(2), .padding = .all(10), .corners = .all(6) });
+            bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = .control, .background = false, .margin = .all(2), .padding = .all(tamamo_theme.current.space.part + 6), .corners = .all(tamamo_theme.current.radius.control) });
             bw.processEvents();
             bw.drawBackground();
             {
@@ -1217,7 +1226,7 @@ fn arrangeFrame(wins: *layer.Windows, bi: usize) bool {
                 const rs = spot.data().contentRectScale();
                 spot.deinit();
                 picture(rs.r, it[1], 4 * rs.s, if (bw.hovered()) dvui.themeGet().focus else dvui.themeGet().color(.control, .text).opacity(0.4));
-                dvui.labelNoFmt(@src(), it[0], .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .padding = .{}, .min_size_content = .{ .w = 110 }, .font = dvui.themeGet().font_body.withSize(13) });
+                dvui.labelNoFmt(@src(), it[0], .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .padding = .{}, .min_size_content = .{ .w = 110 }, .font = tamamo_theme.ui.fine() });
             }
             const click = bw.clicked();
             bw.deinit();
@@ -1247,7 +1256,7 @@ fn arrangeFrame(wins: *layer.Windows, bi: usize) bool {
 
 fn menuItem(label: []const u8, idx: usize) bool {
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = .control, .background = false, .margin = .{}, .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 }, .corners = .all(4) });
+    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = .control, .background = false, .margin = .{}, .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 }, .corners = .all(tamamo_theme.current.radius.part) });
     bw.processEvents();
     bw.drawBackground();
     dvui.labelNoFmt(@src(), label, .{}, bw.style().strip().override(.{ .gravity_x = 0, .gravity_y = 0.5, .max_size_content = .{ .w = 360, .h = 1000 } }));
@@ -1308,7 +1317,7 @@ fn launcherButton(bi: usize) bool {
 
 fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = if (first) .highlight else .control, .background = first, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .corners = .all(4) });
+    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = if (first) .highlight else .control, .background = first, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .corners = .all(tamamo_theme.current.radius.part) });
     bw.processEvents();
     bw.drawBackground();
     {
@@ -1327,7 +1336,7 @@ fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
         if (app.role.len > 0 and !std.ascii.eqlIgnoreCase(app.role, label)) {
             const before = dvui.alpha(0.65);
             defer dvui.alphaSet(before);
-            dvui.labelNoFmt(@src(), app.role, .{}, bw.style().strip().override(.{ .expand = .horizontal, .padding = .{}, .font = dvui.themeGet().font_body.withSize(12) }));
+            dvui.labelNoFmt(@src(), app.role, .{}, bw.style().strip().override(.{ .expand = .horizontal, .padding = .{}, .font = tamamo_theme.ui.fine() }));
         }
     }
     const click = bw.clicked();
@@ -1347,7 +1356,7 @@ fn matchOf(app: pins.Pin, q: []const u8) Match {
 fn bellButton(cc: *notify.Center, bi: usize) void {
     const open = history == bi;
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 4 } else .{ .x = 2, .w = 4 }, .padding = .all(4) });
+    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 4 } else .{ .x = 2, .w = 4 }, .padding = .all(tamamo_theme.current.space.part) });
     bw.processEvents();
     bw.drawBackground();
     const r = bw.data().borderRectScale().r;
@@ -1382,7 +1391,7 @@ fn historyFrame() bool {
     const fonts = noteFonts();
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(history_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(8), .padding = .all(8), .min_size_content = .{ .w = 360, .h = 460 }, .max_size_content = .{ .w = 360, .h = 460 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(history_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card), .min_size_content = .{ .w = 360, .h = 460 }, .max_size_content = .{ .w = 360, .h = 460 } }));
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer head.deinit();
@@ -1402,7 +1411,7 @@ fn historyFrame() bool {
         while (i > 0) {
             i -= 1;
             const n = &cc.past[i];
-            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = true, .style = .control, .corners = .all(6), .padding = .all(8), .margin = .{ .x = 2, .y = 2, .w = 4, .h = 4 } });
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = true, .style = .control, .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.card), .margin = .{ .x = 2, .y = 2, .w = 4, .h = 4 } });
             defer row.deinit();
             const name: notify.Note = .{ .app = n.app, .icon = n.icon, .desktop = n.desktop };
             if (noteIcon(&name)) |ic| {
@@ -1415,11 +1424,11 @@ fn historyFrame() bool {
                 var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
                 defer top.deinit();
                 var buf: [32]u8 = undefined;
-                dvui.labelNoFmt(@src(), ago(&buf, n.at), .{}, .{ .font = fonts[1].withSize(12), .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .x = 6 } });
-                dvui.labelNoFmt(@src(), n.summary.get(), .{}, .{ .font = fonts[0].withSize(14), .expand = .horizontal, .padding = .{} });
+                dvui.labelNoFmt(@src(), ago(&buf, n.at), .{}, .{ .font = tamamo_theme.ui.fine(), .gravity_x = 1, .gravity_y = 0.5, .padding = .{ .x = 6 } });
+                dvui.labelNoFmt(@src(), n.summary.get(), .{}, .{ .font = tamamo_theme.ui.small().withWeight(.bold), .expand = .horizontal, .padding = .{} });
             }
             if (n.body.len > 0) {
-                var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .margin = .{ .y = 2 }, .font = fonts[1].withSize(13) });
+                var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .margin = .{ .y = 2 }, .font = tamamo_theme.ui.fine() });
                 tl.addText(n.body.get(), .{});
                 tl.deinit();
             }
@@ -1458,7 +1467,7 @@ fn powerIcon() ?icons.Icon {
 
 fn powerButton() bool {
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control, .background = false, .margin = .{ .x = 6 }, .padding = .all(5), .corners = .all(4) });
+    bw.init(@src(), .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control, .background = false, .margin = .{ .x = 6 }, .padding = .all(tamamo_theme.current.space.part + 1), .corners = .all(tamamo_theme.current.radius.part) });
     bw.processEvents();
     bw.drawBackground();
     const size: dvui.Size = .all(22);
@@ -1483,13 +1492,13 @@ fn switcherFrame(wins: *layer.Windows) void {
     if (sw.n == 0) return;
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(8), .padding = .all(8), .min_size_content = .{ .w = 480 }, .max_size_content = .{ .w = 480, .h = 10000 } });
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card), .min_size_content = .{ .w = 480 }, .max_size_content = .{ .w = 480, .h = 10000 } });
     defer box.deinit();
     const first = @min(sw.at -| (switch_rows / 2), sw.n -| switch_rows);
     for (sw.ids[first..@min(sw.n, first + switch_rows)], first..) |id, i| {
         const w = wins.withId(id) orelse continue;
         const on = i == sw.at;
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = on, .style = if (on) .highlight else .window, .corners = .all(6), .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 } });
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = on, .style = if (on) .highlight else .window, .corners = .all(tamamo_theme.current.radius.control), .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 } });
         defer row.deinit();
         const size: dvui.Size = .all(28);
         if (finder.find(w.iconNameText(), w.appIdText())) |ic| {
@@ -1662,14 +1671,14 @@ fn ringTimer() void {
 }
 
 fn clipRow(it: *const clip.Item, idx: usize, on: bool) enum { none, choose, remove } {
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = it.id, .expand = .horizontal, .background = true, .style = if (on) .highlight else .control, .corners = .all(6), .margin = .{ .y = 2, .h = 2, .w = 4 } });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = it.id, .expand = .horizontal, .background = true, .style = if (on) .highlight else .control, .corners = .all(tamamo_theme.current.radius.control), .margin = .{ .y = 2, .h = 2, .w = 4 } });
     defer row.deinit();
-    if (dvui.buttonIcon(@src(), "消す", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(6), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) return .remove;
+    if (dvui.buttonIcon(@src(), "消す", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(tamamo_theme.current.space.part + 2), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) return .remove;
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .horizontal, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 10, .y = 8, .w = 6, .h = 8 }, .corners = .all(6) });
+    bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .horizontal, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 10, .y = 8, .w = 6, .h = 8 }, .corners = .all(tamamo_theme.current.radius.control) });
     bw.processEvents();
     bw.drawBackground();
-    const font = dvui.themeGet().font_body.withSize(14);
+    const font = tamamo_theme.ui.small();
     if (it.text()) |t| {
         const trimmed = std.mem.trim(u8, t, " \t\r\n");
         var lines = std.mem.splitScalar(u8, trimmed, '\n');
@@ -1724,7 +1733,7 @@ fn clipsFrame() bool {
         e.handled = true;
     }
     const fonts = noteFonts();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(8), .padding = .all(8), .min_size_content = .{ .w = 460, .h = 480 }, .max_size_content = .{ .w = 460, .h = 480 } });
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card), .min_size_content = .{ .w = 460, .h = 480 }, .max_size_content = .{ .w = 460, .h = 480 } });
     var forget = false;
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
@@ -1801,9 +1810,9 @@ fn askFrame() void {
     const fonts = noteFonts();
     var over = dvui.overlay(@src(), .{ .expand = .both, .background = true, .color_fill = .{ .color = tamamo_theme.current.veil } });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(10), .padding = .all(20), .min_size_content = .{ .w = 400 }, .max_size_content = .{ .w = 400, .h = 1000 } });
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.page), .min_size_content = .{ .w = 400 }, .max_size_content = .{ .w = 400, .h = 1000 } });
     defer box.deinit();
-    dvui.labelNoFmt(@src(), "パスワードが必要です", .{}, .{ .font = fonts[0].withSize(17), .padding = .{}, .margin = .{ .h = 8 } });
+    dvui.labelNoFmt(@src(), "パスワードが必要です", .{}, .{ .font = dvui.themeGet().font_heading.withSize(dvui.themeGet().font_heading.size + 1), .padding = .{}, .margin = .{ .h = 8 } });
     {
         var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .margin = .{ .h = 12 }, .font = fonts[1] });
         defer tl.deinit();
@@ -1814,7 +1823,7 @@ fn askFrame() void {
         dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{s} のパスワード", .{ask_view.user.get()}) catch "", .{}, .{ .font = fonts[1], .padding = .{}, .margin = .{ .h = 6 } });
     }
     {
-        var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = .content, .border = .all(1), .corners = .all(6), .padding = .{ .x = 12, .w = 12 }, .min_size_content = .{ .h = 38 }, .max_size_content = .{ .w = 1000, .h = 38 }, .color_border = .{ .color = t.focus } });
+        var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .style = .content, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .{ .x = 12, .w = 12 }, .min_size_content = .{ .h = 38 }, .max_size_content = .{ .w = 1000, .h = 38 }, .color_border = .{ .color = t.focus } });
         defer field.deinit();
         const count = password.count();
         if (count == 0 or ask_view.checking) {
@@ -1827,7 +1836,7 @@ fn askFrame() void {
     dvui.labelNoFmt(@src(), note, .{}, .{ .font = fonts[1], .padding = .{}, .margin = .{ .y = 6, .h = 8 } });
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
     defer line.deinit();
-    const look: dvui.Options = .{ .padding = .{ .x = 16, .y = 7, .w = 16, .h = 7 }, .margin = .{ .x = 8 }, .corners = .all(6) };
+    const look: dvui.Options = .{ .padding = .{ .x = 16, .y = 7, .w = 16, .h = 7 }, .margin = .{ .x = 8 }, .corners = .all(tamamo_theme.current.radius.control) };
     if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) agent.?.cancel();
     if (dvui.button(@src(), "OK", .{ .draw_focus = false }, look.override(.{ .style = .highlight }))) sendPassword();
 }
@@ -1908,7 +1917,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
             e.handled = true;
             w.close();
         }
-        if (each >= 90 and dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(5), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) w.close();
+        if (each >= 90 and dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{ .draw_focus = false }, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(11), .padding = .all(tamamo_theme.current.space.part + 1), .margin = .{ .w = 4 }, .background = false, .style = if (on) .highlight else .control })) w.close();
         var bw: dvui.ButtonWidget = undefined;
         bw.init(@src(), .{ .draw_focus = false }, .{ .expand = .both, .background = false, .style = if (on) .highlight else .control, .margin = .{}, .padding = .{ .x = 8, .w = 4 }, .corners = .all(@min(wins.corner, tab_h / 2)) });
         bw.processEvents();
@@ -1921,7 +1930,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const layer.Tabs) void {
                 _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 7 } });
             } else dvui.labelNoFmt(@src(), firstChar(w.titleText()), .{ .align_x = 0.5 }, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = size, .margin = .{ .w = 7 } });
             const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
-            if (each >= 70) dvui.labelNoFmt(@src(), title, .{}, .{ .gravity_y = 0.5, .padding = .{}, .font = dvui.themeGet().font_body.withSize(13), .style = if (on) .highlight else .control });
+            if (each >= 70) dvui.labelNoFmt(@src(), title, .{}, .{ .gravity_y = 0.5, .padding = .{}, .font = tamamo_theme.ui.fine(), .style = if (on) .highlight else .control });
         }
         const click = bw.clicked();
         bw.deinit();
@@ -2046,7 +2055,7 @@ fn quitFrame(wins: *layer.Windows) void {
     const q = quitting orelse return;
     const it = power_items[q.item];
     const fonts = noteFonts();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(10), .padding = .{ .x = 16, .y = 12, .w = 16, .h = 12 } });
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .{ .x = 16, .y = 12, .w = 16, .h = 12 } });
     defer box.deinit();
     dvui.labelNoFmt(@src(), "まだ開いているアプリがあります", .{}, .{ .font = fonts[0], .padding = .{} });
     var names: std.Io.Writer.Allocating = .init(dvui.currentWindow().arena());
@@ -2057,7 +2066,7 @@ fn quitFrame(wins: *layer.Windows) void {
     dvui.labelNoFmt(@src(), names.written(), .{}, .{ .font = fonts[1], .expand = .horizontal, .padding = .{}, .margin = .{ .y = 4, .h = 10 } });
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1 });
     defer line.deinit();
-    const look: dvui.Options = .{ .font = fonts[1], .padding = .{ .x = 14, .y = 6, .w = 14, .h = 6 }, .margin = .{ .x = 8 }, .corners = .all(6) };
+    const look: dvui.Options = .{ .font = fonts[1], .padding = .{ .x = 14, .y = 6, .w = 14, .h = 6 }, .margin = .{ .x = 8 }, .corners = .all(tamamo_theme.current.radius.control) };
     var buf: [96]u8 = undefined;
     const go = dvui.button(@src(), std.fmt.bufPrint(&buf, "保存せずに{s}", .{it.label}) catch it.label, .{ .draw_focus = false }, look.override(.{ .style = .err }));
     if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) quitting = null else if (go) finishQuit(wins, q.item);
@@ -2087,12 +2096,12 @@ fn powerFrame(wins: *layer.Windows) bool {
         power_armed = null;
         e.handled = true;
     }
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(6), .min_size_content = .{ .w = 260 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part + 2), .min_size_content = .{ .w = 260 } }));
     for (power_items, 0..) |it, i| {
         const armed = power_armed == i;
         const on = power_at == i;
         var bw: dvui.ButtonWidget = undefined;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .expand = .horizontal, .style = if (armed) .err else if (on) .highlight else .control, .background = on or armed, .margin = .{}, .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 }, .corners = .all(4) });
+        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .expand = .horizontal, .style = if (armed) .err else if (on) .highlight else .control, .background = on or armed, .margin = .{}, .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 }, .corners = .all(tamamo_theme.current.radius.part) });
         bw.processEvents();
         bw.drawBackground();
         dvui.labelNoFmt(@src(), if (armed) it.armed.? else it.label, .{}, bw.style().strip().override(.{ .gravity_x = 0, .gravity_y = 0.5, .padding = .{} }));
@@ -2115,7 +2124,7 @@ fn launcherFrame(wins: *layer.Windows) bool {
     var keep = true;
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(6), .min_size_content = .{ .w = 340, .h = 520 }, .max_size_content = .{ .w = 340, .h = 520 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part + 2), .min_size_content = .{ .w = 340, .h = 520 }, .max_size_content = .{ .w = 340, .h = 520 } }));
 
     var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
     const power = powerButton();
@@ -2195,7 +2204,7 @@ fn menuFrame(wins: *layer.Windows, bi: usize, key: *const Key, y: f32) bool {
 
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(6), .padding = .all(4), .min_size_content = .{ .w = 160 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
 
     var idx: usize = 0;
     if (g.n > 1) {
@@ -2467,7 +2476,11 @@ pub fn main(init: std.process.Init) !void {
             loaded = next;
             set = next.settings;
             const dressed = tamamo_theme.reread(gpa, io) catch false;
-            if (dressed) wins.reload();
+            if (dressed) {
+                wins.reload();
+                power_icon = null;
+                cards_gen -%= 1;
+            }
             if (!same or dressed) {
                 rebuild = true;
                 continue;
