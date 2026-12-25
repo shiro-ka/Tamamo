@@ -155,7 +155,7 @@ const Copier = struct {
     each: bool,
     root: []const u8,
     buf: []u8,
-    list: std.ArrayList(Copied) = .empty,
+    copied: std.ArrayList(Copied) = .empty,
     linked: std.AutoHashMapUnmanaged(File.INode, []const u8) = .empty,
 
     fn check(self: *Copier) !void {
@@ -184,7 +184,7 @@ const Copier = struct {
                 var target: [std.fs.max_path_bytes]u8 = undefined;
                 const n = try src.readLink(self.io, name, &target);
                 try dst.symLink(self.io, target[0..n], dst_name, .{});
-                try self.list.append(self.arena, .of(path, st));
+                try self.copied.append(self.arena, .of(path, st));
             },
             .file => try self.file(src, name, dst, dst_name, path, dst_path, st),
             else => return error.Unsupported,
@@ -199,7 +199,7 @@ const Copier = struct {
         errdefer dst.deleteDir(io, dst_name) catch {};
         var to = try dst.openDir(io, dst_name, .{ .iterate = true });
         defer to.close(io);
-        try self.list.append(self.arena, .of(path, st));
+        try self.copied.append(self.arena, .of(path, st));
         var it = from.iterate();
         while (try it.next(io)) |entry| {
             const child = try std.fs.path.join(self.arena, &.{ path, entry.name });
@@ -217,7 +217,7 @@ const Copier = struct {
         if (seen.nlink > 1) if (self.linked.get(seen.inode)) |first| {
             if (self.dst_root.hardLink(first, dst, dst_name, io, .{})) |_| {
                 self.add(seen.size);
-                return self.list.append(self.arena, .of(path, seen));
+                return self.copied.append(self.arena, .of(path, seen));
             } else |_| {}
         };
         var from = try src.openFile(io, name, .{ .follow_symlinks = false });
@@ -232,7 +232,7 @@ const Copier = struct {
         try self.finish(from.handle, to, st);
         const mark: Copied = .of(path, st);
         if (written == st.size and mark.same(try from.stat(io))) {
-            try self.list.append(self.arena, mark);
+            try self.copied.append(self.arena, mark);
             if (st.nlink > 1) try self.linked.put(self.arena, st.inode, dst_path);
         } else if (self.moving) self.report.note(&self.report.kept, path);
     }
@@ -271,12 +271,12 @@ const Copier = struct {
         return size;
     }
 
-    fn clear(self: *Copier, src: Dir) void {
+    fn removeOriginals(self: *Copier, src: Dir) void {
         const io = self.io;
-        var i = self.list.items.len;
+        var i = self.copied.items.len;
         while (i > 0) {
             i -= 1;
-            const c = self.list.items[i];
+            const c = self.copied.items[i];
             if (c.kind == .directory) {
                 src.deleteDir(io, c.path) catch |err| {
                     if (err == error.FileNotFound) continue;
@@ -400,7 +400,7 @@ fn copyTo(gpa: std.mem.Allocator, io: Io, src: Dir, name: []const u8, dst: Dir, 
             c.report.note(&c.report.kept, name);
             return made;
         }
-        c.clear(src);
+        c.removeOriginals(src);
     }
     return made;
 }
@@ -568,7 +568,7 @@ test "what changes while it is copied stays behind" {
     try put(p.here.dir, "box/late", "late");
     try put(p.here.dir, "box/edited", "after!");
     testing.allocator.free(try settle(testing.allocator, io, p.far, part, p.far, "box", .{ .free = true }));
-    c.clear(p.here.dir);
+    c.removeOriginals(p.here.dir);
     try expectText(p.here.dir, "box/late", "late");
     try expectText(p.here.dir, "box/edited", "after!");
     try testing.expect(!fileops.exists(io, p.here.dir, "box/old"));

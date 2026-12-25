@@ -19,8 +19,6 @@ pub fn Tokens(comptime Color: type) type {
         err_tint: Color,
         line_weak: Color,
         line_strong: Color,
-        hover: Color,
-        field: Color,
         water: Color,
         font_family: []const u8,
         font_path: []const u8,

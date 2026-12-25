@@ -247,7 +247,7 @@ const Seat = struct {
     xkb: ?*river.XkbBindingsSeatV1 = null,
     watching: bool = false,
     keys: std.ArrayList(*Key) = .empty,
-    buttons: [2]*Button = undefined,
+    buttons: [2]*DragButton = undefined,
     removed: bool = false,
     hover: ?*Window = null,
     pointer: [2]i32 = .{ 0, 0 },
@@ -356,7 +356,7 @@ const Action = union(enum) {
 };
 
 const Key = struct { obj: *river.XkbBindingV1, mode: Mode, action: Action, on: bool = false };
-const Button = struct { obj: *river.PointerBindingV1, seat: *Seat, resize: bool, on: bool = false };
+const DragButton = struct { obj: *river.PointerBindingV1, seat: *Seat, resize: bool, on: bool = false };
 
 const super: Mods = .{ .mod4 = true };
 const super_shift: Mods = .{ .mod4 = true, .shift = true };
@@ -868,9 +868,9 @@ fn addSeat(obj: *river.SeatV1) !void {
     try addPicks(s);
     try addTriggers(s);
     for (&s.buttons, [_]u32{ btn_left, btn_right }, [_]bool{ false, true }) |*slot, code, resize| {
-        const b = try gpa.create(Button);
+        const b = try gpa.create(DragButton);
         b.* = .{ .obj = try obj.getPointerBinding(code, super), .seat = s, .resize = resize };
-        b.obj.setListener(*Button, onButton, b);
+        b.obj.setListener(*DragButton, onDragButton, b);
         slot.* = b;
     }
     if (std.c.getenv("XCURSOR_THEME")) |name| if (obj.getVersion() >= 2) {
@@ -1010,7 +1010,7 @@ fn waitMs() i32 {
     return @intCast(@min(60_000, @divTrunc(@max(0, next - nowNs()) + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
 }
 
-fn due(at: *i128, now: i128) bool {
+fn takeDue(at: *i128, now: i128) bool {
     if (at.* == 0 or now < at.*) return false;
     at.* = 0;
     return true;
@@ -1020,17 +1020,17 @@ fn onTime() bool {
     const now = nowNs();
     var again = false;
     for (seats.items) |s| {
-        if (due(&s.quiet, now)) again = true;
-        if (due(&s.tick, now)) again = true;
+        if (takeDue(&s.quiet, now)) again = true;
+        if (takeDue(&s.tick, now)) again = true;
     }
-    if (due(&ring_rest, now)) again = true;
-    if (due(&glide_at, now)) again = true;
+    if (takeDue(&ring_rest, now)) again = true;
+    if (takeDue(&glide_at, now)) again = true;
     if (scatter_at != 0 and now >= scatter_at) again = true;
-    if (due(&restore_at, now)) spawn("tamamo-settings --restore-screens");
+    if (takeDue(&restore_at, now)) spawn("tamamo-settings --restore-screens");
     return again;
 }
 
-fn settled(s: *Seat, h: *Hold) bool {
+fn finishOp(s: *Seat, h: *Hold) bool {
     if (h.trigger.kind == .menu or h.trigger.kind == .main) {
         if (!h.clear) return false;
         h.op = false;
@@ -1157,11 +1157,11 @@ fn runHold(s: *Seat) void {
             }
             const slop: i32 = @min(ring_set.distance, 500);
             if (h.lost) {
-                if (settled(s, h)) h.phase = .leaving;
+                if (finishOp(s, h)) h.phase = .leaving;
             } else if (h.trigger.kind == .plain) {
                 openRing(s, h);
             } else if (h.released) {
-                if (settled(s, h)) h.phase = if (h.clear) .clicking else .done;
+                if (finishOp(s, h)) h.phase = if (h.clear) .clicking else .done;
             } else {
                 const early = nowNs() - h.since < @as(i128, ring_set.settle_ms) * std.time.ns_per_ms;
                 if (early and !ring.far(s.pointer, h.origin.?, slop * 3)) {
@@ -1174,7 +1174,7 @@ fn runHold(s: *Seat) void {
             h.at = ring.pick(s.pointer[0] - h.center[0], s.pointer[1] - h.center[1]);
             if (h.at != null) h.chose = true;
             if (s.layer_focus) h.layered = true;
-            if (settled(s, h)) {
+            if (finishOp(s, h)) {
                 h.phase = if (h.trigger.kind == .plain and !h.chose and !h.lost) .stay else .leaving;
             }
         },
@@ -1428,13 +1428,13 @@ fn addTriggers(s: *Seat) !void {
         m.enable();
         s.mark = m;
     }
-    try addButton(s, btn_right, .{}, .menu);
-    try addButton(s, btn_left, .{}, .main);
+    try addButtonTrigger(s, btn_right, .{}, .menu);
+    try addButtonTrigger(s, btn_left, .{}, .main);
 
     for (ring_set.triggers) |x| {
         const mods = modsOf(x.mods);
         if (x.both) s.both = true;
-        if (x.button) |code| try addButton(s, code, mods, if (code == btn_right and x.mods.len == 0) .drag else .plain);
+        if (x.button) |code| try addButtonTrigger(s, code, mods, if (code == btn_right and x.mods.len == 0) .drag else .plain);
         if (x.key) |sym| {
             const t = try gpa.create(Trigger);
             errdefer gpa.destroy(t);
@@ -1477,7 +1477,7 @@ fn onPick(_: *river.XkbBindingV1, event: river.XkbBindingV1.Event, k: *Pick) voi
     if (k.what != .arrow) h.phase = .leaving;
 }
 
-fn addButton(s: *Seat, code: u32, mods: Mods, kind: @FieldType(Trigger, "kind")) !void {
+fn addButtonTrigger(s: *Seat, code: u32, mods: Mods, kind: @FieldType(Trigger, "kind")) !void {
     const t = try gpa.create(Trigger);
     errdefer gpa.destroy(t);
     t.* = .{ .obj = .{ .button = try s.obj.getPointerBinding(code, mods) }, .seat = s, .kind = kind, .code = code, .mods = mods };
@@ -1486,7 +1486,7 @@ fn addButton(s: *Seat, code: u32, mods: Mods, kind: @FieldType(Trigger, "kind"))
     try s.triggers.append(gpa, t);
 }
 
-fn onButton(_: *river.PointerBindingV1, event: river.PointerBindingV1.Event, b: *Button) void {
+fn onDragButton(_: *river.PointerBindingV1, event: river.PointerBindingV1.Event, b: *DragButton) void {
     if (event != .pressed) return;
     const w = b.seat.hover orelse return;
     tap = false;
@@ -1825,7 +1825,7 @@ fn act(action: Action) !void {
             s.tiling = !s.tiling;
             for (s.stack.items) |x| {
                 if (!s.tiling and x.isTiled()) {
-                    if (x.maximized or x.fullscreen) rememberFloat(x) else {
+                    if (x.maximized or x.fullscreen) ensureFloat(x) else {
                         x.float = x.rect;
                         x.float_known = true;
                     }
@@ -1834,7 +1834,7 @@ fn act(action: Action) !void {
             }
         },
         .toggle_float => if (w) |x| {
-            rememberFloat(x);
+            ensureFloat(x);
             x.floating = !x.floating;
             try s.settle(x);
         },
@@ -1868,7 +1868,7 @@ fn stepped(i: usize, d: i8) usize {
     return @min(space_count - 1, i + 1);
 }
 
-fn rememberFloat(w: *Window) void {
+fn ensureFloat(w: *Window) void {
     if (w.float_known or !w.isTiled()) return;
     const o = outputOf(w.space) orelse return;
     const a = o.area();

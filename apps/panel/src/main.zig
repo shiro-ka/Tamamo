@@ -2358,7 +2358,7 @@ pub fn main(init: std.process.Init) !void {
     pinned = pins.load(gpa, init.io, home, set.pins);
     loadWidgets();
     if (wins.remote != null) {
-        password.hold();
+        password.lockMemory();
         agent = polkit.Agent.start(gpa, &wakeLoop);
     }
     if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.keep), &wakeLoop);

@@ -143,7 +143,7 @@ fn mapFile(path: []const u8) ![]const u8 {
     return std.posix.mmap(null, @intCast(len), .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
 }
 
-pub fn pressed(code: dvui.enums.Key) bool {
+pub fn takeCtrl(code: dvui.enums.Key) bool {
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .key) continue;
         const k = e.evt.key;
@@ -200,7 +200,7 @@ pub fn pressTwice(src: std.builtin.SourceLocation, key: []const u8, text: []cons
 }
 
 pub fn wantsClose() bool {
-    return pressed(.q) or pressed(.w);
+    return takeCtrl(.q) or takeCtrl(.w);
 }
 
 var had_focus = false;

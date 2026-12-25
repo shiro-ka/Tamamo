@@ -148,7 +148,7 @@ var last_click: u64 = 0;
 var last_click_time: i128 = 0;
 var mode: Mode = .browse;
 var name_buf: [4096]u8 = @splat(0);
-var locked: std.ArrayList([]const u8) = .empty;
+var password_archives: std.ArrayList([]const u8) = .empty;
 var history_back: std.ArrayList([]const u8) = .empty;
 var history_fwd: std.ArrayList([]const u8) = .empty;
 var nav: Nav = .normal;
@@ -209,7 +209,7 @@ var tab_index: usize = 0;
 var tab_uid: usize = 0;
 var tab_next_uid: usize = 1;
 var tab_choice: ?usize = null;
-var tab_open: ?usize = null;
+var open_in_tab_row: ?usize = null;
 var split_pane: ?*Tab = null;
 var active_right = false;
 var gen_counter: u64 = 0;
@@ -751,14 +751,14 @@ fn propsWindow(gpa: std.mem.Allocator, font: dvui.Font) void {
         }
         if (p.single) |sg| {
             var date: [64]u8 = undefined;
-            propRow(@src(), k, "更新した日時", shortDate(&date, sg.mtime), font);
+            propRow(@src(), k, "更新した日時", dateText(&date, sg.mtime), font);
             k += 1;
             if (sg.btime != 0) {
-                propRow(@src(), k, "作った日時", shortDate(&date, sg.btime), font);
+                propRow(@src(), k, "作った日時", dateText(&date, sg.btime), font);
                 k += 1;
             }
             if (sg.atime != 0) {
-                propRow(@src(), k, "最後に開いた日時", shortDate(&date, sg.atime), font);
+                propRow(@src(), k, "最後に開いた日時", dateText(&date, sg.atime), font);
                 k += 1;
             }
             propRow(@src(), k, "持ち主", sg.owner, font);
@@ -1644,7 +1644,7 @@ fn localTm(seconds: i64) !Tm {
     return tm;
 }
 
-fn localDate(buf: []u8) ![]const u8 {
+fn trashTimestamp(buf: []u8) ![]const u8 {
     const tm = try localTm(time(null));
     return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}", .{
         @as(u32, @intCast(tm.year + 1900)), @as(u32, @intCast(tm.mon + 1)), @as(u32, @intCast(tm.mday)),
@@ -1652,7 +1652,7 @@ fn localDate(buf: []u8) ![]const u8 {
     });
 }
 
-fn shortDate(buf: []u8, seconds: i64) []const u8 {
+fn dateText(buf: []u8, seconds: i64) []const u8 {
     if (seconds == 0) return "";
     const tm = localTm(seconds) catch return "";
     return std.fmt.bufPrint(buf, "{d:0>4}/{d:0>2}/{d:0>2} {d:0>2}:{d:0>2}", .{
@@ -1661,7 +1661,7 @@ fn shortDate(buf: []u8, seconds: i64) []const u8 {
     }) catch "";
 }
 
-fn trashDate(buf: []u8, date: []const u8) []const u8 {
+fn trashDateText(buf: []u8, date: []const u8) []const u8 {
     if (date.len < 16) return date;
     return std.fmt.bufPrint(buf, "{s}/{s}/{s} {s}", .{ date[0..4], date[5..7], date[8..10], date[11..16] }) catch date;
 }
@@ -1706,7 +1706,7 @@ fn trashSelected(gpa: std.mem.Allocator) !void {
     var dir = try openCurrent();
     defer dir.close(dvui.io);
     var date_buf: [32]u8 = undefined;
-    const date = try localDate(&date_buf);
+    const date = try trashTimestamp(&date_buf);
     const near = cursor;
     var failure: ?anyerror = null;
     for (names.items) |name| {
@@ -2068,11 +2068,11 @@ fn finishJob(gpa: std.mem.Allocator) void {
 }
 
 fn askPassword(gpa: std.mem.Allocator, names: []const []u8) !void {
-    clearPaths(gpa, &locked);
+    clearPaths(gpa, &password_archives);
     for (names) |n| {
         const own = try gpa.dupe(u8, n);
         errdefer gpa.free(own);
-        try locked.append(gpa, own);
+        try password_archives.append(gpa, own);
     }
     startNameInput(.password, "", 0);
 }
@@ -2127,9 +2127,9 @@ fn submitArchive(gpa: std.mem.Allocator) !void {
     const name = enteredName();
     if (name.len == 0) return;
     if (mode == .password) {
-        try startArchiveJob(.extract, locked.items, name);
+        try startArchiveJob(.extract, password_archives.items, name);
         std.crypto.secureZero(u8, &name_buf);
-        clearPaths(gpa, &locked);
+        clearPaths(gpa, &password_archives);
     } else {
         if (!archive.canPack(name)) return error.UnknownFormat;
         var dir = try openCurrent();
@@ -2261,8 +2261,8 @@ fn run(gpa: std.mem.Allocator, action: Action, next_path: *?[]const u8, open_pat
             switchTab(i);
         },
         .open_in_tab => {
-            const i = tab_open orelse cursor orelse return;
-            tab_open = null;
+            const i = open_in_tab_row orelse cursor orelse return;
+            open_in_tab_row = null;
             if (view != .folder or i >= entries.items.len or !entries.items[i].is_dir) return;
             const path = try std.fs.path.join(gpa, &.{ current_path, entries.items[i].name });
             defer gpa.free(path);
@@ -2813,7 +2813,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 setDropDest(gpa, full, .{ .uid = tab_uid, .row = i });
             };
             if (middle_row_p) |p| if (entry.is_dir and row.data().borderRectScale().r.contains(p)) {
-                tab_open = i;
+                open_in_tab_row = i;
                 action.* = .open_in_tab;
             };
             if (dvui.clickedEx(row.data(), .{})) |ev| switch (ev) {
@@ -2854,7 +2854,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 .folder => {
                     const room = row.data().contentRect().w;
                     if (room > 420) dvui.label(@src(), "{s}", .{if (entry.is_dir) "" else sizeText(&buf_b, entry.size)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 70 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
-                    if (room > 340) dvui.label(@src(), "{s}", .{shortDate(&buf_a, entry.mtime)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    if (room > 340) dvui.label(@src(), "{s}", .{dateText(&buf_a, entry.mtime)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
                 },
                 .trash => {
                     const folder = std.fs.path.dirname(entry.orig_path) orelse "";
@@ -2863,7 +2863,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                     const place_w = std.math.clamp((row.data().contentRect().w - 190) * 0.4, 0, 200);
                     const place = userdirs.displayPath(gpa, labels, roots, folder) catch null;
                     defer if (place) |p| gpa.free(p);
-                    dvui.label(@src(), "{s}", .{trashDate(&buf_a, entry.date)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .margin = .{ .x = 12 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    dvui.label(@src(), "{s}", .{trashDateText(&buf_a, entry.date)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .margin = .{ .x = 12 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
                     dvui.label(@src(), "{s}", .{place orelse folder}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = place_w }, .max_size_content = .width(place_w), .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
                 },
             }
@@ -2947,9 +2947,9 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
 
 fn frame() !dvui.App.Result {
     _ = tamamo_theme.follow();
-    const closing = mode == .browse and tamamo_theme.pressed(.q);
-    const tab_closing = mode == .browse and filter_on and tamamo_theme.pressed(.w);
-    const tab_opening = mode == .browse and filter_on and tamamo_theme.pressed(.t);
+    const closing = mode == .browse and tamamo_theme.takeCtrl(.q);
+    const tab_closing = mode == .browse and filter_on and tamamo_theme.takeCtrl(.w);
+    const tab_opening = mode == .browse and filter_on and tamamo_theme.takeCtrl(.t);
     const gpa = dvui.currentWindow().gpa;
     const font = dvui.themeGet().font_body;
     const small = font.withSize(tamamo_theme.current.font_size - 2);

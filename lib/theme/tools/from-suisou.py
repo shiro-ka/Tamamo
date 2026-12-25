@@ -57,7 +57,7 @@ keys = [
     ("text", "text"), ("text_control", "text-control"), ("text_note", "text-note"),
     ("text_disabled", "text-disabled"), ("accent", "accent"), ("accent_tint", "accent-tint"),
     ("err", "error"), ("err_tint", "error-tint"), ("line_weak", "line-weak"),
-    ("line_strong", "line-strong"), ("hover", "hover"), ("field", "field"),
+    ("line_strong", "line-strong"),
 ]
 lines = [".{", f'    .name = "suisou {theme} {accent}",']
 for zig, css in keys:

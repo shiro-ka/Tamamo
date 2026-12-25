@@ -9,7 +9,7 @@ pub fn Field(comptime c: type) type {
 
         pub const Did = enum { none, changed, enter, cancel };
 
-        pub fn hold(self: *Self) void {
+        pub fn lockMemory(self: *Self) void {
             _ = std.os.linux.mlock(&self.buf, self.buf.len);
         }
 

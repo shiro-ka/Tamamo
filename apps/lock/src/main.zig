@@ -32,7 +32,7 @@ var user: [*:0]const u8 = "";
 
 const State = enum(u8) { typing, checking, wrong, broken, ok };
 
-fn now() State {
+fn stateNow() State {
     return @fromBackingInt(@intCast(state.load(.acquire)));
 }
 
@@ -133,7 +133,7 @@ fn wake() void {
 }
 
 fn show(ready: i32) !u8 {
-    secret.hold();
+    secret.lockMemory();
     _ = linux.mlock(@ptrCast(&asked), asked.len);
     user = (std.c.getpwuid(std.c.getuid()) orelse return error.NoUser).name orelse return error.NoUser;
     _ = c.SDL_SetHint(c.SDL_HINT_VIDEO_DRIVER, "wayland");
@@ -158,10 +158,10 @@ fn show(ready: i32) !u8 {
             draw();
             _ = try s.win.end(.{});
         }
-        if (now() == .ok and lock.locked) return if (lock.unlock()) opened else 1;
+        if (stateNow() == .ok and lock.locked) return if (lock.unlock()) opened else 1;
         var e: c.SDL_Event = undefined;
         if (!c.SDL_WaitEventTimeout(&e, untilNextMinute())) {
-            if (now() == .wrong or now() == .broken) state.store(@backingInt(State.typing), .release);
+            if (stateNow() == .wrong or stateNow() == .broken) state.store(@backingInt(State.typing), .release);
             continue;
         }
         var changed = false;
@@ -179,12 +179,12 @@ fn show(ready: i32) !u8 {
 }
 
 fn untilNextMinute() i32 {
-    if (now() == .wrong or now() == .broken) return 2500;
+    if (stateNow() == .wrong or stateNow() == .broken) return 2500;
     return @intCast((60 - @mod(time(null), 60)) * 1000 + 50);
 }
 
 fn onKey(k: *const c.SDL_KeyboardEvent) void {
-    if (now() == .checking or now() == .ok) return;
+    if (stateNow() == .checking or stateNow() == .ok) return;
     switch (secret.press(k)) {
         .enter => ask(),
         .cancel => clear(),
@@ -292,8 +292,8 @@ fn draw() void {
         var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .background = true, .style = .window, .border = .all(1), .corners = .all(8), .min_size_content = .{ .w = 300, .h = 44 }, .max_size_content = .{ .w = 300, .h = 44 } });
         defer field.deinit();
         const n = secret.count();
-        if (n == 0 or now() == .checking) {
-            dvui.labelNoFmt(@src(), if (now() == .checking) "確かめています" else "パスワード", .{ .align_x = 0.5 }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .font = t.font_body.withSize(15) });
+        if (n == 0 or stateNow() == .checking) {
+            dvui.labelNoFmt(@src(), if (stateNow() == .checking) "確かめています" else "パスワード", .{ .align_x = 0.5 }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{}, .font = t.font_body.withSize(15) });
         } else {
             const shown = @min(n, 20);
             var dots = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
@@ -301,7 +301,7 @@ fn draw() void {
             for (0..shown) |i| _ = dvui.spacer(@src(), .{ .id_extra = i, .min_size_content = .{ .w = 8, .h = 8 }, .margin = .{ .x = 3, .w = 3 }, .background = true, .corners = .all(4), .color_fill = .{ .color = t.color(.window, .text) } });
         }
     }
-    const message = switch (now()) {
+    const message = switch (stateNow()) {
         .wrong => "パスワードが違います",
         .broken => "確かめられませんでした。もう一度試してください",
         else => if (c.SDL_GetModState() & c.SDL_KMOD_CAPS != 0) "Caps Lock が入っています" else " ",

@@ -14,8 +14,6 @@
     .err_tint = .{ .r = 92, .g = 44, .b = 49, .a = 255 },
     .line_weak = .{ .r = 255, .g = 255, .b = 255, .a = 38 },
     .line_strong = .{ .r = 255, .g = 255, .b = 255, .a = 64 },
-    .hover = .{ .r = 113, .g = 113, .b = 113, .a = 26 },
-    .field = .{ .r = 255, .g = 255, .b = 255, .a = 18 },
     .water = .{ .r = 10, .g = 41, .b = 61, .a = 255 },
     .font_family = "Noto Sans CJK JP",
     .font_path = "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
