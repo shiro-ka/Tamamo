@@ -209,10 +209,10 @@ fn buildDots(gpa: std.mem.Allocator, n: u32) ![]Vertex {
     return verts;
 }
 
-fn wantedLook(gpa: std.mem.Allocator, io: std.Io) looks.Name {
+fn wantedTank(gpa: std.mem.Allocator, io: std.Io) desktop.Tank {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    return desktop.load(arena.allocator(), io).tank.look;
+    return desktop.load(arena.allocator(), io).tank;
 }
 
 const Vertex = gltf.Vertex;
@@ -466,6 +466,7 @@ const Canvas = struct {
 };
 
 const max_age = 4;
+const slowness = 3;
 const Wall = struct {
     win: *c.SDL_Window,
     surf: ?layer.Surface = null,
@@ -756,6 +757,7 @@ fn cropFor(r: visible.Rect, span: visible.Rect) [16]f32 {
 const Flags = struct {
     running: bool = true,
     paused: bool = false,
+    still: bool = false,
     rebuild: bool = false,
 };
 
@@ -839,14 +841,14 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var water = try waterColor(gpa, init.io);
-    var scene = try Scene.init(gpa, wantedLook(gpa, init.io));
+    const tank = wantedTank(gpa, init.io);
+    var beside_game = tank.beside_game;
+    var scene = try Scene.init(gpa, tank.look);
     defer scene.deinit();
     var empty_vao: u32 = 0;
     gl.glGenVertexArrays(1, &empty_vao);
-    const born = c.SDL_GetTicksNS();
-    const watcher = config.Watcher.start(gpa, init.io, &.{ "theme.zon", "desktop.zon" }, &struct {
-        fn wake() void {}
-    }.wake);
+    var clock: f64 = 0;
+    const watcher = config.Watcher.start(gpa, init.io, &.{ "theme.zon", "desktop.zon" }, &wakeLoop);
     const cam = [3]f32{ 0.0, 0.5, 9.0 };
 
     const frame_ns: u64 = 1_000_000_000 / fps;
@@ -867,10 +869,22 @@ pub fn main(init: std.process.Init) !void {
 
     var drawn_at = last;
     while (flags.running) {
+        var e: c.SDL_Event = undefined;
+        if (flags.paused or flags.still) {
+            const wait_start = c.SDL_GetTicksNS();
+            if (!c.SDL_WaitEvent(&e)) continue;
+            last = c.SDL_GetTicksNS();
+            next_frame = last;
+            stat_paused_ns += last - wait_start;
+            handle(&e, &flags, as_wall);
+        }
+        while (c.SDL_PollEvent(&e)) handle(&e, &flags, as_wall);
         if (watcher) |w| if (w.take()) {
             water = waterColor(gpa, init.io) catch water;
             for (walls.slice()) |*wall| wall.full = true;
-            const name = wantedLook(gpa, init.io);
+            const wanted = wantedTank(gpa, init.io);
+            beside_game = wanted.beside_game;
+            const name = wanted.look;
             if (name != scene.name and walls.len > 0) {
                 _ = c.SDL_GL_MakeCurrent(walls.items[0].win, ctx);
                 if (Scene.init(gpa, name)) |next| {
@@ -880,14 +894,6 @@ pub fn main(init: std.process.Init) !void {
                 } else |err| std.debug.print("水槽の見た目を変えられない: {}\n", .{err});
             }
         };
-        var e: c.SDL_Event = undefined;
-        if (flags.paused) {
-            const wait_start = c.SDL_GetTicksNS();
-            if (!c.SDL_WaitEvent(&e)) continue;
-            stat_paused_ns += c.SDL_GetTicksNS() - wait_start;
-            handle(&e, &flags, as_wall);
-        }
-        while (c.SDL_PollEvent(&e)) handle(&e, &flags, as_wall);
         for (walls.slice()) |*w| {
             if (w.surf) |*s| {
                 if (s.closed) flags.rebuild = true;
@@ -932,10 +938,22 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
 
+        const pace: desktop.Tank.BesideGame = if (wins.games.n > 0) beside_game else .keep;
+        flags.still = pace == .stop and for (walls.slice()) |*w| {
+            if (!w.ready or (w.full and w.shown.len > 0)) break false;
+        } else true;
+        if (flags.still) continue;
+
         const now = c.SDL_GetTicksNS();
-        const dt = @min(@as(f32, @floatFromInt(now - last)) / 1e9, 0.1);
+        const passed = @min(@as(f32, @floatFromInt(now - last)) / 1e9, 0.1);
+        const dt = switch (pace) {
+            .stop => 0,
+            .slow => passed / slowness,
+            .keep => passed,
+        };
         last = now;
-        for (fishes) |*f| f.update(dt, rnd);
+        clock += dt;
+        if (dt > 0) for (fishes) |*f| f.update(dt, rnd);
 
         const span = walls.span;
         const span_aspect = @as(f32, @floatFromInt(span.x1 - span.x0)) / @as(f32, @floatFromInt(@max(span.y1 - span.y0, 1)));
@@ -943,7 +961,7 @@ pub fn main(init: std.process.Init) !void {
 
         for (walls.slice()) |*wall| {
             if (wall.surf) |*s| if (!wall.ready or (s.frame != null and now - wall.drawn_at < std.time.ns_per_s)) continue;
-            if (!wall.full and tracking and wall.shown.len == 0) continue;
+            if (!wall.full and (pace == .stop or (tracking and wall.shown.len == 0))) continue;
             _ = c.SDL_GL_MakeCurrent(wall.win, ctx);
             var w: c_int = 0;
             var h: c_int = 0;
@@ -961,13 +979,13 @@ pub fn main(init: std.process.Init) !void {
             wall.trail = here orelse .{};
             const whole = wall.full or !tracking or resized;
             const moving = scene.back != null or scene.dot != null;
-            const back_wait = if (behind) std.time.ns_per_s else back_ns;
+            const back_wait = if (behind) std.time.ns_per_s else if (pace == .slow) slowness * back_ns else back_ns;
             const with_back = whole or spots.all or wall.blind or (moving and now - wall.back_at >= back_wait);
             wall.blind = spots.all;
             wall.full = false;
             if (with_back) {
                 wall.back_at = now;
-                wall.seconds = @as(f32, @floatFromInt((now - born) / std.time.ns_per_ms)) / 1000;
+                wall.seconds = @floatCast(clock);
             }
             const seconds = wall.seconds;
             var painted: Shown = if (whole) .{ .all = true, .len = 1 } else if (with_back) wall.shown else spots;
@@ -1068,7 +1086,7 @@ pub fn main(init: std.process.Init) !void {
             stat_paused_ns = 0;
         }
 
-        next_frame += if (after - drawn_at > std.time.ns_per_s) std.time.ns_per_s / 4 else if (behind) 3 * frame_ns else frame_ns;
+        next_frame += if (after - drawn_at > std.time.ns_per_s) std.time.ns_per_s / 4 else if (pace == .slow) slowness * frame_ns else if (behind) 3 * frame_ns else frame_ns;
         if (next_frame > after) {
             c.SDL_DelayNS(next_frame - after);
         } else {

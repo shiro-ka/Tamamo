@@ -696,6 +696,7 @@ pub const Windows = struct {
     ask_waiting: bool = false,
     switcher: link.Switcher = .{},
     stack: link.Ids = .{},
+    games: link.Ids = .{},
     ring: ?link.Ring = null,
     tabs: [max_tabs]link.Tabs = undefined,
     tabs_n: usize = 0,
@@ -822,6 +823,7 @@ pub const Windows = struct {
         self.ring = null;
         self.tabs_n = 0;
         self.stack = .{};
+        self.games = .{};
         var known: usize = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
         while (lines.next()) |line| if (line.len > 0) {
@@ -870,6 +872,7 @@ pub const Windows = struct {
             .ring => |r| self.ring = r,
             .switcher => |v| self.switcher = v,
             .stack => |v| self.stack = v,
+            .games => |v| self.games = v,
             .window => |v| {
                 const w = self.withId(v.id) orelse blk: {
                     const x = try self.gpa.create(Window);

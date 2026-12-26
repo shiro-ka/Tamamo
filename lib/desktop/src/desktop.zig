@@ -78,8 +78,10 @@ pub const Term = struct {
 
 pub const Tank = struct {
     look: Look = .glow,
+    beside_game: BesideGame = .stop,
 
     pub const Look = enum { glow, plain };
+    pub const BesideGame = enum { stop, slow, keep };
 };
 
 pub const Settings = struct {

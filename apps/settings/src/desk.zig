@@ -156,6 +156,12 @@ pub fn frame(gpa: std.mem.Allocator) void {
         set.?.tank.look = @fromBackingInt(@intCast(look));
         store(gpa);
     }
+    var beside: usize = @backingInt(set.?.tank.beside_game);
+    if (ui.choose("ゲームの全画面中", 23, &.{ "止める", "ゆっくり", "そのまま" }, &beside)) {
+        set.?.tank.beside_game = @fromBackingInt(@intCast(beside));
+        store(gpa);
+    }
+    ui.note("画面が2枚以上あるとき、ゲームを全画面にしていないほうの画面の水槽です。", 10);
 
     const t = &set.?.timer;
     ui.heading("水槽の前に出すもの", 1);

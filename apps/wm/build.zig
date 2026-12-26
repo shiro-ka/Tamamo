@@ -41,5 +41,5 @@ pub fn build(b: *std.Build) void {
     mod.addImport("wayland", kit.module(scanner.result, &.{}));
     mod.linkSystemLibrary("wayland-client", .{});
     kit.check(mod);
-    kit.tests(&.{ "src/tree.zig", "src/kde_input.zig" }, uses);
+    kit.tests(&.{ "src/tree.zig", "src/game.zig", "src/kde_input.zig" }, uses);
 }

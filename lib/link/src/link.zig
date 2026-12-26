@@ -125,6 +125,7 @@ pub const State = union(enum) {
     tabs: Tabs,
     switcher: Switcher,
     stack: Ids,
+    games: Ids,
     window: Window,
 
     pub fn write(self: State, w: *std.Io.Writer) !void {
@@ -145,7 +146,7 @@ pub const State = union(enum) {
                 try w.print("\t{d}", .{s.at});
                 for (s.ids.items()) |id| try w.print("\t{d}", .{id});
             },
-            .stack => |s| for (s.items()) |id| try w.print("\t{d}", .{id}),
+            .stack, .games => |s| for (s.items()) |id| try w.print("\t{d}", .{id}),
             .window => |v| try w.print("\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}", .{ v.id, @intFromBool(v.focused), @intFromBool(v.here), @intFromBool(v.minimized), v.x, v.y, v.w, v.h, v.app_id, v.title }),
         }
         try w.writeByte('\n');
@@ -172,6 +173,7 @@ pub const State = union(enum) {
             .tabs => .{ .tabs = .{ .x = try words.int(i32), .y = try words.int(i32), .w = try words.int(u32), .active = try words.int(u32), .ids = try words.ids() } },
             .switcher => .{ .switcher = .{ .at = try words.int(usize), .ids = try words.ids() } },
             .stack => .{ .stack = try words.ids() },
+            .games => .{ .games = try words.ids() },
             .window => .{ .window = .{
                 .id = try words.int(u32),
                 .focused = try words.flag(),
@@ -299,6 +301,7 @@ test "states are read as they were written" {
         .{ .tabs = .{ .x = 8, .y = 8, .w = 604, .active = 2, .ids = ids } },
         .{ .switcher = .{ .at = 1, .ids = ids } },
         .{ .stack = ids },
+        .{ .games = ids },
         .{ .window = .{ .id = 5, .focused = true, .here = false, .minimized = true, .x = -8, .y = 38, .w = 604, .h = 750, .app_id = "org.example.App", .title = "題名\tのつづき" } },
         .{ .window = .{ .id = 6, .focused = false, .here = true, .minimized = false, .x = 0, .y = 0, .w = 0, .h = 0, .app_id = "", .title = "" } },
     };

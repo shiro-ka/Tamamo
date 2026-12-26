@@ -9,6 +9,7 @@ const devices = @import("devices.zig");
 const frames = @import("frame.zig");
 const bars = @import("bar.zig");
 const desktop = @import("tamamo_desktop");
+const game = @import("game.zig");
 const wp = wayland.client.wp;
 const wl = wayland.client.wl;
 const zwlr = wayland.client.zwlr;
@@ -204,6 +205,8 @@ const Window = struct {
     id: u32 = 0,
     app_id: std.ArrayList(u8) = .empty,
     title: std.ArrayList(u8) = .empty,
+    pid: i32 = 0,
+    game: ?bool = null,
     parent: ?*river.WindowV1 = null,
     home: ?Home = null,
     fixed: bool = false,
@@ -681,6 +684,9 @@ fn publish() !void {
         if (w.visible and !w.minimized and (w.isTiled() and !w.maximized and !w.fullscreen) == low) stack.add(w.id);
     };
     if (stack.n > 0) try (link.State{ .stack = stack }).write(out);
+    var games: link.Ids = .{};
+    for (outputs.items) |o| for (o.space().stack.items) |w| if (w.fullscreen and w.visible and !w.minimized and isGame(w)) games.add(w.id);
+    if (games.n > 0) try (link.State{ .games = games }).write(out);
     const f = focused();
     for (windows.items) |w| {
         if (w.fresh) continue;
@@ -785,6 +791,11 @@ fn addWindow(obj: *river.WindowV1) !void {
     obj.setListener(*Window, onWindow, w);
 }
 
+fn isGame(w: *Window) bool {
+    if (w.game == null) w.game = game.check(gpa, io, w.app_id.items, w.pid);
+    return w.game.?;
+}
+
 fn mayMaximize(w: *const Window) bool {
     if (w.fresh) return if (current) |o| !o.space().tiling else true;
     return nowNs() - w.born > std.time.ns_per_s or !w.isTiled();
@@ -813,7 +824,11 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         .fullscreen_requested => w.fullscreen = true,
         .exit_fullscreen_requested => w.fullscreen = false,
         .minimize_requested => setMinimized(w, true),
-        .app_id => |e| setText(&w.app_id, e.app_id),
+        .app_id => |e| {
+            setText(&w.app_id, e.app_id);
+            w.game = null;
+        },
+        .unreliable_pid => |e| w.pid = e.unreliable_pid,
         .title => |e| setText(&w.title, e.title),
         else => {},
     }
@@ -1870,19 +1885,8 @@ fn lockerRuns() bool {
 
 fn sameDisplay(proc: std.Io.Dir, pid: []const u8) bool {
     var path: [64]u8 = undefined;
-    const file = std.fmt.bufPrint(&path, "{s}/environ", .{pid}) catch return false;
-    const f = proc.openFile(io, file, .{}) catch return false;
-    defer f.close(io);
-    var all: std.ArrayList(u8) = .empty;
-    defer all.deinit(gpa);
-    var chunk: [4096]u8 = undefined;
-    while (all.items.len < 1 << 20) {
-        const n = std.os.linux.read(f.handle, &chunk, chunk.len);
-        if (std.os.linux.errno(n) != .SUCCESS) return false;
-        if (n == 0) break;
-        all.appendSlice(gpa, chunk[0..n]) catch return false;
-    }
-    const env = all.items;
+    const env = game.slurp(gpa, io, proc, std.fmt.bufPrint(&path, "{s}/environ", .{pid}) catch return false) orelse return false;
+    defer gpa.free(env);
     for ([_][*:0]const u8{ "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY" }) |key| {
         const mine = std.mem.span(std.c.getenv(key) orelse return false);
         var it = std.mem.splitScalar(u8, env, 0);
