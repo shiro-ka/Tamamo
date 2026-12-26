@@ -34,6 +34,18 @@ const GL_VERTEX_SHADER = 0x8B31;
 const GL_FRAGMENT_SHADER = 0x8B30;
 const GL_COMPILE_STATUS = 0x8B81;
 const GL_LINK_STATUS = 0x8B82;
+const GL_RENDERBUFFER = 0x8D41;
+const GL_FRAMEBUFFER = 0x8D40;
+const GL_READ_FRAMEBUFFER = 0x8CA8;
+const GL_DRAW_FRAMEBUFFER = 0x8CA9;
+const GL_COLOR_ATTACHMENT0 = 0x8CE0;
+const GL_DEPTH_ATTACHMENT = 0x8D00;
+const GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
+const GL_RGBA8 = 0x8058;
+const GL_DEPTH_COMPONENT24 = 0x81A6;
+const GL_NEAREST = 0x2600;
+const EGL_EXTENSIONS = 0x3055;
+const EGL_BUFFER_AGE_EXT = 0x313D;
 
 const Gl = struct {
     glViewport: *const fn (i32, i32, i32, i32) callconv(.c) void,
@@ -73,6 +85,16 @@ const Gl = struct {
     glUniform4f: *const fn (i32, f32, f32, f32, f32) callconv(.c) void,
     glUniformMatrix4fv: *const fn (i32, i32, u8, *const [16]f32) callconv(.c) void,
     glDrawArrays: *const fn (u32, i32, i32) callconv(.c) void,
+    glGenRenderbuffers: *const fn (i32, *u32) callconv(.c) void,
+    glDeleteRenderbuffers: *const fn (i32, *const u32) callconv(.c) void,
+    glBindRenderbuffer: *const fn (u32, u32) callconv(.c) void,
+    glRenderbufferStorageMultisample: *const fn (u32, i32, u32, i32, i32) callconv(.c) void,
+    glGenFramebuffers: *const fn (i32, *u32) callconv(.c) void,
+    glDeleteFramebuffers: *const fn (i32, *const u32) callconv(.c) void,
+    glBindFramebuffer: *const fn (u32, u32) callconv(.c) void,
+    glFramebufferRenderbuffer: *const fn (u32, u32, u32, u32) callconv(.c) void,
+    glCheckFramebufferStatus: *const fn (u32) callconv(.c) u32,
+    glBlitFramebuffer: *const fn (i32, i32, i32, i32, i32, i32, i32, i32, u32, u32) callconv(.c) void,
 };
 
 var gl: Gl = undefined;
@@ -390,7 +412,60 @@ fn unit(v: u8) f32 {
 }
 
 const max_walls = 8;
+var samples: i32 = 4;
 
+const Canvas = struct {
+    w: i32 = 0,
+    h: i32 = 0,
+    paint: u32 = 0,
+    paint_color: u32 = 0,
+    paint_depth: u32 = 0,
+    kept: u32 = 0,
+    kept_color: u32 = 0,
+
+    fn fit(self: *Canvas, w: i32, h: i32) !bool {
+        if (self.w == w and self.h == h) return false;
+        self.free();
+        errdefer self.free();
+        gl.glGenFramebuffers(1, &self.paint);
+        gl.glBindFramebuffer(GL_FRAMEBUFFER, self.paint);
+        self.paint_color = attach(GL_COLOR_ATTACHMENT0, GL_RGBA8, samples, w, h);
+        self.paint_depth = attach(GL_DEPTH_ATTACHMENT, GL_DEPTH_COMPONENT24, samples, w, h);
+        if (gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return error.Canvas;
+        gl.glGenFramebuffers(1, &self.kept);
+        gl.glBindFramebuffer(GL_FRAMEBUFFER, self.kept);
+        self.kept_color = attach(GL_COLOR_ATTACHMENT0, GL_RGBA8, 0, w, h);
+        if (gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return error.Canvas;
+        self.w = w;
+        self.h = h;
+        return true;
+    }
+
+    fn attach(at: u32, format: u32, n: i32, w: i32, h: i32) u32 {
+        var id: u32 = 0;
+        gl.glGenRenderbuffers(1, &id);
+        gl.glBindRenderbuffer(GL_RENDERBUFFER, id);
+        gl.glRenderbufferStorageMultisample(GL_RENDERBUFFER, n, format, w, h);
+        gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, at, GL_RENDERBUFFER, id);
+        return id;
+    }
+
+    fn free(self: *Canvas) void {
+        for ([_]u32{ self.paint, self.kept }) |id| if (id != 0) gl.glDeleteFramebuffers(1, &id);
+        for ([_]u32{ self.paint_color, self.paint_depth, self.kept_color }) |id| if (id != 0) gl.glDeleteRenderbuffers(1, &id);
+        self.* = .{};
+    }
+
+    fn copy(self: *const Canvas, from: u32, to: u32, r: visible.Rect) void {
+        gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+        const y0 = self.h - r.y1;
+        const y1 = self.h - r.y0;
+        gl.glBlitFramebuffer(r.x0, y0, r.x1, y1, r.x0, y0, r.x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+};
+
+const max_age = 4;
 const Wall = struct {
     win: *c.SDL_Window,
     surf: ?layer.Surface = null,
@@ -401,11 +476,41 @@ const Wall = struct {
     veiled: bool = false,
     trail: Marks = .{},
     told_at: u64 = 0,
+    canvas: Canvas = .{},
+    past: [max_age]Shown = @splat(.{ .all = true }),
+    back_at: u64 = 0,
+    seconds: f32 = 0,
     full: bool = true,
+    blind: bool = false,
     ready: bool = false,
 
     fn logicalWidth(self: *const Wall) i32 {
         return self.rect.x1 - self.rect.x0;
+    }
+
+    fn pixels(self: *const Wall, b: visible.Rect) visible.Rect {
+        const scale = @as(f32, @floatFromInt(self.canvas.w)) / @as(f32, @floatFromInt(@max(self.logicalWidth(), 1)));
+        return .{
+            .x0 = std.math.clamp(@as(i32, @intFromFloat(@floor(@as(f32, @floatFromInt(b.x0)) * scale))), 0, self.canvas.w),
+            .x1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(@as(f32, @floatFromInt(b.x1)) * scale))), 0, self.canvas.w),
+            .y0 = std.math.clamp(@as(i32, @intFromFloat(@floor(@as(f32, @floatFromInt(b.y0)) * scale))), 0, self.canvas.h),
+            .y1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(@as(f32, @floatFromInt(b.y1)) * scale))), 0, self.canvas.h),
+        };
+    }
+
+    fn present(self: *Wall, painted: Shown) void {
+        const age = bufferAge(self.win);
+        const everything: visible.Rect = .{ .x0 = 0, .y0 = 0, .x1 = self.canvas.w, .y1 = self.canvas.h };
+        var all = painted.all or age == 0 or age > max_age;
+        if (!all) for (self.past[0..age -| 1]) |p| {
+            all = all or p.all;
+        };
+        if (all) self.canvas.copy(self.canvas.kept, 0, everything) else {
+            for (painted.rects[0..painted.len]) |b| self.canvas.copy(self.canvas.kept, 0, self.pixels(b));
+            for (self.past[0 .. age - 1]) |p| for (p.rects[0..p.len]) |b| self.canvas.copy(self.canvas.kept, 0, self.pixels(b));
+        }
+        std.mem.copyBackwards(Shown, self.past[1..], self.past[0 .. max_age - 1]);
+        self.past[0] = painted;
     }
 };
 
@@ -465,6 +570,10 @@ const Walls = struct {
         self.updateSpan();
     }
 
+    fn freeCanvases(self: *Walls) void {
+        for (self.slice()) |*w| w.canvas.free();
+    }
+
     fn destroy(self: *Walls) void {
         for (self.slice()) |*w| {
             if (w.surf) |*s| s.destroy();
@@ -514,6 +623,22 @@ const Marks = struct {
     }
 };
 
+var queryAge: ?*const fn (?*anyopaque, ?*anyopaque, c_int, *c_int) callconv(.c) c_uint = null;
+
+fn findAge() void {
+    const query: *const fn (?*anyopaque, c_int) callconv(.c) ?[*:0]const u8 = @ptrCast(c.SDL_EGL_GetProcAddress("eglQueryString") orelse return);
+    const names = query(c.SDL_EGL_GetCurrentDisplay(), EGL_EXTENSIONS) orelse return;
+    if (std.mem.indexOf(u8, std.mem.span(names), "EGL_EXT_buffer_age") == null) return;
+    queryAge = @ptrCast(c.SDL_EGL_GetProcAddress("eglQuerySurface") orelse return);
+}
+
+fn bufferAge(win: *c.SDL_Window) usize {
+    const f = queryAge orelse return 0;
+    var age: c_int = 0;
+    if (f(c.SDL_EGL_GetCurrentDisplay(), c.SDL_EGL_GetWindowSurface(win), EGL_BUFFER_AGE_EXT, &age) == 0) return 0;
+    return @intCast(@max(age, 0));
+}
+
 var swapPart: ?*const fn (?*anyopaque, ?*anyopaque, [*]const c_int, c_int) callconv(.c) c_uint = null;
 
 fn findSwap() void {
@@ -523,71 +648,97 @@ fn findSwap() void {
     };
 }
 
-fn swap(win: *c.SDL_Window, marks: ?*const Marks, scale: f32, w: i32, h: i32) void {
+fn swap(wall: *const Wall, marks: ?*const Marks) void {
     const m = marks orelse {
-        _ = c.SDL_GL_SwapWindow(win);
+        _ = c.SDL_GL_SwapWindow(wall.win);
         return;
     };
     const f = swapPart orelse {
-        _ = c.SDL_GL_SwapWindow(win);
+        _ = c.SDL_GL_SwapWindow(wall.win);
         return;
     };
     var flat: [max_marks * 4]c_int = undefined;
     var n: usize = 0;
     for (m.rects[0..m.len]) |b| {
-        const x0 = std.math.clamp(@as(i32, @intFromFloat(@floor(@as(f32, @floatFromInt(b.x0)) * scale))), 0, w);
-        const x1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(@as(f32, @floatFromInt(b.x1)) * scale))), 0, w);
-        const y0 = std.math.clamp(@as(i32, @intFromFloat(@floor(@as(f32, @floatFromInt(b.y0)) * scale))), 0, h);
-        const y1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(@as(f32, @floatFromInt(b.y1)) * scale))), 0, h);
-        if (x1 <= x0 or y1 <= y0) continue;
-        flat[n * 4 ..][0..4].* = .{ x0, h - y1, x1 - x0, y1 - y0 };
+        const p = wall.pixels(b);
+        if (p.empty()) continue;
+        flat[n * 4 ..][0..4].* = .{ p.x0, wall.canvas.h - p.y1, p.x1 - p.x0, p.y1 - p.y0 };
         n += 1;
     }
     if (n == 0) flat[0..4].* = .{ 0, 0, 1, 1 };
-    if (f(c.SDL_EGL_GetCurrentDisplay(), c.SDL_EGL_GetWindowSurface(win), &flat, @intCast(@max(n, 1))) == 0) {
+    if (f(c.SDL_EGL_GetCurrentDisplay(), c.SDL_EGL_GetWindowSurface(wall.win), &flat, @intCast(@max(n, 1))) == 0) {
         swapPart = null;
-        _ = c.SDL_GL_SwapWindow(win);
+        _ = c.SDL_GL_SwapWindow(wall.win);
     }
+}
+
+const Spot = union(enum) { away, close, at: visible.Rect };
+
+fn fishSpot(f: Fish, viewproj: [16]f32, w: f32, h: f32) Spot {
+    const cos = @cos(f.heading);
+    const sin = @sin(f.heading);
+    var x0: f32 = std.math.floatMax(f32);
+    var y0: f32 = x0;
+    var x1: f32 = -x0;
+    var y1: f32 = -x0;
+    for ([_]f32{ -0.72, 0.6 }) |along| for ([_]f32{ -0.24, 0.32 }) |up| for ([_]f32{ -0.24, 0.24 }) |side| {
+        const p = [3]f32{ f.pos[0] + (cos * along - sin * side) * f.scale, f.pos[1] + up * f.scale, f.pos[2] + (sin * along + cos * side) * f.scale };
+        const depth = viewproj[3] * p[0] + viewproj[7] * p[1] + viewproj[11] * p[2] + viewproj[15];
+        if (depth <= 0.1) return .close;
+        const x = ((viewproj[0] * p[0] + viewproj[4] * p[1] + viewproj[8] * p[2] + viewproj[12]) / depth + 1) / 2 * w;
+        const y = (1 - (viewproj[1] * p[0] + viewproj[5] * p[1] + viewproj[9] * p[2] + viewproj[13]) / depth) / 2 * h;
+        x0 = @min(x0, x);
+        x1 = @max(x1, x);
+        y0 = @min(y0, y);
+        y1 = @max(y1, y);
+    };
+    if (x1 < -2 or x0 > w + 2 or y1 < -2 or y0 > h + 2) return .away;
+    return .{ .at = .{
+        .x0 = @intFromFloat(@floor(@max(x0, -2)) - 2),
+        .y0 = @intFromFloat(@floor(@max(y0, -2)) - 2),
+        .x1 = @intFromFloat(@ceil(@min(x1, w + 2)) + 2),
+        .y1 = @intFromFloat(@ceil(@min(y1, h + 2)) + 2),
+    } };
 }
 
 fn fishMarks(fishes: []const Fish, viewproj: [16]f32, w: f32, h: f32) ?Marks {
     var out: Marks = .{};
-    for (fishes) |f| {
-        const reach = 0.85 * f.scale;
-        const along = (0.72 * @abs(@cos(f.heading)) + 0.24 * @abs(@sin(f.heading))) * f.scale;
-        const tall = 0.32 * f.scale;
-        const depth = viewproj[3] * f.pos[0] + viewproj[7] * f.pos[1] + viewproj[11] * f.pos[2] + viewproj[15];
-        if (depth <= reach + 0.1) return null;
-        const x = (viewproj[0] * f.pos[0] + viewproj[4] * f.pos[1] + viewproj[8] * f.pos[2] + viewproj[12]) / depth;
-        const y = (viewproj[1] * f.pos[0] + viewproj[5] * f.pos[1] + viewproj[9] * f.pos[2] + viewproj[13]) / depth;
-        const rx = (@abs(viewproj[0]) * along) / (depth - reach) * w / 2 + 2;
-        const ry = (@abs(viewproj[5]) * tall) / (depth - reach) * h / 2 + 2;
-        const cx = (x + 1) / 2 * w;
-        const cy = (1 - y) / 2 * h;
-        if (cx + rx < 0 or cx - rx > w or cy + ry < 0 or cy - ry > h) continue;
-        if (!out.add(.{ .x0 = @intFromFloat(@floor(cx - rx)), .x1 = @intFromFloat(@ceil(cx + rx)), .y0 = @intFromFloat(@floor(cy - ry)), .y1 = @intFromFloat(@ceil(cy + ry)) })) return null;
-    }
+    for (fishes) |f| switch (fishSpot(f, viewproj, w, h)) {
+        .away => {},
+        .close => return null,
+        .at => |b| if (!out.add(b)) return null,
+    };
     return out;
 }
 
-fn changed(wall: *Wall, fishes: []const Fish, viewproj: [16]f32, now: u64) ?Marks {
-    var out: Marks = .{};
-    if (!wall.veiled or !behind) for (wall.bare.rects[0..wall.bare.len]) |b| if (!out.add(b)) return null;
-    if (!wall.veiled) return out;
-    const w: f32 = @floatFromInt(wall.logicalWidth());
-    const h: f32 = @floatFromInt(wall.rect.y1 - wall.rect.y0);
-    const here = fishMarks(fishes, viewproj, w, h) orelse return null;
-    defer wall.trail = here;
-    if (now - wall.told_at > std.time.ns_per_s) {
+fn spotsOf(wall: *const Wall, here: *const Marks) Shown {
+    var spots: visible.Region = .{};
+    const w = wall.logicalWidth();
+    const h = wall.rect.y1 - wall.rect.y0;
+    for ([_]*const Marks{ &wall.trail, here }) |m| for (m.rects[0..m.len]) |b| {
+        const r: visible.Rect = .{ .x0 = @max(@divFloor(b.x0, grid) * grid, 0), .y0 = @max(@divFloor(b.y0, grid) * grid, 0), .x1 = @min((@divFloor(b.x1, grid) + 1) * grid, w), .y1 = @min((@divFloor(b.y1, grid) + 1) * grid, h) };
+        for (wall.shown.rects[0..wall.shown.len]) |s| {
+            const cut: visible.Rect = .{ .x0 = @max(r.x0, s.x0), .y0 = @max(r.y0, s.y0), .x1 = @min(r.x1, s.x1), .y1 = @min(r.y1, s.y1) };
+            if (cut.empty()) continue;
+            if (spots.len == spots.rects.len) return .{ .all = true };
+            spots.rects[spots.len] = cut;
+            spots.len += 1;
+        }
+    };
+    spots.reduce(max_spots);
+    var out: Shown = .{ .len = spots.len };
+    @memcpy(out.rects[0..spots.len], spots.rects[0..spots.len]);
+    return out;
+}
+
+fn changed(wall: *Wall, spots: *const Shown, with_back: bool, now: u64) ?Marks {
+    if (wall.veiled and now - wall.told_at > std.time.ns_per_s) {
         wall.told_at = now;
         return null;
     }
-    var spots: visible.Region = .{};
-    for ([_]*const Marks{ &wall.trail, &here }) |m| for (m.rects[0..m.len]) |b| {
-        spots.rects[spots.len] = .{ .x0 = @divFloor(b.x0, grid) * grid, .y0 = @divFloor(b.y0, grid) * grid, .x1 = (@divFloor(b.x1, grid) + 1) * grid, .y1 = (@divFloor(b.y1, grid) + 1) * grid };
-        spots.len += 1;
-    };
-    spots.reduce(max_spots);
+    var out: Marks = .{};
+    if (with_back and (!wall.veiled or !behind)) for (wall.bare.rects[0..wall.bare.len]) |b| if (!out.add(b)) return null;
+    if (with_back and !wall.veiled) return out;
     for (spots.rects[0..spots.len]) |b| if (!out.add(b)) return null;
     return out;
 }
@@ -626,12 +777,8 @@ pub fn main(init: std.process.Init) !void {
     _ = c.SDL_GL_SetAttribute(c.SDL_GL_CONTEXT_PROFILE_MASK, c.SDL_GL_CONTEXT_PROFILE_ES);
     _ = c.SDL_GL_SetAttribute(c.SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     _ = c.SDL_GL_SetAttribute(c.SDL_GL_CONTEXT_MINOR_VERSION, 0);
-    _ = c.SDL_GL_SetAttribute(c.SDL_GL_DEPTH_SIZE, 24);
-    const samples = @min(envInt("TANK_SAMPLES", 4), 8);
-    if (samples > 0) {
-        _ = c.SDL_GL_SetAttribute(c.SDL_GL_MULTISAMPLEBUFFERS, 1);
-        _ = c.SDL_GL_SetAttribute(c.SDL_GL_MULTISAMPLESAMPLES, @intCast(samples));
-    }
+    _ = c.SDL_GL_SetAttribute(c.SDL_GL_DEPTH_SIZE, 0);
+    samples = @intCast(@min(envInt("TANK_SAMPLES", 4), 4));
 
     if (!c.SDL_GL_LoadLibrary(null)) {
         std.debug.print("SDL_GL_LoadLibrary: {s}\n", .{c.SDL_GetError()});
@@ -668,6 +815,7 @@ pub fn main(init: std.process.Init) !void {
     prepareGl(&walls, ctx);
     try loadGl();
     findSwap();
+    findAge();
 
     var placeholder = try buildFish(gpa);
     defer placeholder.deinit(gpa);
@@ -702,6 +850,7 @@ pub fn main(init: std.process.Init) !void {
     const cam = [3]f32{ 0.0, 0.5, 9.0 };
 
     const frame_ns: u64 = 1_000_000_000 / fps;
+    const back_ns: u64 = 3 * frame_ns - frame_ns / 2;
     const stats = std.c.getenv("TANK_DEBUG") != null;
     var flags: Flags = .{};
     var last = c.SDL_GetTicksNS();
@@ -720,6 +869,7 @@ pub fn main(init: std.process.Init) !void {
     while (flags.running) {
         if (watcher) |w| if (w.take()) {
             water = waterColor(gpa, init.io) catch water;
+            for (walls.slice()) |*wall| wall.full = true;
             const name = wantedLook(gpa, init.io);
             if (name != scene.name and walls.len > 0) {
                 _ = c.SDL_GL_MakeCurrent(walls.items[0].win, ctx);
@@ -761,6 +911,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (flags.rebuild) {
             flags.rebuild = false;
+            walls.freeCanvases();
             walls.destroy();
             walls.create(shell_ptr) catch {};
             prepareGl(&walls, ctx);
@@ -792,36 +943,47 @@ pub fn main(init: std.process.Init) !void {
 
         for (walls.slice()) |*wall| {
             if (wall.surf) |*s| if (!wall.ready or (s.frame != null and now - wall.drawn_at < std.time.ns_per_s)) continue;
-            const whole = wall.full or !tracking;
-            if (!whole and wall.shown.len == 0) continue;
-            wall.full = false;
+            if (!wall.full and tracking and wall.shown.len == 0) continue;
             _ = c.SDL_GL_MakeCurrent(wall.win, ctx);
-            gl.glEnable(GL_DEPTH_TEST);
-
             var w: c_int = 0;
             var h: c_int = 0;
             _ = c.SDL_GetWindowSizeInPixels(wall.win, &w, &h);
-            gl.glViewport(0, 0, w, h);
+            const resized = wall.canvas.fit(w, h) catch {
+                std.debug.print("描く場所を作れない: {d}x{d}\n", .{ w, h });
+                return error.Canvas;
+            };
             const crop = cropFor(wall.rect, span);
             const viewproj = mul(crop, base);
+            const lw: f32 = @floatFromInt(wall.logicalWidth());
+            const lh: f32 = @floatFromInt(wall.rect.y1 - wall.rect.y0);
+            const here = fishMarks(fishes, viewproj, lw, lh);
+            const spots: Shown = if (here) |*m| spotsOf(wall, m) else .{ .all = true };
+            wall.trail = here orelse .{};
+            const whole = wall.full or !tracking or resized;
+            const moving = scene.back != null or scene.dot != null;
+            const back_wait = if (behind) std.time.ns_per_s else back_ns;
+            const with_back = whole or spots.all or wall.blind or (moving and now - wall.back_at >= back_wait);
+            wall.blind = spots.all;
+            wall.full = false;
+            if (with_back) {
+                wall.back_at = now;
+                wall.seconds = @as(f32, @floatFromInt((now - born) / std.time.ns_per_ms)) / 1000;
+            }
+            const seconds = wall.seconds;
+            var painted: Shown = if (whole) .{ .all = true, .len = 1 } else if (with_back) wall.shown else spots;
+            if (whole) painted.rects[0] = .{ .x0 = 0, .y0 = 0, .x1 = wall.logicalWidth(), .y1 = wall.rect.y1 - wall.rect.y0 };
             const deep = [3]f32{ water[0] * scene.look.depth, water[1] * scene.look.depth, water[2] * scene.look.depth };
-            const seconds = @as(f32, @floatFromInt((now - born) / std.time.ns_per_ms)) / 1000;
-            gl.glClearColor(deep[0], deep[1], deep[2], 1.0);
 
-            const passes = if (whole) 1 else wall.shown.len;
-            if (whole) gl.glDisable(GL_SCISSOR_TEST) else gl.glEnable(GL_SCISSOR_TEST);
-            const scale = @as(f32, @floatFromInt(w)) / @as(f32, @floatFromInt(@max(wall.logicalWidth(), 1)));
-            for (0..passes) |pass| {
-                if (!whole) {
-                    const b = wall.shown.rects[pass];
-                    const px0: i32 = @intFromFloat(@floor(@as(f32, @floatFromInt(b.x0)) * scale));
-                    const px1: i32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(b.x1)) * scale));
-                    const py0: i32 = @intFromFloat(@floor(@as(f32, @floatFromInt(b.y0)) * scale));
-                    const py1: i32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(b.y1)) * scale));
-                    gl.glScissor(px0, h - py1, px1 - px0, py1 - py0);
-                }
+            gl.glBindFramebuffer(GL_FRAMEBUFFER, wall.canvas.paint);
+            gl.glEnable(GL_DEPTH_TEST);
+            gl.glEnable(GL_SCISSOR_TEST);
+            gl.glViewport(0, 0, w, h);
+            gl.glClearColor(deep[0], deep[1], deep[2], 1.0);
+            for (painted.rects[0..painted.len]) |b| {
+                const px = wall.pixels(b);
+                gl.glScissor(px.x0, h - px.y1, px.x1 - px.x0, px.y1 - px.y0);
                 gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-                stat_pixels += if (whole) @as(u64, @intCast(w)) * @as(u64, @intCast(h)) else @intCast(wall.shown.rects[pass].area());
+                stat_pixels += @intCast(px.area());
 
                 const p = scene.solid;
                 gl.glUseProgram(p.id);
@@ -835,16 +997,21 @@ pub fn main(init: std.process.Init) !void {
 
                 gl.glBindVertexArray(fish_mesh.vao);
                 for (fishes) |f| {
+                    switch (fishSpot(f, viewproj, lw, lh)) {
+                        .away => continue,
+                        .close => {},
+                        .at => |r| if (r.x1 <= b.x0 or r.x0 >= b.x1 or r.y1 <= b.y0 or r.y0 >= b.y1) continue,
+                    }
                     gl.glUniform4f(p.fish, f.pos[0], f.pos[1], f.pos[2], f.heading);
                     gl.glUniform4f(p.swim, f.phase, f.scale, 0.12, 0);
                     gl.glDrawArrays(GL_TRIANGLES, 0, fish_mesh.count);
                 }
 
-                if (scene.back) |b| {
-                    gl.glUseProgram(b.id);
-                    gl.glUniform3f(b.water, deep[0], deep[1], deep[2]);
-                    gl.glUniform4f(b.view, 1 / crop[0], 1 / crop[5], -crop[12] / crop[0], -crop[13] / crop[5]);
-                    gl.glUniform1f(b.time, seconds);
+                if (scene.back) |k| {
+                    gl.glUseProgram(k.id);
+                    gl.glUniform3f(k.water, deep[0], deep[1], deep[2]);
+                    gl.glUniform4f(k.view, 1 / crop[0], 1 / crop[5], -crop[12] / crop[0], -crop[13] / crop[5]);
+                    gl.glUniform1f(k.time, seconds);
                     gl.glDepthFunc(GL_LEQUAL);
                     gl.glBindVertexArray(empty_vao);
                     gl.glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -867,11 +1034,14 @@ pub fn main(init: std.process.Init) !void {
                     gl.glDisable(GL_BLEND);
                 }
             }
+            gl.glDisable(GL_SCISSOR_TEST);
+            for (painted.rects[0..painted.len]) |b| wall.canvas.copy(wall.canvas.paint, wall.canvas.kept, wall.pixels(b));
+            wall.present(painted);
             const late = if (wall.surf) |*s| s.frame != null else false;
             if (wall.surf) |*s| s.askFrame();
-            const marks: ?Marks = if (whole) null else changed(wall, fishes, viewproj, now);
+            const marks: ?Marks = if (whole or spots.all) null else changed(wall, &spots, with_back, now);
             if (whole) wall.told_at = 0;
-            swap(wall.win, if (marks) |*m| m else null, scale, w, h);
+            swap(wall, if (marks) |*m| m else null);
             wall.drawn_at = now;
             if (!late) drawn_at = now;
         }
@@ -900,7 +1070,7 @@ pub fn main(init: std.process.Init) !void {
 
         next_frame += if (after - drawn_at > std.time.ns_per_s) std.time.ns_per_s / 4 else if (behind) 3 * frame_ns else frame_ns;
         if (next_frame > after) {
-            c.SDL_DelayPrecise(next_frame - after);
+            c.SDL_DelayNS(next_frame - after);
         } else {
             next_frame = after;
         }
@@ -916,6 +1086,7 @@ const max_passes = 8;
 const Shown = struct {
     rects: [max_passes]visible.Rect = undefined,
     len: usize = 0,
+    all: bool = false,
 };
 
 fn waterColor(gpa: std.mem.Allocator, io: std.Io) ![3]f32 {
