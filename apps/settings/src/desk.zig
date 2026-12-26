@@ -147,6 +147,13 @@ pub fn frame(gpa: std.mem.Allocator) void {
         link.tell(.@"reload-windows");
     }
 
+    ui.heading("水槽", 6);
+    var look: usize = @backingInt(set.?.tank.look);
+    if (ui.choose("見た目", 19, &.{ "夜光", "昼" }, &look)) {
+        set.?.tank.look = @fromBackingInt(@intCast(look));
+        store(gpa);
+    }
+
     const t = &set.?.timer;
     ui.heading("水槽の前に出すもの", 1);
     if (ui.check("タイマー", 0, &t.on)) store(gpa);

@@ -76,7 +76,14 @@ pub const Term = struct {
     pub const MenuButton = enum { menu, paste };
 };
 
+pub const Tank = struct {
+    look: Look = .glow,
+
+    pub const Look = enum { glow, plain };
+};
+
 pub const Settings = struct {
+    tank: Tank = .{},
     term: Term = .{},
     timer: Timer = .{},
     clipboard: Clipboard = .{},

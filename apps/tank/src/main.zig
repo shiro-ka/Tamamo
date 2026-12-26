@@ -5,6 +5,8 @@ const config = @import("tamamo_config");
 const gltf = @import("gltf.zig");
 const layer = @import("tamamo_wl");
 const visible = @import("visible.zig");
+const looks = @import("look.zig");
+const desktop = @import("tamamo_desktop");
 
 var wake_type: u32 = 0;
 
@@ -19,6 +21,12 @@ const GL_DEPTH_BUFFER_BIT = 0x0100;
 const GL_DEPTH_TEST = 0x0B71;
 const GL_SCISSOR_TEST = 0x0C11;
 const GL_TRIANGLES = 0x0004;
+const GL_POINTS = 0x0000;
+const GL_BLEND = 0x0BE2;
+const GL_LESS = 0x0201;
+const GL_LEQUAL = 0x0203;
+const GL_SRC_ALPHA = 0x0302;
+const GL_ONE = 1;
 const GL_FLOAT = 0x1406;
 const GL_ARRAY_BUFFER = 0x8892;
 const GL_STATIC_DRAW = 0x88E4;
@@ -48,11 +56,19 @@ const Gl = struct {
     glGenBuffers: *const fn (i32, *u32) callconv(.c) void,
     glBindBuffer: *const fn (u32, u32) callconv(.c) void,
     glBufferData: *const fn (u32, isize, ?*const anyopaque, u32) callconv(.c) void,
+    glDeleteBuffers: *const fn (i32, *const u32) callconv(.c) void,
+    glDeleteVertexArrays: *const fn (i32, *const u32) callconv(.c) void,
     glGenVertexArrays: *const fn (i32, *u32) callconv(.c) void,
     glBindVertexArray: *const fn (u32) callconv(.c) void,
     glVertexAttribPointer: *const fn (u32, i32, u32, u8, i32, ?*const anyopaque) callconv(.c) void,
     glEnableVertexAttribArray: *const fn (u32) callconv(.c) void,
     glGetUniformLocation: *const fn (u32, [*:0]const u8) callconv(.c) i32,
+    glDeleteProgram: *const fn (u32) callconv(.c) void,
+    glDeleteShader: *const fn (u32) callconv(.c) void,
+    glBlendFunc: *const fn (u32, u32) callconv(.c) void,
+    glDepthFunc: *const fn (u32) callconv(.c) void,
+    glDepthMask: *const fn (u8) callconv(.c) void,
+    glUniform1f: *const fn (i32, f32) callconv(.c) void,
     glUniform3f: *const fn (i32, f32, f32, f32) callconv(.c) void,
     glUniform4f: *const fn (i32, f32, f32, f32, f32) callconv(.c) void,
     glUniformMatrix4fv: *const fn (i32, i32, u8, *const [16]f32) callconv(.c) void,
@@ -71,45 +87,6 @@ fn loadGl() !void {
     }
 }
 
-const vertex_src =
-    \\#version 300 es
-    \\layout(location = 0) in vec3 a_pos;
-    \\layout(location = 1) in vec3 a_col;
-    \\uniform mat4 u_viewproj;
-    \\uniform vec4 u_fish;
-    \\uniform vec4 u_swim;
-    \\out vec3 v_col;
-    \\out vec3 v_world;
-    \\void main() {
-    \\    vec3 p = a_pos;
-    \\    float t = clamp(0.5 - p.x, 0.0, 1.2);
-    \\    p.z += sin(u_swim.x - p.x * 6.0) * u_swim.z * t * t;
-    \\    p *= u_swim.y;
-    \\    float c = cos(u_fish.w);
-    \\    float s = sin(u_fish.w);
-    \\    vec3 w = vec3(c * p.x - s * p.z, p.y, s * p.x + c * p.z) + u_fish.xyz;
-    \\    v_col = a_col;
-    \\    v_world = w;
-    \\    gl_Position = u_viewproj * vec4(w, 1.0);
-    \\}
-;
-
-const fragment_src =
-    \\#version 300 es
-    \\precision highp float;
-    \\in vec3 v_col;
-    \\in vec3 v_world;
-    \\uniform vec3 u_cam;
-    \\uniform vec3 u_water;
-    \\out vec4 o_color;
-    \\void main() {
-    \\    vec3 n = normalize(cross(dFdx(v_world), dFdy(v_world)));
-    \\    float l = 0.45 + 0.55 * abs(dot(n, normalize(vec3(0.3, 1.0, 0.2))));
-    \\    float f = clamp((distance(v_world, u_cam) - 4.0) / 14.0, 0.0, 0.85);
-    \\    o_color = vec4(mix(v_col * l, u_water, f), 1.0);
-    \\}
-;
-
 fn compile(kind: u32, src: [*:0]const u8) !u32 {
     const sh = gl.glCreateShader(kind);
     const srcs = [_][*:0]const u8{src};
@@ -127,10 +104,14 @@ fn compile(kind: u32, src: [*:0]const u8) !u32 {
     return sh;
 }
 
-fn makeProgram() !u32 {
+fn makeProgram(vertex: [*:0]const u8, fragment: [*:0]const u8) !u32 {
     const prog = gl.glCreateProgram();
-    gl.glAttachShader(prog, try compile(GL_VERTEX_SHADER, vertex_src));
-    gl.glAttachShader(prog, try compile(GL_FRAGMENT_SHADER, fragment_src));
+    errdefer gl.glDeleteProgram(prog);
+    for ([_]u32{ GL_VERTEX_SHADER, GL_FRAGMENT_SHADER }, [_][*:0]const u8{ vertex, fragment }) |kind, src| {
+        const sh = try compile(kind, src);
+        gl.glAttachShader(prog, sh);
+        gl.glDeleteShader(sh);
+    }
     gl.glLinkProgram(prog);
     var ok: i32 = 0;
     gl.glGetProgramiv(prog, GL_LINK_STATUS, &ok);
@@ -142,6 +123,74 @@ fn makeProgram() !u32 {
         return error.Shader;
     }
     return prog;
+}
+
+const Program = struct {
+    id: u32,
+    viewproj: i32,
+    fish: i32,
+    swim: i32,
+    dot: i32,
+    cam: i32,
+    water: i32,
+    view: i32,
+    time: i32,
+
+    fn init(vertex: [*:0]const u8, fragment: [*:0]const u8) !Program {
+        var p: Program = undefined;
+        p.id = try makeProgram(vertex, fragment);
+        inline for (@typeInfo(Program).@"struct".field_names) |name| {
+            if (comptime !std.mem.eql(u8, name, "id")) @field(p, name) = gl.glGetUniformLocation(p.id, "u_" ++ name);
+        }
+        return p;
+    }
+};
+
+const Scene = struct {
+    name: looks.Name,
+    look: looks.Look,
+    solid: Program,
+    back: ?Program = null,
+    dot: ?Program = null,
+    dots: Mesh = .{ .vao = 0, .count = 0 },
+
+    fn init(gpa: std.mem.Allocator, name: looks.Name) !Scene {
+        const look = looks.of(name);
+        var s: Scene = .{ .name = name, .look = look, .solid = try .init(looks.vertex, look.solid) };
+        errdefer s.deinit();
+        if (look.back) |src| s.back = try .init(looks.back_vertex, src);
+        if (look.dots > 0) {
+            s.dot = try .init(looks.vertex, looks.dot);
+            const verts = try buildDots(gpa, look.dots);
+            defer gpa.free(verts);
+            s.dots = upload(verts);
+        }
+        return s;
+    }
+
+    fn deinit(self: *Scene) void {
+        gl.glDeleteProgram(self.solid.id);
+        if (self.back) |p| gl.glDeleteProgram(p.id);
+        if (self.dot) |p| gl.glDeleteProgram(p.id);
+        if (self.dots.vao != 0) free(self.dots);
+    }
+};
+
+fn buildDots(gpa: std.mem.Allocator, n: u32) ![]Vertex {
+    const verts = try gpa.alloc(Vertex, n);
+    var prng = std.Random.DefaultPrng.init(11);
+    const rnd = prng.random();
+    for (verts) |*v| v.* = .{
+        .pos = .{ (rnd.float(f32) * 2 - 1) * (half_x + 7), rnd.float(f32) * 9 - 3, rnd.float(f32) * 14 - 10 },
+        .col = .{ 0.45, 0.8, 0.85 },
+    };
+    return verts;
+}
+
+fn wantedLook(gpa: std.mem.Allocator, io: std.Io) looks.Name {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    return desktop.load(arena.allocator(), io).tank.look;
 }
 
 const Vertex = gltf.Vertex;
@@ -220,7 +269,12 @@ fn buildFloor(gpa: std.mem.Allocator) !std.ArrayList(Vertex) {
     return list;
 }
 
-const Mesh = struct { vao: u32, count: i32 };
+const Mesh = struct { vao: u32, vbo: u32 = 0, count: i32 };
+
+fn free(m: Mesh) void {
+    gl.glDeleteBuffers(1, &m.vbo);
+    gl.glDeleteVertexArrays(1, &m.vao);
+}
 
 fn upload(verts: []const Vertex) Mesh {
     var vao: u32 = 0;
@@ -234,7 +288,7 @@ fn upload(verts: []const Vertex) Mesh {
     gl.glEnableVertexAttribArray(0);
     gl.glVertexAttribPointer(1, 3, GL_FLOAT, 0, @sizeOf(Vertex), @ptrFromInt(@offsetOf(Vertex, "col")));
     gl.glEnableVertexAttribArray(1);
-    return .{ .vao = vao, .count = @intCast(verts.len) };
+    return .{ .vao = vao, .vbo = vbo, .count = @intCast(verts.len) };
 }
 
 fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) [16]f32 {
@@ -516,13 +570,6 @@ pub fn main(init: std.process.Init) !void {
     prepareGl(&walls, ctx);
     try loadGl();
 
-    const prog = try makeProgram();
-    const u_viewproj = gl.glGetUniformLocation(prog, "u_viewproj");
-    const u_fish = gl.glGetUniformLocation(prog, "u_fish");
-    const u_swim = gl.glGetUniformLocation(prog, "u_swim");
-    const u_cam = gl.glGetUniformLocation(prog, "u_cam");
-    const u_water = gl.glGetUniformLocation(prog, "u_water");
-
     var placeholder = try buildFish(gpa);
     defer placeholder.deinit(gpa);
     const loaded = loadModel(gpa);
@@ -545,7 +592,12 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var water = try waterColor(gpa, init.io);
-    const watcher = config.Watcher.start(gpa, init.io, &.{"theme.zon"}, &struct {
+    var scene = try Scene.init(gpa, wantedLook(gpa, init.io));
+    defer scene.deinit();
+    var empty_vao: u32 = 0;
+    gl.glGenVertexArrays(1, &empty_vao);
+    const born = c.SDL_GetTicksNS();
+    const watcher = config.Watcher.start(gpa, init.io, &.{ "theme.zon", "desktop.zon" }, &struct {
         fn wake() void {}
     }.wake);
     const cam = [3]f32{ 0.0, 0.5, 9.0 };
@@ -569,6 +621,15 @@ pub fn main(init: std.process.Init) !void {
     while (flags.running) {
         if (watcher) |w| if (w.take()) {
             water = waterColor(gpa, init.io) catch water;
+            const name = wantedLook(gpa, init.io);
+            if (name != scene.name and walls.len > 0) {
+                _ = c.SDL_GL_MakeCurrent(walls.items[0].win, ctx);
+                if (Scene.init(gpa, name)) |next| {
+                    scene.deinit();
+                    scene = next;
+                    wins.changed = true;
+                } else |err| std.debug.print("水槽の見た目を変えられない: {}\n", .{err});
+            }
         };
         var e: c.SDL_Event = undefined;
         if (flags.paused) {
@@ -642,12 +703,11 @@ pub fn main(init: std.process.Init) !void {
             var h: c_int = 0;
             _ = c.SDL_GetWindowSizeInPixels(wall.win, &w, &h);
             gl.glViewport(0, 0, w, h);
-            gl.glUseProgram(prog);
-            const viewproj = mul(cropFor(wall.rect, span), base);
-            gl.glUniformMatrix4fv(u_viewproj, 1, 0, &viewproj);
-            gl.glUniform3f(u_cam, cam[0], cam[1], cam[2]);
-            gl.glUniform3f(u_water, water[0], water[1], water[2]);
-            gl.glClearColor(water[0], water[1], water[2], 1.0);
+            const crop = cropFor(wall.rect, span);
+            const viewproj = mul(crop, base);
+            const deep = [3]f32{ water[0] * scene.look.depth, water[1] * scene.look.depth, water[2] * scene.look.depth };
+            const seconds = @as(f32, @floatFromInt((now - born) / std.time.ns_per_ms)) / 1000;
+            gl.glClearColor(deep[0], deep[1], deep[2], 1.0);
 
             const passes = if (whole) 1 else wall.shown.len;
             if (whole) gl.glDisable(GL_SCISSOR_TEST) else gl.glEnable(GL_SCISSOR_TEST);
@@ -664,16 +724,48 @@ pub fn main(init: std.process.Init) !void {
                 gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
                 stat_pixels += if (whole) @as(u64, @intCast(w)) * @as(u64, @intCast(h)) else @intCast(wall.shown.rects[pass].area());
 
+                const p = scene.solid;
+                gl.glUseProgram(p.id);
+                gl.glUniformMatrix4fv(p.viewproj, 1, 0, &viewproj);
+                gl.glUniform3f(p.cam, cam[0], cam[1], cam[2]);
+                gl.glUniform3f(p.water, deep[0], deep[1], deep[2]);
                 gl.glBindVertexArray(floor_mesh.vao);
-                gl.glUniform4f(u_fish, 0, 0, 0, 0);
-                gl.glUniform4f(u_swim, 0, 1, 0, 0);
+                gl.glUniform4f(p.fish, 0, 0, 0, 0);
+                gl.glUniform4f(p.swim, 0, 1, 0, 1);
                 gl.glDrawArrays(GL_TRIANGLES, 0, floor_mesh.count);
 
                 gl.glBindVertexArray(fish_mesh.vao);
                 for (fishes) |f| {
-                    gl.glUniform4f(u_fish, f.pos[0], f.pos[1], f.pos[2], f.heading);
-                    gl.glUniform4f(u_swim, f.phase, f.scale, 0.12, 0);
+                    gl.glUniform4f(p.fish, f.pos[0], f.pos[1], f.pos[2], f.heading);
+                    gl.glUniform4f(p.swim, f.phase, f.scale, 0.12, 0);
                     gl.glDrawArrays(GL_TRIANGLES, 0, fish_mesh.count);
+                }
+
+                if (scene.back) |b| {
+                    gl.glUseProgram(b.id);
+                    gl.glUniform3f(b.water, deep[0], deep[1], deep[2]);
+                    gl.glUniform4f(b.view, 1 / crop[0], 1 / crop[5], -crop[12] / crop[0], -crop[13] / crop[5]);
+                    gl.glUniform1f(b.time, seconds);
+                    gl.glDepthFunc(GL_LEQUAL);
+                    gl.glBindVertexArray(empty_vao);
+                    gl.glDrawArrays(GL_TRIANGLES, 0, 3);
+                    gl.glDepthFunc(GL_LESS);
+                }
+
+                if (scene.dot) |d| {
+                    gl.glUseProgram(d.id);
+                    gl.glUniformMatrix4fv(d.viewproj, 1, 0, &viewproj);
+                    gl.glUniform3f(d.cam, cam[0], cam[1], cam[2]);
+                    gl.glUniform1f(d.dot, @as(f32, @floatFromInt(h)) * crop[5] * 0.043);
+                    gl.glUniform4f(d.fish, @sin(seconds * 0.05) * 0.5, @sin(seconds * 0.11) * 0.12, 0, 0);
+                    gl.glUniform4f(d.swim, 0, 1, 0, 0);
+                    gl.glEnable(GL_BLEND);
+                    gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+                    gl.glDepthMask(0);
+                    gl.glBindVertexArray(scene.dots.vao);
+                    gl.glDrawArrays(GL_POINTS, 0, scene.dots.count);
+                    gl.glDepthMask(1);
+                    gl.glDisable(GL_BLEND);
                 }
             }
             const late = if (wall.surf) |*s| s.frame != null else false;

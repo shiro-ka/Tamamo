@@ -15,7 +15,7 @@ pub fn build(b: *std.Build) void {
     });
     if (sdl_lib) |l| c.addIncludePath(l.getEmittedIncludeTree()) else c.addSystemIncludePath(.{ .cwd_relative = "/usr/include" });
 
-    const mod = kit.program("tamamo-tank", "src/main.zig", &.{ "tamamo_wl", "tamamo_config", "tamamo_tokens" });
+    const mod = kit.program("tamamo-tank", "src/main.zig", &.{ "tamamo_wl", "tamamo_config", "tamamo_tokens", "tamamo_desktop" });
     mod.addImport("c", c.createModule());
     if (sdl_lib) |l| mod.linkLibrary(l) else mod.linkSystemLibrary("SDL3", .{});
     kit.tests(&.{"src/tests.zig"}, &.{});
