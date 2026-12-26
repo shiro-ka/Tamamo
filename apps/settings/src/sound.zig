@@ -107,7 +107,7 @@ fn volume(kind: Kind, v: std.json.Value, idx: usize) void {
     var part = std.math.clamp(level, 0, 1);
     var buf: [16]u8 = undefined;
     dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d:.0} %", .{level * 100}) catch "", .{ .align_x = 1 }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 60 }, .padding = .{} });
-    if (dvui.slider(@src(), .{ .fraction = &part }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .w = 10 } })) {
+    if (ui.track(@src(), &part, 0.05, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .w = 10 } })) {
         const h: Held = .{ .kind = @backingInt(kind), .id = id, .value = part, .until = run.nowNs() + 1500 * std.time.ns_per_ms };
         held = h;
         queued = h;
@@ -119,7 +119,7 @@ fn device(kind: Kind, v: std.json.Value, default: []const u8, idx: usize) void {
     defer c.deinit();
     const name = run.str(run.get(v, "name"));
     const on = std.mem.eql(u8, name, default);
-    if (dvui.radio(@src(), on, title(v), .{})) {
+    if (ui.pick(title(v), on)) {
         if (!on) run.act(&.{ "pactl", if (kind == .sink) "set-default-sink" else "set-default-source", name });
     }
     volume(kind, v, 0);
@@ -175,7 +175,7 @@ fn app(v: std.json.Value, sinks: []const std.json.Value, idx: usize) void {
     {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer line.deinit();
-        dvui.labelNoFmt(@src(), title(v), .{}, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = .{ .w = ui.label_w }, .max_size_content = .{ .w = ui.label_w, .h = 100 } });
+        dvui.labelNoFmt(@src(), title(v), .{}, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = .{ .w = 200 }, .max_size_content = .{ .w = 200, .h = 100 } });
         if (sinks.len > 1) {
             const names = a.alloc([]const u8, sinks.len) catch return;
             var at: usize = 0;
@@ -184,7 +184,7 @@ fn app(v: std.json.Value, sinks: []const std.json.Value, idx: usize) void {
                 n.* = title(s);
                 if (run.int(run.get(s, "index")) == now) at = i;
             }
-            if (dvui.dropdown(@src(), names, .{ .choice = &at }, .{}, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
+            if (ui.pickFrom(@src(), names, &at, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
                 run.act(&.{ "pactl", "move-sink-input", std.fmt.allocPrint(a, "{d}", .{run.int(run.get(v, "index"))}) catch return, run.str(run.get(sinks[at], "name")) });
             }
         }

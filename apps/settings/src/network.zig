@@ -172,7 +172,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
         var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         dvui.labelNoFmt(@src(), device, .{}, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = .{ .w = 100 } });
         const up = std.mem.startsWith(u8, state, "connected");
-        if (!std.mem.eql(u8, state, "unavailable") and dvui.button(@src(), if (up) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
+        if (!std.mem.eql(u8, state, "unavailable") and dvui.button(@src(), if (up) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control })) {
             run.act(&.{ "nmcli", "device", if (up) "disconnect" else "connect", device });
         }
         dvui.labelNoFmt(@src(), stateText(state), .{}, .{ .gravity_y = 0.5, .padding = .{} });
@@ -209,8 +209,8 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer line.deinit();
         if (s.active) {
-            if (dvui.button(@src(), "切る", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "device", "disconnect", device });
-        } else if (!asked and !trying and dvui.button(@src(), "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
+            if (dvui.button(@src(), "切る", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control })) run.act(&.{ "nmcli", "device", "disconnect", device });
+        } else if (!asked and !trying and dvui.button(@src(), "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control })) {
             run.say("");
             stopAsking();
             if (saved) |uuid| {
@@ -222,7 +222,7 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
                 asking_n = s.ssid.len;
             }
         }
-        if (saved) |uuid| if (tamamo_theme.ui.pressTwice(@src(), uuid, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
+        if (saved) |uuid| if (tamamo_theme.ui.pressTwice(@src(), uuid, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control })) run.act(&.{ "nmcli", "connection", "delete", "uuid", uuid });
         var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
         defer box.deinit();
         dvui.labelNoFmt(@src(), s.ssid, .{}, .{ .padding = .{} });
@@ -233,7 +233,7 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
     if (!asked) return;
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 8 } });
     defer line.deinit();
-    var cancel = dvui.button(@src(), "やめる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window });
+    var cancel = dvui.button(@src(), "やめる", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control });
     var go = dvui.button(@src(), "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .highlight });
     var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &password }, .password_char = "•", .placeholder = "パスワード" }, .{ .expand = .horizontal, .gravity_y = 0.5 });
     if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);

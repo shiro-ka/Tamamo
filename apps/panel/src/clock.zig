@@ -1,7 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
-const config = @import("config.zig");
+const config = @import("tamamo_panel");
 
 const Tm = extern struct {
     sec: c_int,

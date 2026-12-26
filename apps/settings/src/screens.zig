@@ -592,7 +592,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
                 link.tell(.{ .@"pause-screens" = false });
                 seen = 0;
             }
-            if (dvui.button(@src(), "元に戻す", .{}, .{ .style = .window })) undo();
+            if (dvui.button(@src(), "元に戻す", .{}, .{ .style = .control })) undo();
         }
         return;
     }

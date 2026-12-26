@@ -20,10 +20,8 @@ fn store(gpa: std.mem.Allocator) void {
 }
 
 fn size(label: []const u8, idx: usize, value: *u16, min: u16, max: u16) bool {
-    var r = ui.row(label, idx);
-    defer r.deinit();
     var f: f32 = @floatFromInt(value.*);
-    if (!dvui.sliderEntry(@src(), "{d:0.0}", .{ .value = &f, .min = @floatFromInt(min), .max = @floatFromInt(max), .interval = 1 }, .{ .expand = .horizontal, .gravity_y = 0.5 })) return false;
+    if (!ui.slide(label, idx, "{d:.0}", &f, @floatFromInt(min), @floatFromInt(max), 1)) return false;
     value.* = @intFromFloat(@round(std.math.clamp(f, @as(f32, @floatFromInt(min)), @as(f32, @floatFromInt(max)))));
     return true;
 }
@@ -41,6 +39,11 @@ fn load(gpa: std.mem.Allocator) void {
     defer arena.deinit();
     set = desktop.load(arena.allocator(), dvui.io);
     base = set.?;
+}
+
+pub fn moves() bool {
+    load(std.heap.c_allocator);
+    return set.?.windows.motion != .off;
 }
 
 const minutes = [_]u16{ 0, 1, 3, 5, 10, 15, 30, 60, 120 };
@@ -177,10 +180,8 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (ui.check("選んだら、そのまま貼り付ける", 3, &k.paste_on_pick)) store(gpa);
     if (ui.check("コピーした元のアプリを閉じても、貼り付けられるようにする", 5, &k.keep_after_close)) store(gpa);
     ui.note("オンのあいだは、アプリがわざと空にしたコピーも戻ります。パスワードなどを時間で消すアプリを使うなら、オフにしてください。", 6);
-    var r = ui.row("覚える数", 4);
-    defer r.deinit();
     var f: f32 = @floatFromInt(k.max_items);
-    if (dvui.sliderEntry(@src(), "{d:0.0}", .{ .value = &f, .min = 10, .max = 200, .interval = 10 }, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
+    if (ui.slide("覚える数", 4, "{d:.0}", &f, 10, 200, 10)) {
         k.max_items = @intFromFloat(@round(std.math.clamp(f, 10, 200)));
         store(gpa);
     }

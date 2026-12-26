@@ -13,7 +13,7 @@ const ring = @import("tamamo_ring");
 const clip = @import("clip.zig");
 const polkit = @import("polkit.zig");
 const secrets = @import("tamamo_secret");
-const config = @import("config.zig");
+const config = @import("tamamo_panel");
 const clock = @import("clock.zig");
 const time = clock.time;
 const preview = @import("preview.zig");
@@ -1330,17 +1330,17 @@ extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 
 fn openSettings(wins: *layer.Windows, bi: usize) void {
     var buf: [512]u8 = undefined;
-    var exec: []const u8 = "tamamo-panel-settings";
+    var exec: []const u8 = "tamamo-settings panel";
     const n = readlink("/proc/self/exe", &buf, buf.len - 32);
     if (n > 0) {
         const dir = std.fs.path.dirname(buf[0..@intCast(n)]) orelse "";
         var out: [560]u8 = undefined;
-        if (std.fmt.bufPrint(&out, "{s}/tamamo-panel-settings", .{dir})) |p| {
+        if (std.fmt.bufPrint(&out, "{s}/tamamo-settings panel", .{dir})) |p| {
             @memcpy(buf[0..p.len], p);
             exec = buf[0..p.len];
         } else |_| {}
     }
-    launchAt(wins, middleOf(bi), .{ .id = "tamamo-panel-settings", .path = "", .exec = exec });
+    launchAt(wins, middleOf(bi), .{ .id = "tamamo-settings", .path = "", .exec = exec });
 }
 
 fn launcherButton(wins: *layer.Windows, bi: usize) bool {

@@ -11,6 +11,7 @@ const parts = [_]Part{
     .{ .name = "tamamo_tokens", .file = "theme/src/tokens.zig" },
     .{ .name = "tamamo_clusters", .file = "dvui/clusters.zig" },
     .{ .name = "tamamo_desktop", .file = "desktop/src/desktop.zig", .uses = &.{"tamamo_config"} },
+    .{ .name = "tamamo_panel", .file = "panel/src/panel.zig", .uses = &.{"tamamo_config"} },
     .{ .name = "tamamo_ring", .file = "ring/src/ring.zig", .uses = &.{ "tamamo_config", "tamamo_link" } },
     .{ .name = "tamamo_wl", .file = "wl/src/layer.zig", .uses = &.{"tamamo_link"} },
     .{ .name = "tamamo_theme", .file = "theme/src/theme.zig", .uses = &.{ "dvui", "tamamo_config" } },
@@ -19,7 +20,7 @@ const parts = [_]Part{
 
 pub fn build(b: *std.Build) void {
     const kit = make(b, b);
-    for ([_][]const u8{ "tamamo_config", "tamamo_link", "tamamo_entry", "tamamo_tokens", "tamamo_clusters", "tamamo_desktop", "tamamo_ring" }) |name| kit.check(kit.part(name));
+    for ([_][]const u8{ "tamamo_config", "tamamo_link", "tamamo_entry", "tamamo_tokens", "tamamo_clusters", "tamamo_desktop", "tamamo_panel", "tamamo_ring" }) |name| kit.check(kit.part(name));
 }
 
 pub fn open(b: *std.Build) *Kit {

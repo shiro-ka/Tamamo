@@ -106,10 +106,10 @@ fn known(a: std.mem.Allocator, d: Device, idx: usize) void {
     defer c.deinit();
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
     defer line.deinit();
-    if (dvui.button(@src(), if (d.connected) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
+    if (dvui.button(@src(), if (d.connected) "切る" else "つなぐ", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control })) {
         run.act(&.{ "bluetoothctl", if (d.connected) "disconnect" else "connect", d.mac });
     }
-    if (tamamo_theme.ui.pressTwice(@src(), d.mac, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) run.act(&.{ "bluetoothctl", "remove", d.mac });
+    if (tamamo_theme.ui.pressTwice(@src(), d.mac, "登録を消す", "もう一度押すと消す", .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control })) run.act(&.{ "bluetoothctl", "remove", d.mac });
     var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
     defer box.deinit();
     dvui.labelNoFmt(@src(), d.name, .{}, .{ .padding = .{} });
@@ -126,7 +126,7 @@ fn found(_: std.mem.Allocator, d: Device, idx: usize) void {
     const busy = adding_n.load(.acquire);
     if (busy > 0 and std.mem.eql(u8, adding[0..busy], d.mac)) {
         dvui.labelNoFmt(@src(), "登録しています", .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
-    } else if (busy == 0 and dvui.button(@src(), "登録する", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .window })) {
+    } else if (busy == 0 and dvui.button(@src(), "登録する", .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control })) {
         run.say("");
         const n = @min(d.mac.len, adding.len);
         @memcpy(adding[0..n], d.mac[0..n]);

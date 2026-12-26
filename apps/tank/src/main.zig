@@ -824,6 +824,10 @@ fn waterColor(gpa: std.mem.Allocator, io: std.Io) ![3]f32 {
     return .{ unit(w.r), unit(w.g), unit(w.b) };
 }
 
+fn sheer(w: anytype) bool {
+    return std.mem.eql(u8, std.mem.sliceTo(&w.app_id, 0), "tamamo-settings");
+}
+
 fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
     var total: i64 = 0;
     var seen: i64 = 0;
@@ -832,7 +836,7 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
         var region = visible.Region.init(r);
         if (!wins.show_desktop) {
             for (wins.list.items) |w| {
-                if (w.minimized or w.w == 0 or w.helper() or !w.onDesktop(wins.current)) continue;
+                if (w.minimized or w.w == 0 or w.helper() or !w.onDesktop(wins.current) or sheer(w)) continue;
                 region.subtract(.{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) });
             }
         }

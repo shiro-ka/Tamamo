@@ -1,28 +1,11 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
-const config = @import("config.zig");
-
-pub const dvui_app: dvui.App = .{
-    .config = .{ .options = .{
-        .size = .{ .w = 560, .h = 720 },
-        .title = "パネルの設定",
-        .org = "shiro-ka",
-        .app = "tamamo-panel-settings",
-    } },
-    .initFn = init,
-    .frameFn = frame,
-    .deinitFn = deinit,
-};
-
-pub fn main(main_init: std.process.Init) !u8 {
-    return tamamo_theme.app.main(main_init, "tamamo-panel-settings");
-}
-pub const panic = dvui.App.panic;
-pub const std_options: std.Options = .{ .logFn = dvui.App.logFn };
+const config = @import("tamamo_panel");
+const ui = @import("ui.zig");
 
 var gpa: std.mem.Allocator = undefined;
-var home: []const u8 = "/";
+var ready = false;
 var s: config.Settings = .{};
 
 var size: f32 = 0;
@@ -81,11 +64,10 @@ fn fromSettings() void {
     clock_mark = @backingInt(s.clock_mark);
     clock_date = @backingInt(s.clock_date);
     clock_size = @floatFromInt(s.clock_size);
-    const theme = dvui.themeGet();
     bg_theme = s.background == null;
-    bg_hsv = .fromColor(colorOf(s.background) orelse theme.color(.window, .fill));
+    bg_hsv = .fromColor(colorOf(s.background) orelse tamamo_theme.current.bg);
     accent_theme = s.accent == null;
-    accent_hsv = .fromColor(colorOf(s.accent) orelse theme.color(.highlight, .fill));
+    accent_hsv = .fromColor(colorOf(s.accent) orelse tamamo_theme.current.accent_tint);
 }
 
 fn colorOf(text: ?[]const u8) ?dvui.Color {
@@ -136,11 +118,9 @@ fn save() void {
     config.save(gpa, dvui.io, next) catch {};
 }
 
-fn init(win: *dvui.Window) !void {
-    gpa = win.gpa;
-    try tamamo_theme.open(win);
-    tamamo_theme.app.start(dvui.io);
-    home = try gpa.dupe(u8, std.mem.span(std.c.getenv("HOME") orelse "/"));
+fn load(allocator: std.mem.Allocator) !void {
+    if (ready) return;
+    gpa = allocator;
     var loaded = config.load(gpa, dvui.io);
     defer loaded.deinit();
     s = loaded.settings;
@@ -150,109 +130,74 @@ fn init(win: *dvui.Window) !void {
     if (loaded.settings.background) |b| s.background = try gpa.dupe(u8, b);
     if (loaded.settings.accent) |a| s.accent = try gpa.dupe(u8, a);
     fromSettings();
-}
-
-fn deinit(win: *dvui.Window) void {
-    _ = win;
-}
-
-fn heading(text: []const u8, idx: usize) void {
-    dvui.labelNoFmt(@src(), text, .{}, .{ .id_extra = idx, .font = dvui.themeGet().font_heading, .margin = .{ .y = if (idx == 0) 0 else 18, .h = 6 } });
-}
-
-fn row(label: []const u8, idx: usize) *dvui.BoxWidget {
-    const box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = idx, .expand = .horizontal, .margin = .{ .y = 3, .h = 3 } });
-    dvui.labelNoFmt(@src(), label, .{}, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 230 }, .max_size_content = .{ .w = 230, .h = 100 } });
-    return box;
-}
-
-fn slider(label: []const u8, idx: usize, comptime fmt: []const u8, value: *f32, min: f32, max: f32, step: f32) bool {
-    var r = row(label, idx);
-    defer r.deinit();
-    return dvui.sliderEntry(@src(), fmt, .{ .value = value, .min = min, .max = max, .interval = step }, .{ .expand = .horizontal, .gravity_y = 0.5 });
-}
-
-fn choose(label: []const u8, idx: usize, entries: []const []const u8, choice: *usize) bool {
-    var r = row(label, idx);
-    defer r.deinit();
-    return dvui.dropdown(@src(), entries, .{ .choice = choice }, .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
-}
-
-fn check(label: []const u8, idx: usize, value: *bool) bool {
-    return dvui.checkbox(@src(), value, label, .{ .id_extra = idx, .margin = .{ .y = 3, .h = 3 } });
+    ready = true;
 }
 
 fn colorRow(label: []const u8, idx: usize, custom: *bool, hsv: *dvui.Color.HSV) bool {
-    var changed = check(label, idx, custom);
+    var changed = ui.check(label, idx, custom);
     if (custom.*) {
         if (dvui.colorPicker(@src(), .{ .hsv = hsv, .dir = .horizontal }, .{ .id_extra = idx, .margin = .{ .x = 28, .h = 6 } })) changed = true;
     }
     return changed;
 }
 
-fn frame() !dvui.App.Result {
-    _ = tamamo_theme.follow();
-    const closing = tamamo_theme.app.wantsClose();
+pub fn frame(allocator: std.mem.Allocator) void {
+    load(allocator) catch return;
     var changed = false;
     {
-        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .style = .window });
-        defer scroll.deinit();
-        var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.page - 2) });
-        defer body.deinit();
+        ui.heading("位置と大きさ", 0);
+        if (ui.choose("出す位置", 1, &side_labels, &side)) changed = true;
+        if (ui.slide("太さ", 2, "{d:.0} px", &size, 24, 128, 1)) changed = true;
+        if (ui.slide("画面の縁からの距離", 3, "{d:.0} px", &float, 0, 32, 1)) changed = true;
+        if (ui.slide("パネルの角の丸み", 4, "{d:.0} px", &radius, 0, 32, 1)) changed = true;
+        if (ui.choose("出す画面", 5, &screen_labels, &screens)) changed = true;
 
-        heading("位置と大きさ", 0);
-        if (choose("出す位置", 1, &side_labels, &side)) changed = true;
-        if (slider("太さ", 2, "{d:.0} px", &size, 24, 128, 1)) changed = true;
-        if (slider("画面の縁からの距離", 3, "{d:.0} px", &float, 0, 32, 1)) changed = true;
-        if (slider("パネルの角の丸み", 4, "{d:.0} px", &radius, 0, 32, 1)) changed = true;
-        if (choose("出す画面", 5, &screen_labels, &screens)) changed = true;
-
-        heading("ボタン", 10);
-        if (slider("アイコンの大きさ", 11, "{d:.0} px", &icon_size, 12, 96, 1)) changed = true;
-        if (slider("トレイのアイコン", 17, "{d:.0} px", &tray_icon_size, 12, 48, 1)) changed = true;
-        if (slider("ボタンの内側の余白", 12, "{d:.0} px", &button_padding, 0, 24, 1)) changed = true;
-        if (slider("ボタンの間隔", 13, "{d:.0} px", &button_spacing, 0, 32, 1)) changed = true;
+        ui.heading("ボタン", 10);
+        if (ui.slide("アイコンの大きさ", 11, "{d:.0} px", &icon_size, 12, 96, 1)) changed = true;
+        if (ui.slide("トレイのアイコン", 17, "{d:.0} px", &tray_icon_size, 12, 48, 1)) changed = true;
+        if (ui.slide("ボタンの内側の余白", 12, "{d:.0} px", &button_padding, 0, 24, 1)) changed = true;
+        if (ui.slide("ボタンの間隔", 13, "{d:.0} px", &button_spacing, 0, 32, 1)) changed = true;
         {
             var flag = !button_radius_theme;
-            if (check("ボタンの角の丸みを指定する", 14, &flag)) {
+            if (ui.check("ボタンの角の丸みを指定する", 14, &flag)) {
                 button_radius_theme = !flag;
                 changed = true;
             }
-            if (!button_radius_theme and slider("ボタンの角の丸み", 15, "{d:.0} px", &button_radius, 0, 48, 1)) changed = true;
+            if (!button_radius_theme and ui.slide("ボタンの角の丸み", 15, "{d:.0} px", &button_radius, 0, 48, 1)) changed = true;
         }
-        if (choose("動いているアプリの印", 16, &indicator_labels, &indicator)) changed = true;
+        if (ui.choose("動いているアプリの印", 16, &indicator_labels, &indicator)) changed = true;
 
-        heading("色", 20);
+        ui.heading("色", 20);
         {
             var custom = !bg_theme;
             if (colorRow("背景の色を指定する", 21, &custom, &bg_hsv)) changed = true;
             bg_theme = !custom;
         }
-        if (slider("背景の不透明度", 22, "{d:.0} %", &opacity, 10, 100, 5)) changed = true;
+        if (ui.slide("背景の不透明度", 22, "{d:.0} %", &opacity, 10, 100, 5)) changed = true;
         {
             var custom = !accent_theme;
             if (colorRow("強調の色を指定する", 23, &custom, &accent_hsv)) changed = true;
             accent_theme = !custom;
         }
 
-        heading("表示するもの", 30);
-        if (check("アプリの起動ボタン", 31, &s.launcher)) changed = true;
-        if (check("トレイ", 32, &s.tray)) changed = true;
-        if (check("並べ方を選ぶボタン", 37, &s.arrange)) changed = true;
-        if (slider("題名が出るまで", 34, "{d:.0} ミリ秒", &hover_delay, 0, 2000, 50)) changed = true;
-        if (check("ホバーでウィンドウの中身を出す", 35, &s.preview)) changed = true;
-        if (s.preview and slider("中身の大きさ", 36, "{d:.0} px", &preview_size, 120, 480, 10)) changed = true;
+        ui.heading("表示するもの", 30);
+        if (ui.check("アプリの起動ボタン", 31, &s.launcher)) changed = true;
+        if (ui.check("トレイ", 32, &s.tray)) changed = true;
+        if (ui.check("並べ方を選ぶボタン", 37, &s.arrange)) changed = true;
+        if (ui.slide("題名が出るまで", 34, "{d:.0} ミリ秒", &hover_delay, 0, 2000, 50)) changed = true;
+        if (ui.check("ホバーでウィンドウの中身を出す", 35, &s.preview)) changed = true;
+        if (s.preview and ui.slide("中身の大きさ", 36, "{d:.0} px", &preview_size, 120, 480, 10)) changed = true;
 
-        heading("時計", 40);
-        if (check("時計を出す", 33, &s.clock)) changed = true;
+        ui.heading("時計", 40);
+        if (ui.check("時計を出す", 33, &s.clock)) changed = true;
         if (s.clock) {
             const upright = side < 2;
-            if (choose("形式", 41, &clock_form_labels, &clock_form)) changed = true;
-            if (check("頭の0を付ける", 42, &s.clock_zero)) changed = true;
-            if (upright and choose("並べ方", 43, &clock_way_labels, &clock_way)) changed = true;
-            if (upright and clock_form == 2 and choose("AM/PM の出し方", 44, &clock_mark_labels, &clock_mark)) changed = true;
-            if (choose("日付", 45, &clock_date_labels, &clock_date)) changed = true;
-            if (slider("時計の文字の大きさ", 46, "{d:.0}", &clock_size, 8, 24, 1)) changed = true;
+            if (ui.choose("形式", 41, &clock_form_labels, &clock_form)) changed = true;
+            if (ui.check("頭の0を付ける", 42, &s.clock_zero)) changed = true;
+            if (upright and ui.choose("並べ方", 43, &clock_way_labels, &clock_way)) changed = true;
+            if (upright and clock_form == 2 and ui.choose("AM/PM の出し方", 44, &clock_mark_labels, &clock_mark)) changed = true;
+            if (ui.choose("日付", 45, &clock_date_labels, &clock_date)) changed = true;
+            if (ui.slide("時計の文字の大きさ", 46, "{d:.0}", &clock_size, 8, 24, 1)) changed = true;
         }
 
         if (tamamo_theme.ui.pressTwice(@src(), "", "すべて最初の値に戻す", "もう一度押すと戻す", .{ .margin = .{ .y = 24 } })) {
@@ -262,5 +207,4 @@ fn frame() !dvui.App.Result {
         }
     }
     if (changed) save();
-    return if (closing) .close else .ok;
 }

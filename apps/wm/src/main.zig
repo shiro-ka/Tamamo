@@ -319,7 +319,7 @@ const Seat = struct {
     bar_y: i32 = 0,
     bar_down: ?bars.Button = null,
     bar_from: u32 = 0,
-    bar_tap: struct { id: u32 = 0, at: i128 = 0 } = .{},
+    bar_tap: struct { id: u32 = 0, at: i128 = 0, x: i32 = 0, y: i32 = 0 } = .{},
     carry: ?*Window = null,
     tapped: struct { id: u32 = 0, side: Dir = .left, at: i128 = 0 } = .{},
     sync: ?*wl.Callback = null,
@@ -805,7 +805,8 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         },
         .parent => |p| adopt(w, p.parent),
         .decoration_hint => |h| w.hint = h.hint,
-        .pointer_move_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .move),
+        .pointer_move_requested => |e| if (seatOf(e.seat)) |s| pressHead(s, w),
+        .show_window_menu_requested => if (seats.items.len > 0) askMenu(seats.items[0], w),
         .pointer_resize_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .resize),
         .maximize_requested => w.maximized = w.maximized or mayMaximize(w),
         .unmaximize_requested => w.maximized = false,
@@ -1669,9 +1670,14 @@ fn pressBar(s: *Seat, w: *Window) void {
     s.bar_down = barButton(s, w);
     s.bar_from = w.id;
     if (s.bar_down != null) return;
+    pressHead(s, w);
+}
+
+fn pressHead(s: *Seat, w: *Window) void {
     const now = nowNs();
-    const twice = s.bar_tap.id == w.id and now - s.bar_tap.at < 400 * std.time.ns_per_ms;
-    s.bar_tap = if (twice) .{} else .{ .id = w.id, .at = now };
+    const still = @abs(s.pointer[0] - s.bar_tap.x) < 4 and @abs(s.pointer[1] - s.bar_tap.y) < 4;
+    const twice = s.bar_tap.id == w.id and still and now - s.bar_tap.at < 400 * std.time.ns_per_ms;
+    s.bar_tap = if (twice) .{} else .{ .id = w.id, .at = now, .x = s.pointer[0], .y = s.pointer[1] };
     if (twice) {
         if (canMaximize(w)) w.maximized = !w.maximized;
         return;
@@ -2498,7 +2504,7 @@ fn manage() !void {
     try sweep();
     for (windows.items) |w| if (w.fresh) {
         w.fresh = false;
-        w.obj.setCapabilities(.{ .maximize = true, .fullscreen = true, .minimize = true });
+        w.obj.setCapabilities(.{ .window_menu = true, .maximize = true, .fullscreen = true, .minimize = true });
         w.floating = w.parent != null or w.fixed;
         const home = if (windowOf(w.parent)) |p| p.space else if (current) |c| c.space() else &limbo;
         try openIn(home, w);

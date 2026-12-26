@@ -272,10 +272,8 @@ pub fn frame(gpa: std.mem.Allocator) void {
 
     if (drag) {
         ui.heading("動かしたと見なす距離", 4);
-        var r = ui.row("ピクセル", 200);
-        defer r.deinit();
         var f: f32 = @as(f32, @floatFromInt(s.drag_distance));
-        if (dvui.sliderEntry(@src(), "{d:0.0}", .{ .value = &f, .min = 2, .max = 40, .interval = 1 }, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
+        if (ui.slide("ピクセル", 200, "{d:.0}", &f, 2, 40, 1)) {
             s.drag_distance = @intFromFloat(@round(std.math.clamp(f, 2, 40)));
             store(gpa);
         }
@@ -303,7 +301,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
     names.append(a, "開いているアプリから足す") catch return;
     for (open_apps.items) |id| if (!has(off.items, id)) names.append(a, id) catch return;
     var at: usize = 0;
-    if (names.items.len > 1 and dvui.dropdown(@src(), names.items, .{ .choice = &at }, .{}, .{ .margin = .{ .y = 6 } }) and at > 0) {
+    if (names.items.len > 1 and ui.pickFrom(@src(), names.items, &at, .{ .margin = .{ .y = 6 } }) and at > 0) {
         off.append(gpa, gpa.dupe(u8, names.items[at]) catch return) catch return;
         store(gpa);
     }
