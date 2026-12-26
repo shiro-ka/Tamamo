@@ -875,7 +875,7 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
         for (wins.list.items) |w| std.debug.print("ウィンドウ {d},{d} {d}x{d} 状態 0x{x} {s} 今のデスクトップ {}\n", .{ w.x, w.y, w.w, w.h, w.flags, std.mem.sliceTo(&w.app_id, 0), w.onDesktop(wins.current) });
     }
     paused.* = seen == 0;
-    behind = seen > bare and bare * 8 < total;
+    behind = bare * 8 < total;
     return if (total > 0) @as(f64, @floatFromInt(seen)) / @as(f64, @floatFromInt(total)) * 100.0 else 0;
 }
 
