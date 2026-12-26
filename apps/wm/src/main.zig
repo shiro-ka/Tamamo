@@ -318,6 +318,7 @@ const Seat = struct {
     bar_x: i32 = 0,
     bar_y: i32 = 0,
     bar_down: ?bars.Button = null,
+    bar_from: u32 = 0,
     bar_tap: struct { id: u32 = 0, at: i128 = 0 } = .{},
     carry: ?*Window = null,
     tapped: struct { id: u32 = 0, side: Dir = .left, at: i128 = 0 } = .{},
@@ -583,6 +584,10 @@ fn onCommand(line: []const u8) void {
             return;
         },
         .arrange => |a| rearrange(outputAt(a.x, a.y) orelse return, a.shape) catch |err| std.log.err("arrange: {}", .{err}),
+        .screen => |a| {
+            current = outputAt(a.x, a.y) orelse return;
+            for (seats.items) |s| s.refocus = true;
+        },
         .paste => for (seats.items) |s| {
             s.paste = nowNs() + std.time.ns_per_s;
         },
@@ -670,6 +675,12 @@ fn publish() !void {
         for (switching.ids[0..switching.n]) |id| s.ids.add(id);
         try (link.State{ .switcher = s }).write(out);
     }
+    var stack: link.Ids = .{};
+    for (outputs.items) |o| for ([_]bool{ false, true }) |low| for (0..o.space().stack.items.len) |i| {
+        const w = o.space().stack.items[o.space().stack.items.len - 1 - i];
+        if (w.visible and !w.minimized and (w.isTiled() and !w.maximized and !w.fullscreen) == low) stack.add(w.id);
+    };
+    if (stack.n > 0) try (link.State{ .stack = stack }).write(out);
     const f = focused();
     for (windows.items) |w| {
         if (w.fresh) continue;
@@ -1636,6 +1647,7 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
             }
             if (s.on_bar) |w| return pressBar(s, w);
             const g = s.over orelse return;
+            if (std.mem.indexOfScalar(*Window, windows.items, g.win) == null) return;
             const n = g.win.space.tiles.edge(g.win, g.side) orelse return;
             if (!mayStart(s)) return;
             s.op = .{ .kind = .resize, .win = g.win, .start = g.win.rect, .from = s.pointer, .side = .{ g.side, g.side }, .gap = true, .born = nowNs() };
@@ -1655,6 +1667,7 @@ fn pressBar(s: *Seat, w: *Window) void {
     if (locked) return;
     defer manager.?.manageDirty();
     s.bar_down = barButton(s, w);
+    s.bar_from = w.id;
     if (s.bar_down != null) return;
     const now = nowNs();
     const twice = s.bar_tap.id == w.id and now - s.bar_tap.at < 400 * std.time.ns_per_ms;
@@ -1673,7 +1686,7 @@ fn releaseBar(s: *Seat, w: *Window) void {
     const down = s.bar_down orelse return;
     s.bar_down = null;
     manager.?.manageDirty();
-    if (locked or barButton(s, w) != down) return;
+    if (locked or s.bar_from != w.id or barButton(s, w) != down) return;
     switch (down) {
         .close => w.want_close = true,
         .maximize => w.maximized = !w.maximized,
@@ -2432,6 +2445,7 @@ fn sweep() !void {
             if (s.hover == w) s.hover = null;
             if (s.carry == w) s.carry = null;
             if (s.on_bar == w) s.on_bar = null;
+            if (s.bar_from == w.id) s.bar_down = null;
             if (s.focused == w) s.focused = null;
             s.refocus = true;
         }

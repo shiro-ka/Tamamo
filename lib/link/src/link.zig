@@ -33,6 +33,7 @@ pub const Order = union(enum) {
     @"pause-ring": bool,
     @"pause-screens": bool,
     arrange: struct { shape: Shape, x: i32, y: i32 },
+    screen: struct { x: i32, y: i32 },
 
     pub fn write(self: Order, w: *std.Io.Writer) !void {
         try w.writeAll(@tagName(self));
@@ -40,6 +41,7 @@ pub const Order = union(enum) {
             .activate, .drag, .minimize, .close => |id| try w.print(" {d}", .{id}),
             .@"pause-ring", .@"pause-screens" => |on| try w.writeAll(if (on) " on" else " off"),
             .arrange => |a| try w.print(" {s} {d} {d}", .{ @tagName(a.shape), a.x, a.y }),
+            .screen => |a| try w.print(" {d} {d}", .{ a.x, a.y }),
             .paste, .logout, .@"reload-ring", .@"reload-windows" => {},
         }
         try w.writeByte('\n');
@@ -52,6 +54,7 @@ pub const Order = union(enum) {
             inline .activate, .drag, .minimize, .close => |v| @unionInit(Order, @tagName(v), try words.int(u32)),
             inline .@"pause-ring", .@"pause-screens" => |v| @unionInit(Order, @tagName(v), try words.choice(enum { off, on }) == .on),
             .arrange => .{ .arrange = .{ .shape = try words.choice(Shape), .x = try words.int(i32), .y = try words.int(i32) } },
+            .screen => .{ .screen = .{ .x = try words.int(i32), .y = try words.int(i32) } },
             inline .paste, .logout, .@"reload-ring", .@"reload-windows" => |v| @unionInit(Order, @tagName(v), {}),
         };
         if (words.it.next() != null) return error.TooLong;
@@ -121,6 +124,7 @@ pub const State = union(enum) {
     corner: u16,
     tabs: Tabs,
     switcher: Switcher,
+    stack: Ids,
     window: Window,
 
     pub fn write(self: State, w: *std.Io.Writer) !void {
@@ -141,6 +145,7 @@ pub const State = union(enum) {
                 try w.print("\t{d}", .{s.at});
                 for (s.ids.items()) |id| try w.print("\t{d}", .{id});
             },
+            .stack => |s| for (s.items()) |id| try w.print("\t{d}", .{id}),
             .window => |v| try w.print("\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}", .{ v.id, @intFromBool(v.focused), @intFromBool(v.here), @intFromBool(v.minimized), v.x, v.y, v.w, v.h, v.app_id, v.title }),
         }
         try w.writeByte('\n');
@@ -166,6 +171,7 @@ pub const State = union(enum) {
             .corner => .{ .corner = try words.int(u16) },
             .tabs => .{ .tabs = .{ .x = try words.int(i32), .y = try words.int(i32), .w = try words.int(u32), .active = try words.int(u32), .ids = try words.ids() } },
             .switcher => .{ .switcher = .{ .at = try words.int(usize), .ids = try words.ids() } },
+            .stack => .{ .stack = try words.ids() },
             .window => .{ .window = .{
                 .id = try words.int(u32),
                 .focused = try words.flag(),
@@ -265,7 +271,7 @@ test "orders are read as they were written" {
         .@"reload-ring",                                            .@"reload-windows",
         .{ .@"pause-ring" = true },                                 .{ .@"pause-ring" = false },
         .{ .@"pause-screens" = true },                              .{ .@"pause-screens" = false },
-        .{ .arrange = .{ .shape = .three, .x = -1920, .y = 540 } },
+        .{ .arrange = .{ .shape = .three, .x = -1920, .y = 540 } }, .{ .screen = .{ .x = -960, .y = 540 } },
     };
     for (all) |o| {
         var buf: [128]u8 = undefined;
@@ -292,6 +298,7 @@ test "states are read as they were written" {
         .{ .corner = 7 },
         .{ .tabs = .{ .x = 8, .y = 8, .w = 604, .active = 2, .ids = ids } },
         .{ .switcher = .{ .at = 1, .ids = ids } },
+        .{ .stack = ids },
         .{ .window = .{ .id = 5, .focused = true, .here = false, .minimized = true, .x = -8, .y = 38, .w = 604, .h = 750, .app_id = "org.example.App", .title = "題名\tのつづき" } },
         .{ .window = .{ .id = 6, .focused = false, .here = true, .minimized = false, .x = 0, .y = 0, .w = 0, .h = 0, .app_id = "", .title = "" } },
     };

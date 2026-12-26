@@ -27,7 +27,6 @@ var wake_type: u32 = 0;
 var screens: [max_screens]Screen = undefined;
 var screen_n: usize = 0;
 var windows: std.ArrayList(Rect) = .empty;
-var active_window: ?usize = null;
 var lock_fd: ?i32 = null;
 var mode: Mode = .area;
 var chosen: Rect = .{};
@@ -105,10 +104,11 @@ fn readWindows(wins: *layer.Windows) void {
         if (wins.online) break;
         io.sleep(.fromMilliseconds(5), .awake) catch {};
     }
-    for (wins.list.items) |w| if (w.here and !w.minimized and w.w > 0 and w.h > 0) {
-        if (w.active()) active_window = windows.items.len;
+    for (wins.stack.items()) |id| {
+        const w = wins.withId(id) orelse continue;
+        if (w.w == 0 or w.h == 0) continue;
         windows.append(gpa, .{ .x = @floatFromInt(w.x), .y = @floatFromInt(w.y), .w = @floatFromInt(w.w), .h = @floatFromInt(w.h) }) catch return;
-    };
+    }
 }
 
 fn printFocused(wins: *layer.Windows) !u8 {
@@ -184,16 +184,8 @@ fn screenAt(x: f32, y: f32) ?usize {
 }
 
 fn windowAt(x: f32, y: f32) ?usize {
-    if (active_window) |i| {
-        const r = windows.items[i];
-        const s = screens[screenAt(x, y) orelse at_screen].rect;
-        if (r.contains(x, y) and r.w * r.h > s.w * s.h * 0.8) return i;
-    }
-    var best: ?usize = null;
-    for (windows.items, 0..) |r, i| if (r.contains(x, y)) {
-        if (best == null or r.w * r.h < windows.items[best.?].w * windows.items[best.?].h) best = i;
-    };
-    return best;
+    for (windows.items, 0..) |r, i| if (r.contains(x, y)) return i;
+    return null;
 }
 
 fn whole() Rect {

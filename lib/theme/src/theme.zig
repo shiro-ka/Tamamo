@@ -81,6 +81,7 @@ pub fn build(t: Tokens) dvui.Theme {
 
 var font_bytes: []const u8 = "";
 var font_from: []const u8 = "";
+const spare_font = "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc";
 var turn: u32 = 0;
 var watcher: ?*config.Watcher = null;
 var watching: *dvui.Window = undefined;
@@ -100,7 +101,7 @@ pub fn reread(gpa: std.mem.Allocator, io: std.Io) !bool {
     const t = try load(gpa, io);
     if (turn > 0 and same(current, t)) return false;
     if (!std.mem.eql(u8, font_from, t.font_path)) {
-        font_bytes = try mapFile(t.font_path);
+        font_bytes = mapFile(t.font_path) catch try mapFile(spare_font);
         font_from = t.font_path;
     }
     current = t;

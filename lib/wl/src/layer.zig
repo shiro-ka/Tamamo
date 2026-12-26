@@ -695,6 +695,7 @@ pub const Windows = struct {
     ask: link.Ask = .{},
     ask_waiting: bool = false,
     switcher: link.Switcher = .{},
+    stack: link.Ids = .{},
     ring: ?link.Ring = null,
     tabs: [max_tabs]link.Tabs = undefined,
     tabs_n: usize = 0,
@@ -820,8 +821,14 @@ pub const Windows = struct {
         }
         self.ring = null;
         self.tabs_n = 0;
+        self.stack = .{};
+        var known: usize = 0;
         var lines = std.mem.splitScalar(u8, r.latest.items, '\n');
-        while (lines.next()) |line| self.applyLine(line) catch continue;
+        while (lines.next()) |line| if (line.len > 0) {
+            self.applyLine(line) catch continue;
+            known += 1;
+        };
+        self.online = known > 0;
         var i: usize = 0;
         while (i < self.list.items.len) {
             const w = self.list.items[i];
@@ -862,6 +869,7 @@ pub const Windows = struct {
             },
             .ring => |r| self.ring = r,
             .switcher => |v| self.switcher = v,
+            .stack => |v| self.stack = v,
             .window => |v| {
                 const w = self.withId(v.id) orelse blk: {
                     const x = try self.gpa.create(Window);

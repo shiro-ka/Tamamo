@@ -155,7 +155,7 @@ fn nowNs() i128 {
     _ = std.c.clock_gettime(.BOOTTIME, &ts);
     return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
 }
-const Menu = struct { bar: usize, key: Key, y: f32, at: ?[2]f32 = null, one: ?u32 = null, output: ?*anyopaque = null };
+const Menu = struct { bar: usize, key: Key, y: f32, at: ?[2]f32 = null, one: ?u32 = null, output: ?*anyopaque = null, blank: bool = false };
 const TrayMenu = struct { bar: usize, item: tray_mod.Address, y: f32, after: u64 };
 const Want = union(enum) {
     none,
@@ -320,7 +320,17 @@ fn barAt(cx: i32, cy: i32) usize {
     return 0;
 }
 
-const max_group_windows = 16;
+fn middleOf(bi: usize) [2]i32 {
+    const r = bars[bi].bounds;
+    return .{ r.x + @divTrunc(r.w, 2), r.y + @divTrunc(r.h, 2) };
+}
+
+fn launchAt(wins: *layer.Windows, at: [2]i32, pin: pins.Pin) void {
+    wins.send(.{ .screen = .{ .x = at[0], .y = at[1] } });
+    pins.launch(io, pin);
+}
+
+const max_group_windows = 64;
 const Group = struct {
     pin: ?*const pins.Pin = null,
     app_id: []const u8 = "",
@@ -356,9 +366,9 @@ const Group = struct {
         return matcher.lookup(self.app_id);
     }
 
-    fn click(self: *Group) void {
+    fn click(self: *Group, wins: *layer.Windows, bi: usize) void {
         if (self.n == 0) {
-            if (self.pin) |p| pins.launch(io, p.*);
+            if (self.pin) |p| launchAt(wins, middleOf(bi), p.*);
             return;
         }
         if (self.activeIndex()) |i| {
@@ -524,7 +534,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
 
     var hovered_any = false;
     b.tip = null;
-    if (set.launcher and launcherButton(bi)) {
+    if (set.launcher and launcherButton(wins, bi)) {
         menu = null;
         tray_menu = null;
         openPower(false);
@@ -540,7 +550,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
                 menu = null;
                 launcher = null;
                 tray_menu = null;
-                g.click();
+                g.click(wins, bi);
             }
             if (r.right) {
                 launcher = null;
@@ -567,6 +577,18 @@ fn frame(wins: *layer.Windows, bi: usize) void {
     if (!hovered_any) b.hover_key = .{};
     if (set.arrange) arrangeButton(bi);
     if (center) |cc| if (cc.past_n > 0) bellButton(cc, bi);
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .mouse) continue;
+        const at = e.evt.mouse;
+        if (at.button != .right or at.action != .press) continue;
+        e.handled = true;
+        launcher = null;
+        tray_menu = null;
+        history = null;
+        arranging = null;
+        clip_bar = null;
+        menu = .{ .bar = bi, .key = .{}, .y = alongRect(.{ .x = at.p.x, .y = at.p.y }), .blank = true };
+    }
     if (!set.clock) return;
 
     var now = time(null);
@@ -815,7 +837,7 @@ fn sameWant(a: Want, b: Want) bool {
     return switch (a) {
         .none => b == .none,
         .tooltip => |t| b == .tooltip and t.bar == b.tooltip.bar and t.key.eql(b.tooltip.key.text()) and t.y == b.tooltip.y and std.mem.eql(u8, t.label[0..t.label_len], b.tooltip.label[0..b.tooltip.label_len]) and sameShots(&t, &b.tooltip),
-        .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y and std.meta.eql(m.at, b.menu.at),
+        .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y and m.blank == b.menu.blank and std.meta.eql(m.at, b.menu.at),
         .launcher => |l| b == .launcher and b.launcher == l,
         .history => |l| b == .history and b.history == l,
         .arranging => |l| b == .arranging and b.arranging == l,
@@ -1332,7 +1354,7 @@ fn iconSource(ic: icons.Icon) dvui.ImageSource {
 
 extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 
-fn openSettings() void {
+fn openSettings(wins: *layer.Windows, bi: usize) void {
     var buf: [512]u8 = undefined;
     var exec: []const u8 = "tamamo-panel-settings";
     const n = readlink("/proc/self/exe", &buf, buf.len - 32);
@@ -1344,10 +1366,10 @@ fn openSettings() void {
             exec = buf[0..p.len];
         } else |_| {}
     }
-    pins.launch(io, .{ .id = "tamamo-panel-settings", .path = "", .exec = exec });
+    launchAt(wins, middleOf(bi), .{ .id = "tamamo-panel-settings", .path = "", .exec = exec });
 }
 
-fn launcherButton(bi: usize) bool {
+fn launcherButton(wins: *layer.Windows, bi: usize) bool {
     const open = launcher == bi;
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 8 } else .{ .x = 2, .w = 8 }, .padding = .all(@floatFromInt(set.button_padding)) });
@@ -1355,7 +1377,7 @@ fn launcherButton(bi: usize) bool {
         if (!bw.matchEvent(e)) continue;
         if (e.evt == .mouse and e.evt.mouse.button == .right and e.evt.mouse.action == .press) {
             e.handle(@src(), bw.data());
-            openSettings();
+            openSettings(wins, bi);
         }
     }
     bw.processEvents();
@@ -2243,14 +2265,14 @@ fn launcherFrame(wins: *layer.Windows) bool {
             const is_first = first == null;
             if (is_first) first = app;
             if (appRow(app, idx, is_first and q.len > 0)) {
-                pins.launch(io, app);
+                launchAt(wins, middleOf(launcher orelse 0), app);
                 keep = false;
             }
             idx += 1;
         };
     }
     if (entered) {
-        if (first) |app| pins.launch(io, app);
+        if (first) |app| launchAt(wins, middleOf(launcher orelse 0), app);
         keep = false;
     }
     const inside = box.data().borderRectScale().r;
@@ -2297,17 +2319,61 @@ fn menuLook(y: f32, at: ?[2]f32, opts: dvui.Options) dvui.Options {
     return if (at) |p| placeAt(p, opts) else placeBox(y, opts);
 }
 
+var menu_height: f32 = 0;
+
 fn placeAt(at: [2]f32, opts: dvui.Options) dvui.Options {
     const screen = dvui.windowRect();
     var o = opts;
     o.gravity_x = 0;
     const low = at[1] > screen.h * 0.6;
+    const most = @max(4, screen.h - menu_height - 4);
     o.gravity_y = if (low) 1 else 0;
-    o.margin = .{ .x = @max(4, @min(at[0], screen.w - 240)), .y = if (low) 0 else at[1], .h = if (low) @max(4, screen.h - at[1]) else 0 };
+    o.margin = .{ .x = @max(4, @min(at[0], screen.w - 240)), .y = if (low) 0 else @min(at[1], most), .h = if (low) std.math.clamp(screen.h - at[1], 4, most) else 0 };
     return o;
 }
 
+fn blankFrame(wins: *layer.Windows, m: *const Menu) bool {
+    var keep = true;
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(m.y, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
+    if (menuItem("パネルの設定", 0)) {
+        openSettings(wins, m.bar);
+        keep = false;
+    }
+    if (menuItem("設定", 1)) {
+        launchAt(wins, middleOf(m.bar), .{ .id = "tamamo-settings", .path = "", .exec = "tamamo-settings" });
+        keep = false;
+    }
+    if (menuItem("Tamamo Monitor", 2)) {
+        launchAt(wins, middleOf(m.bar), .{ .id = "tamamo-monitor", .path = "", .exec = "tamamo-monitor" });
+        keep = false;
+    }
+    _ = dvui.separator(@src(), .{ .expand = .horizontal, .margin = .{ .y = 4, .h = 4 } });
+    if (menuItem("電源", 3)) {
+        openPower(true);
+        launcher = m.bar;
+        keep = false;
+    }
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+    return keep and !leftMenu(inside);
+}
+
+fn leftMenu(inside: dvui.Rect.Physical) bool {
+    for (dvui.events()) |*e| {
+        if (e.handled) continue;
+        switch (e.evt) {
+            .mouse => |m| if (m.action == .press and !inside.contains(m.p)) return true,
+            .key => |k| if (k.action == .down and k.code == .escape) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
 fn menuFrame(wins: *layer.Windows, m: *const Menu) bool {
+    if (m.blank) return blankFrame(wins, m);
     var keep = true;
     var buf: [64]Group = undefined;
     const groups = buildGroups(wins, m.bar, &buf);
@@ -2319,6 +2385,9 @@ fn menuFrame(wins: *layer.Windows, m: *const Menu) bool {
 
     var idx: usize = 0;
     if (g.n > 1) {
+        const long = g.n > 12;
+        const scroll = if (long) dvui.scrollArea(@src(), .{}, .{ .background = false, .min_size_content = .{ .h = dvui.windowRect().h * 0.5 }, .max_size_content = .{ .w = 400, .h = dvui.windowRect().h * 0.5 } }) else null;
+        defer if (scroll) |x| x.deinit();
         for (g.wins[0..g.n]) |w| {
             const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
             if (menuItem(title, idx)) {
@@ -2327,11 +2396,12 @@ fn menuFrame(wins: *layer.Windows, m: *const Menu) bool {
             }
             idx += 1;
         }
-        _ = dvui.separator(@src(), .{ .expand = .horizontal, .margin = .{ .y = 4, .h = 4 } });
     }
+    if (g.n > 1) _ = dvui.separator(@src(), .{ .expand = .horizontal, .margin = .{ .y = 4, .h = 4 } });
     if (g.desktop()) |d| {
         if (menuItem(if (g.n > 0) "新しいウィンドウ" else "起動", idx)) {
-            pins.launch(io, d);
+            const own = if (m.one) |id| wins.withId(id) else null;
+            launchAt(wins, if (own) |w| .{ w.x + @as(i32, @intCast(w.w / 2)), w.y + @as(i32, @intCast(w.h / 2)) } else middleOf(m.bar), d);
             keep = false;
         }
         idx += 1;
@@ -2348,7 +2418,16 @@ fn menuFrame(wins: *layer.Windows, m: *const Menu) bool {
         }
     }
     const inside = box.data().borderRectScale().r;
+    const id = box.data().id;
+    const margin = box.data().options.marginGet();
     box.deinit();
+    if (m.at != null) if (dvui.minSizeGet(id)) |whole| {
+        const tall = whole.h - margin.y - margin.h;
+        if (@abs(tall - menu_height) > 1) {
+            menu_height = tall;
+            dvui.refresh(null, @src(), null);
+        }
+    };
 
     for (dvui.events()) |*e| {
         if (e.handled) continue;

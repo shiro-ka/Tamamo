@@ -124,7 +124,9 @@ fn startDrafts() !void {
     const dir = try drafts.folder(gpa);
     defer gpa.free(dir);
     var b: [64]u8 = undefined;
-    keeper = try .init(gpa, dvui.io, dir, try std.fmt.bufPrint(&b, "{d}-{d}", .{ std.os.linux.getpid(), dvui.frameTimeNS() }));
+    var clock: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.REALTIME, &clock);
+    keeper = try .init(gpa, dvui.io, dir, try std.fmt.bufPrint(&b, "{d}-{d}", .{ std.os.linux.getpid(), @as(i128, clock.sec) * std.time.ns_per_s + clock.nsec }));
     left_over = drafts.find(gpa, dvui.io, dir, if (start_at == null) null else path);
     if (left_over != null) enter(.restore);
 }
@@ -832,6 +834,10 @@ fn saveAndClose() void {
 }
 
 fn askClose() void {
+    if (preedit.items.len > 0) {
+        insert(preedit.items, true);
+        preedit.clearRetainingCapacity();
+    }
     if (!buf.dirty()) {
         quit = true;
         return;

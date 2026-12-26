@@ -95,7 +95,7 @@ fn lettersRow(gpa: std.mem.Allocator) void {
         letters = now;
         letters_at = run.nowNs() + letters_wait;
     }
-    ui.note("Tamamo のアプリとパネルは、すぐに変わります。KDE のアプリと Floorp は、開き直すと変わります。", 8);
+    ui.note("パネルや設定などは、すぐに変わります。KDE のアプリと Floorp は、開き直すと変わります。", 8);
     const picked = letters orelse return;
     if (run.nowNs() < letters_at) return dvui.timer(dvui.parentGet().data().id, 100_000);
     letters = null;
