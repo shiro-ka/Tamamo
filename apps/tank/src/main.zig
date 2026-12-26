@@ -397,6 +397,10 @@ const Wall = struct {
     drawn_at: u64 = 0,
     rect: visible.Rect,
     shown: Shown = .{},
+    bare: Shown = .{},
+    veiled: bool = false,
+    trail: Marks = .{},
+    told_at: u64 = 0,
     full: bool = true,
     ready: bool = false,
 
@@ -494,6 +498,100 @@ fn prepareGl(walls: *Walls, ctx: c.SDL_GLContext) void {
     }
 }
 
+const max_marks = 64;
+const max_spots = 6;
+const grid = 32;
+const Marks = struct {
+    rects: [max_marks]visible.Rect = undefined,
+    len: usize = 0,
+
+    fn add(self: *Marks, r: visible.Rect) bool {
+        if (r.empty()) return true;
+        if (self.len == max_marks) return false;
+        self.rects[self.len] = r;
+        self.len += 1;
+        return true;
+    }
+};
+
+var swapPart: ?*const fn (?*anyopaque, ?*anyopaque, [*]const c_int, c_int) callconv(.c) c_uint = null;
+
+fn findSwap() void {
+    for ([_][*:0]const u8{ "eglSwapBuffersWithDamageKHR", "eglSwapBuffersWithDamageEXT" }) |name| if (c.SDL_EGL_GetProcAddress(name)) |f| {
+        swapPart = @ptrCast(f);
+        return;
+    };
+}
+
+fn swap(win: *c.SDL_Window, marks: ?*const Marks, scale: f32, w: i32, h: i32) void {
+    const m = marks orelse {
+        _ = c.SDL_GL_SwapWindow(win);
+        return;
+    };
+    const f = swapPart orelse {
+        _ = c.SDL_GL_SwapWindow(win);
+        return;
+    };
+    var flat: [max_marks * 4]c_int = undefined;
+    var n: usize = 0;
+    for (m.rects[0..m.len]) |b| {
+        const x0 = std.math.clamp(@as(i32, @intFromFloat(@floor(@as(f32, @floatFromInt(b.x0)) * scale))), 0, w);
+        const x1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(@as(f32, @floatFromInt(b.x1)) * scale))), 0, w);
+        const y0 = std.math.clamp(@as(i32, @intFromFloat(@floor(@as(f32, @floatFromInt(b.y0)) * scale))), 0, h);
+        const y1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(@as(f32, @floatFromInt(b.y1)) * scale))), 0, h);
+        if (x1 <= x0 or y1 <= y0) continue;
+        flat[n * 4 ..][0..4].* = .{ x0, h - y1, x1 - x0, y1 - y0 };
+        n += 1;
+    }
+    if (n == 0) flat[0..4].* = .{ 0, 0, 1, 1 };
+    if (f(c.SDL_EGL_GetCurrentDisplay(), c.SDL_EGL_GetWindowSurface(win), &flat, @intCast(@max(n, 1))) == 0) {
+        swapPart = null;
+        _ = c.SDL_GL_SwapWindow(win);
+    }
+}
+
+fn fishMarks(fishes: []const Fish, viewproj: [16]f32, w: f32, h: f32) ?Marks {
+    var out: Marks = .{};
+    for (fishes) |f| {
+        const reach = 0.85 * f.scale;
+        const along = (0.72 * @abs(@cos(f.heading)) + 0.24 * @abs(@sin(f.heading))) * f.scale;
+        const tall = 0.32 * f.scale;
+        const depth = viewproj[3] * f.pos[0] + viewproj[7] * f.pos[1] + viewproj[11] * f.pos[2] + viewproj[15];
+        if (depth <= reach + 0.1) return null;
+        const x = (viewproj[0] * f.pos[0] + viewproj[4] * f.pos[1] + viewproj[8] * f.pos[2] + viewproj[12]) / depth;
+        const y = (viewproj[1] * f.pos[0] + viewproj[5] * f.pos[1] + viewproj[9] * f.pos[2] + viewproj[13]) / depth;
+        const rx = (@abs(viewproj[0]) * along) / (depth - reach) * w / 2 + 2;
+        const ry = (@abs(viewproj[5]) * tall) / (depth - reach) * h / 2 + 2;
+        const cx = (x + 1) / 2 * w;
+        const cy = (1 - y) / 2 * h;
+        if (cx + rx < 0 or cx - rx > w or cy + ry < 0 or cy - ry > h) continue;
+        if (!out.add(.{ .x0 = @intFromFloat(@floor(cx - rx)), .x1 = @intFromFloat(@ceil(cx + rx)), .y0 = @intFromFloat(@floor(cy - ry)), .y1 = @intFromFloat(@ceil(cy + ry)) })) return null;
+    }
+    return out;
+}
+
+fn changed(wall: *Wall, fishes: []const Fish, viewproj: [16]f32, now: u64) ?Marks {
+    var out: Marks = .{};
+    if (!wall.veiled or !behind) for (wall.bare.rects[0..wall.bare.len]) |b| if (!out.add(b)) return null;
+    if (!wall.veiled) return out;
+    const w: f32 = @floatFromInt(wall.logicalWidth());
+    const h: f32 = @floatFromInt(wall.rect.y1 - wall.rect.y0);
+    const here = fishMarks(fishes, viewproj, w, h) orelse return null;
+    defer wall.trail = here;
+    if (now - wall.told_at > std.time.ns_per_s) {
+        wall.told_at = now;
+        return null;
+    }
+    var spots: visible.Region = .{};
+    for ([_]*const Marks{ &wall.trail, &here }) |m| for (m.rects[0..m.len]) |b| {
+        spots.rects[spots.len] = .{ .x0 = @divFloor(b.x0, grid) * grid, .y0 = @divFloor(b.y0, grid) * grid, .x1 = (@divFloor(b.x1, grid) + 1) * grid, .y1 = (@divFloor(b.y1, grid) + 1) * grid };
+        spots.len += 1;
+    };
+    spots.reduce(max_spots);
+    for (spots.rects[0..spots.len]) |b| if (!out.add(b)) return null;
+    return out;
+}
+
 fn cropFor(r: visible.Rect, span: visible.Rect) [16]f32 {
     const bw: f32 = @floatFromInt(span.x1 - span.x0);
     const bh: f32 = @floatFromInt(span.y1 - span.y0);
@@ -569,6 +667,7 @@ pub fn main(init: std.process.Init) !void {
     defer _ = c.SDL_GL_DestroyContext(ctx);
     prepareGl(&walls, ctx);
     try loadGl();
+    findSwap();
 
     var placeholder = try buildFish(gpa);
     defer placeholder.deinit(gpa);
@@ -770,7 +869,9 @@ pub fn main(init: std.process.Init) !void {
             }
             const late = if (wall.surf) |*s| s.frame != null else false;
             if (wall.surf) |*s| s.askFrame();
-            _ = c.SDL_GL_SwapWindow(wall.win);
+            const marks: ?Marks = if (whole) null else changed(wall, fishes, viewproj, now);
+            if (whole) wall.told_at = 0;
+            swap(wall.win, if (marks) |*m| m else null, scale, w, h);
             wall.drawn_at = now;
             if (!late) drawn_at = now;
         }
@@ -828,6 +929,24 @@ fn sheer(w: anytype) bool {
     return std.mem.eql(u8, std.mem.sliceTo(&w.app_id, 0), "tamamo-settings");
 }
 
+fn keep(out: *Shown, from: visible.Region, r: visible.Rect) void {
+    var region = from;
+    if (region.overflow) {
+        out.rects[0] = r;
+        out.len = 1;
+    } else {
+        region.reduce(max_passes);
+        @memcpy(out.rects[0..region.len], region.rects[0..region.len]);
+        out.len = region.len;
+    }
+    for (out.rects[0..out.len]) |*b| {
+        b.x0 -= r.x0;
+        b.x1 -= r.x0;
+        b.y0 -= r.y0;
+        b.y1 -= r.y0;
+    }
+}
+
 var behind = false;
 
 fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
@@ -854,21 +973,11 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
         seen += area;
         wall.full = true;
         wall.shown = .{};
+        wall.bare = .{};
+        wall.veiled = (if (open.overflow) 0 else open.area()) < area;
         if (area == 0) continue;
-        if (region.overflow) {
-            wall.shown.rects[0] = r;
-            wall.shown.len = 1;
-        } else {
-            region.reduce(max_passes);
-            @memcpy(wall.shown.rects[0..region.len], region.rects[0..region.len]);
-            wall.shown.len = region.len;
-        }
-        for (wall.shown.rects[0..wall.shown.len]) |*b| {
-            b.x0 -= r.x0;
-            b.x1 -= r.x0;
-            b.y0 -= r.y0;
-            b.y1 -= r.y0;
-        }
+        keep(&wall.shown, region, r);
+        if (open.overflow or open.len > 0) keep(&wall.bare, open, r);
     }
     wins.changed = false;
     if (std.c.getenv("TANK_DEBUG") != null) {
