@@ -46,10 +46,19 @@ var accent_text: [9]u8 = undefined;
 var side: usize = 0;
 var indicator: usize = 0;
 var screens: usize = 0;
+var clock_form: usize = 0;
+var clock_way: usize = 0;
+var clock_mark: usize = 0;
+var clock_date: usize = 0;
+var clock_size: f32 = 0;
 
 const side_labels = [_][]const u8{ "左", "右", "上", "下" };
 const indicator_labels = [_][]const u8{ "ボタンの背景", "点", "線", "なし" };
 const screen_labels = [_][]const u8{ "すべての画面", "メインの画面だけ" };
+const clock_form_labels = [_][]const u8{ "24時間", "12時間", "12時間 AM/PM" };
+const clock_way_labels = [_][]const u8{ "1行", "縦" };
+const clock_mark_labels = [_][]const u8{ "下に小さく", "上に小さく" };
+const clock_date_labels = [_][]const u8{ "なし", "12/26", "12/26 土" };
 
 fn fromSettings() void {
     size = @floatFromInt(s.size);
@@ -67,6 +76,11 @@ fn fromSettings() void {
     side = @backingInt(s.side);
     indicator = @backingInt(s.indicator);
     screens = @backingInt(s.screens);
+    clock_form = @backingInt(s.clock_form);
+    clock_way = @backingInt(s.clock_way);
+    clock_mark = @backingInt(s.clock_mark);
+    clock_date = @backingInt(s.clock_date);
+    clock_size = @floatFromInt(s.clock_size);
     const theme = dvui.themeGet();
     bg_theme = s.background == null;
     bg_hsv = .fromColor(colorOf(s.background) orelse theme.color(.window, .fill));
@@ -104,6 +118,11 @@ fn toSettings() config.Settings {
     out.side = @fromBackingInt(@intCast(side));
     out.indicator = @fromBackingInt(@intCast(indicator));
     out.screens = @fromBackingInt(@intCast(screens));
+    out.clock_form = @fromBackingInt(@intCast(clock_form));
+    out.clock_way = @fromBackingInt(@intCast(clock_way));
+    out.clock_mark = @fromBackingInt(@intCast(clock_mark));
+    out.clock_date = @fromBackingInt(@intCast(clock_date));
+    out.clock_size = u16Of(clock_size);
     out.background = if (bg_theme) null else hex(&bg_text, bg_hsv);
     out.accent = if (accent_theme) null else hex(&accent_text, accent_hsv);
     return out;
@@ -219,11 +238,22 @@ fn frame() !dvui.App.Result {
         heading("表示するもの", 30);
         if (check("アプリの起動ボタン", 31, &s.launcher)) changed = true;
         if (check("トレイ", 32, &s.tray)) changed = true;
-        if (check("時計", 33, &s.clock)) changed = true;
         if (check("並べ方を選ぶボタン", 37, &s.arrange)) changed = true;
         if (slider("題名が出るまで", 34, "{d:.0} ミリ秒", &hover_delay, 0, 2000, 50)) changed = true;
         if (check("ホバーでウィンドウの中身を出す", 35, &s.preview)) changed = true;
         if (s.preview and slider("中身の大きさ", 36, "{d:.0} px", &preview_size, 120, 480, 10)) changed = true;
+
+        heading("時計", 40);
+        if (check("時計を出す", 33, &s.clock)) changed = true;
+        if (s.clock) {
+            const upright = side < 2;
+            if (choose("形式", 41, &clock_form_labels, &clock_form)) changed = true;
+            if (check("頭の0を付ける", 42, &s.clock_zero)) changed = true;
+            if (upright and choose("並べ方", 43, &clock_way_labels, &clock_way)) changed = true;
+            if (upright and clock_form == 2 and choose("AM/PM の出し方", 44, &clock_mark_labels, &clock_mark)) changed = true;
+            if (choose("日付", 45, &clock_date_labels, &clock_date)) changed = true;
+            if (slider("時計の文字の大きさ", 46, "{d:.0}", &clock_size, 8, 24, 1)) changed = true;
+        }
 
         if (tamamo_theme.ui.pressTwice(@src(), "", "すべて最初の値に戻す", "もう一度押すと戻す", .{ .margin = .{ .y = 24 } })) {
             s = .{};

@@ -14,6 +14,8 @@ const clip = @import("clip.zig");
 const polkit = @import("polkit.zig");
 const secrets = @import("tamamo_secret");
 const config = @import("config.zig");
+const clock = @import("clock.zig");
+const time = clock.time;
 const preview = @import("preview.zig");
 const notify = @import("notify.zig");
 const SDLBackend = dvui.backend;
@@ -508,22 +510,6 @@ fn wakeLoop() void {
     _ = c.SDL_PushEvent(&e);
 }
 
-const Tm = extern struct {
-    sec: c_int,
-    min: c_int,
-    hour: c_int,
-    mday: c_int,
-    mon: c_int,
-    year: c_int,
-    wday: c_int,
-    yday: c_int,
-    isdst: c_int,
-    gmtoff: c_long,
-    zone: ?[*:0]const u8,
-};
-extern "c" fn time(t: ?*i64) i64;
-extern "c" fn localtime_r(t: *const i64, out: *Tm) ?*Tm;
-
 fn frame(wins: *layer.Windows, bi: usize) void {
     const b = &bars[bi];
     if (bi == 0) layoutCards();
@@ -589,19 +575,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
         clip_bar = null;
         menu = .{ .bar = bi, .key = .{}, .y = alongRect(.{ .x = at.p.x, .y = at.p.y }), .blank = true };
     }
-    if (!set.clock) return;
-
-    var now = time(null);
-    var tm: Tm = undefined;
-    if (localtime_r(&now, &tm) == null) return;
-    const id = bar.data().id;
-    if (dvui.timerDoneOrNone(id)) dvui.timer(id, (60 - tm.sec) * std.time.us_per_s);
-    if (set.vertical()) {
-        dvui.label(@src(), "{d:0>2}", .{@as(u32, @intCast(tm.hour))}, .{ .gravity_x = 0.5, .padding = .{} });
-        dvui.label(@src(), "{d:0>2}", .{@as(u32, @intCast(tm.min))}, .{ .gravity_x = 0.5, .padding = .{ .h = 6 } });
-    } else {
-        dvui.label(@src(), "{d:0>2}:{d:0>2}", .{ @as(u32, @intCast(tm.hour)), @as(u32, @intCast(tm.min)) }, .{ .gravity_y = 0.5, .padding = .{ .x = 8, .w = 8 } });
-    }
+    if (set.clock) clock.show(set, bar.data().id);
 }
 
 fn hover(b: *Bar, bi: usize, key: []const u8, r: ButtonResult, label: []const u8, g: ?*const Group) bool {
