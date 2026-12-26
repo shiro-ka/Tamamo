@@ -11,6 +11,7 @@ const desk = @import("desk.zig");
 const panel = @import("panel.zig");
 const look = @import("look.zig");
 const ui = @import("ui.zig");
+const orbit = @import("orbit.zig");
 
 const sdl = dvui.backend.c;
 
@@ -24,6 +25,7 @@ pub const dvui_app: dvui.App = .{
     } },
     .initFn = init,
     .frameFn = frame,
+    .deinitFn = leave,
 };
 
 const Page = enum {
@@ -94,10 +96,16 @@ fn init(win: *dvui.Window) !void {
     run.io = dvui.io;
     run.window = win;
     look.wear(win);
+    orbit.open(win.backend.impl.window);
     _ = sdl.SDL_SetWindowBordered(win.backend.impl.window, false);
     _ = sdl.SDL_SetWindowHitTest(win.backend.impl.window, &hitTest, null);
     run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null, null, null });
     run.show(@backingInt(page));
+}
+
+fn leave(_: *dvui.Window) void {
+    ring.leave();
+    std.c._exit(0);
 }
 
 const head_height = 69;
@@ -188,7 +196,7 @@ fn go(to: Page, now: i128) void {
 
 const step = 53;
 
-fn side(now: i128, orbit: i128) void {
+fn side(now: i128, time: i128) void {
     var area = dvui.scrollArea(@src(), .{ .vertical_bar = .hide, .horizontal_bar = .hide }, .{ .expand = .vertical, .background = false, .min_size_content = .{ .w = 102 }, .max_size_content = .width(102) });
     defer area.deinit();
     var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .padding = .{ .x = 10, .y = 4, .h = 12 }, .min_size_content = .{ .w = 92 } });
@@ -221,9 +229,14 @@ fn side(now: i128, orbit: i128) void {
         const seam: look.Pen = .{ .x = x, .y = p.y, .s = p.s };
         if (clear > 0) seam.stroke(&.{ .{ 0, 20 }, .{ 0, step - 20 } }, @max(1, @round(p.s)) / p.s, look.line.opacity(clear), false);
     }
+    const clip = area.data().contentRectScale().r;
+    const at = pens[here];
+    const steady = (since == 0 or part(now, 0, 380) >= 1) and at.y - 30 * at.s >= clip.y and at.y + 30 * at.s <= clip.y + clip.h;
+    const own_ring = !orbit.ring(at, steady);
     for (pens, lit, on, 0..) |p, l, o, i| {
         look.resting(p, 1 - o, l);
-        look.picked(p, o, orbit);
+        if (own_ring or i != here) look.orbits(p, o, time);
+        look.picked(p, o);
         const color = look.icon_dim.lerp(.{ .r = 255, .g = 255, .b = 255, .a = 255 }, @max(l, o));
         look.icon(p, iconOf(@fromBackingInt(@intCast(i))), 20, color);
     }
@@ -240,10 +253,6 @@ fn turning() bool {
     return desk.moves() and flags() & (sdl.SDL_WINDOW_MINIMIZED | sdl.SDL_WINDOW_OCCLUDED | sdl.SDL_WINDOW_HIDDEN) == 0;
 }
 
-const turn_wait = 80_000;
-var clock: i128 = 0;
-var clock_at: i128 = 0;
-
 fn frame() !dvui.App.Result {
     if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
     if (tamamo_theme.app.wantsClose()) closing = true;
@@ -251,23 +260,26 @@ fn frame() !dvui.App.Result {
     run.focus(tamamo_theme.app.focused());
     measure();
     const now = dvui.frameTimeNS();
-    if (turning()) {
-        if (clock_at != 0) clock += @min(now - clock_at, std.time.ns_per_s);
+    const moving = turning();
+    const time = if (moving) orbit.now() else 0;
+    orbit.begin(moving);
+    if (moving and !orbit.apart()) {
         const id = dvui.currentWindow().data().id;
-        if (dvui.timerDoneOrNone(id)) dvui.timer(id, turn_wait);
+        if (dvui.timerDoneOrNone(id)) dvui.timer(id, orbit.wait_ms * 1000);
     }
-    clock_at = now;
     ui.page_name = page.label();
 
     var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = look.bg.opacity(0.93) } });
     defer all.deinit();
     const whole = all.data().rectScale();
-    look.ornament(.{ .x = whole.r.x + whole.r.w - 25 * whole.s, .y = whole.r.y + 5 * whole.s, .s = whole.s }, clock);
+    const far: look.Pen = .{ .x = whole.r.x + whole.r.w - 25 * whole.s, .y = whole.r.y + 5 * whole.s, .s = whole.s };
+    look.ornament(far);
+    if (!orbit.drift(far, whole.r)) look.drift(far, time);
     const come = if (since == 0) 1 else look.easeOut(part(now, 0, 220));
     head(page.label(), come);
     var below = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer below.deinit();
-    side(now, clock);
+    side(now, time);
     var scroll = dvui.scrollArea(@src(), .{}, .{ .id_extra = @backingInt(page), .expand = .both, .background = false });
     defer scroll.deinit();
     var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .x = 28 + 10 * (1 - come), .y = 6, .w = 34, .h = 28 } });

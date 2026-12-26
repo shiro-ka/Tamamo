@@ -797,7 +797,7 @@ pub fn main(init: std.process.Init) !void {
             stat_paused_ns = 0;
         }
 
-        next_frame += if (after - drawn_at > std.time.ns_per_s) std.time.ns_per_s / 4 else frame_ns;
+        next_frame += if (after - drawn_at > std.time.ns_per_s) std.time.ns_per_s / 4 else if (behind) 3 * frame_ns else frame_ns;
         if (next_frame > after) {
             c.SDL_DelayPrecise(next_frame - after);
         } else {
@@ -828,9 +828,12 @@ fn sheer(w: anytype) bool {
     return std.mem.eql(u8, std.mem.sliceTo(&w.app_id, 0), "tamamo-settings");
 }
 
+var behind = false;
+
 fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
     var total: i64 = 0;
     var seen: i64 = 0;
+    var bare: i64 = 0;
     for (walls.slice()) |*wall| {
         const r = wall.rect;
         var region = visible.Region.init(r);
@@ -841,6 +844,12 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
             }
         }
         const area = if (region.overflow) r.area() else region.area();
+        var open = region;
+        if (!wins.show_desktop) for (wins.list.items) |w| {
+            if (w.minimized or w.w == 0 or !sheer(w) or !w.onDesktop(wins.current)) continue;
+            open.subtract(.{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) });
+        };
+        bare += if (open.overflow) r.area() else open.area();
         total += r.area();
         seen += area;
         wall.full = true;
@@ -866,6 +875,7 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
         for (wins.list.items) |w| std.debug.print("ウィンドウ {d},{d} {d}x{d} 状態 0x{x} {s} 今のデスクトップ {}\n", .{ w.x, w.y, w.w, w.h, w.flags, std.mem.sliceTo(&w.app_id, 0), w.onDesktop(wins.current) });
     }
     paused.* = seen == 0;
+    behind = seen > bare and bare * 8 < total;
     return if (total > 0) @as(f64, @floatFromInt(seen)) / @as(f64, @floatFromInt(total)) * 100.0 else 0;
 }
 

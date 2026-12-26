@@ -188,7 +188,7 @@ fn ring(p: Pen, r: f32, parts: [4]f32, turn: f32, w: f32, color: Color) void {
     }
 }
 
-pub fn picked(p: Pen, alpha: f32, now: i128) void {
+pub fn orbits(p: Pen, alpha: f32, now: i128) void {
     if (alpha <= 0) return;
     const turn = angle(now, lap);
     const grey = orbit.opacity(alpha);
@@ -196,6 +196,10 @@ pub fn picked(p: Pen, alpha: f32, now: i128) void {
     ring(p, 26.5, .{ 59.547, 14.455, 78.048, 14.455 }, turn, 1, grey);
     const at = std.math.degreesToRadians(250) - turn;
     p.dot(26.5 * @cos(at), 26.5 * @sin(at), 1.9, grey);
+}
+
+pub fn picked(p: Pen, alpha: f32) void {
+    if (alpha <= 0) return;
     var buf: [21]Spot = undefined;
     p.shape(&.{pickedShape(0, &buf)}, inside.opacity(alpha));
     p.stroke(pickedShape(0.85, &buf)[0..20], 1.7, plate.opacity(alpha), false);
@@ -281,14 +285,21 @@ pub fn icon(p: Pen, which: Icon, size: f32, color: Color) void {
     }
 }
 
-pub fn ornament(p: Pen, now: i128) void {
-    const thin = Color{ .r = 243, .g = 242, .b = 238, .a = 33 };
-    const turn = angle(now, 90 * std.time.ns_per_s);
-    const k = 1.075;
+const thin = Color{ .r = 243, .g = 242, .b = 238, .a = 33 };
+pub const wide = 1.075;
+pub const wide_lap = 90 * std.time.ns_per_s;
+
+pub fn ornament(p: Pen) void {
+    const k = wide;
     p.arc(0, 0, 198 * k, 0, std.math.tau, 1, thin);
     p.arc(0, 0, 146 * k, 0, std.math.tau, 1, thin);
     p.arc(0, 0, 96 * k, 0, std.math.tau, 1, thin);
-    ring(p, 152 * k, .{ 260 * k, 40 * k, 500 * k, 155 * k }, turn, 1, thin);
+}
+
+pub fn drift(p: Pen, now: i128) void {
+    const k = wide;
+    const turn = angle(now, wide_lap);
+    ring(p, 152 * k, .{ 403 * k, 40 * k, 500 * k, 12 * k }, turn - 143.0 / 152.0, 1, thin);
     const n = 38;
     for (0..n) |i| {
         const a = turn + std.math.tau * @as(f32, @floatFromInt(i)) / n;

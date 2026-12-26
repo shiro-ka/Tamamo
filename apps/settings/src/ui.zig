@@ -59,7 +59,7 @@ pub fn choose(label: []const u8, idx: usize, entries: []const []const u8, choice
 }
 
 pub fn pickFrom(src: std.builtin.SourceLocation, entries: []const []const u8, choice: *usize, opts: dvui.Options) bool {
-    return dvui.dropdown(src, entries, .{ .choice = choice }, .{}, (dvui.Options{ .margin = .{}, .padding = .{ .x = 12, .y = 6, .w = 8, .h = 6 }, .border = .all(1), .color_border = .{ .color = look.line }, .color_fill = .{ .color = look.bg } }).override(opts));
+    return dvui.dropdown(src, entries, .{ .choice = choice }, .{}, (dvui.Options{ .margin = .{}, .padding = .{ .x = 12, .y = 6, .w = 8, .h = 6 }, .border = .all(1), .color_border = .{ .color = look.line }, .style = .content }).override(opts));
 }
 
 const cell_pad = 17;
