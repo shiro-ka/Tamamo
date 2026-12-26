@@ -850,10 +850,28 @@ fn fromPanel() [2]i32 {
     };
 }
 
+extern "c" fn malloc_trim(pad: usize) c_int;
+const trim_wait = 3 * std.time.ns_per_s;
+var trim_at: i128 = 0;
+
+fn drop(p: *popup.Popup) void {
+    p.destroy(gpa);
+    trim_at = nowNs() + trim_wait;
+}
+
+fn giveBack() ?i128 {
+    if (trim_at == 0) return null;
+    const rest = trim_at - nowNs();
+    if (rest > 0) return rest;
+    trim_at = 0;
+    _ = malloc_trim(0);
+    return null;
+}
+
 fn letGo(p: *popup.Popup) void {
     const free = for (&leaving) |*x| {
         if (x.* == null) break x;
-    } else return p.destroy(gpa);
+    } else return drop(p);
     free.* = p;
     p.leave(nowNs());
 }
@@ -867,7 +885,7 @@ fn stepMotion() bool {
     for (&leaving) |*x| if (x.*) |p| if (p.step(now, @divTrunc(motion_ms * 2, 3))) {
         on = true;
     } else {
-        p.destroy(gpa);
+        drop(p);
         x.* = null;
     };
     return on;
@@ -876,7 +894,7 @@ fn stepMotion() bool {
 fn syncPopup(shell: *layer.Shell) void {
     if (sameWant(want, shown) or nowNs() < popup_after) return;
     popup_soft = motion_ms > 0 and shell.fades != null and std.meta.activeTag(want) != std.meta.activeTag(shown) and want != .ring;
-    if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else p.destroy(gpa);
+    if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else drop(p);
     popup_win = null;
     const had_shots = shown == .tooltip and shown.tooltip.shot_n > 0;
     shown = want;
@@ -1064,7 +1082,7 @@ fn syncNotes(shell: *layer.Shell) void {
     if (!cards_dirty or nowNs() < cards_after) return;
     cards_dirty = false;
     const soft = motion_ms > 0 and shell.fades != null and (notes_win == null or card_n == 0);
-    if (notes_win) |p| if (soft) letGo(p) else p.destroy(gpa);
+    if (notes_win) |p| if (soft) letGo(p) else drop(p);
     notes_win = null;
     notes_inside = false;
     if (card_n == 0) return;
@@ -1378,7 +1396,7 @@ fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer row.deinit();
         const size: dvui.Size = .{ .w = @floatFromInt(set.icon_size), .h = @floatFromInt(set.icon_size) };
-        if (finder.find(app.icon, app.id) orelse finder.find("application-x-executable", "")) |ic| {
+        if (if (bw.data().visible()) finder.find(app.icon, app.id) orelse finder.find("application-x-executable", "") else null) |ic| {
             _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 10 } });
         } else {
             _ = dvui.spacer(@src(), .{ .min_size_content = size, .margin = .{ .w = 10 } });
@@ -2700,6 +2718,7 @@ pub fn main(init: std.process.Init) !void {
             const nend = try p.win.end(.{});
             wait = @min(wait, p.win.waitTime(nend));
         }
+        if (giveBack()) |left| wait = @min(wait, @as(u32, @intCast(@divTrunc(left, std.time.ns_per_us) + 1000)));
         if (stepQuit(&wins)) |left| wait = @min(wait, @as(u32, @intCast(@divTrunc(left, std.time.ns_per_us) + 1000)));
         if (timer.finished(nowNs())) ringTimer();
         if (timer.nextTick(nowNs())) |left| {
