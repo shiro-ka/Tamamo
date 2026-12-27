@@ -34,7 +34,7 @@ fn add() ?*Device {
 
 fn prune(d: *Device) void {
     if (d.input != null or d.lib != null) return;
-    const i = std.mem.indexOfScalar(*Device, list.items, d) orelse return;
+    const i = std.mem.findScalar(*Device, list.items, d) orelse return;
     _ = list.swapRemove(i);
     d.name.deinit(gpa);
     gpa.destroy(d);

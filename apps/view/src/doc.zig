@@ -218,10 +218,10 @@ fn keepLook(path: [:0]const u8) ?*anyopaque {
     if (linux.errno(len) != .SUCCESS or len == 0) return null;
     const map = std.posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE }, fd, 0) catch return null;
     defer std.posix.munmap(map);
-    if (std.mem.indexOf(u8, map, "/AP") == null) return null;
+    if (std.mem.find(u8, map, "/AP") == null) return null;
     var any = false;
     var at: usize = 0;
-    while (std.mem.indexOfPos(u8, map, at, rebuild)) |i| {
+    while (std.mem.findPos(u8, map, at, rebuild)) |i| {
         @memcpy(map[i + rebuild.len - 4 ..][0..4], "null");
         at = i + rebuild.len;
         any = true;

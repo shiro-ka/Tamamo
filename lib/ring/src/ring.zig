@@ -45,7 +45,7 @@ pub fn stillIn(text: []const u8) bool {
             on = std.mem.eql(u8, line, "[KDE]");
             continue;
         }
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
         if (!on or !std.mem.eql(u8, std.mem.trim(u8, line[0..eq], " "), "AnimationDurationFactor")) continue;
         return (std.fmt.parseFloat(f32, std.mem.trim(u8, line[eq + 1 ..], " ")) catch 1) == 0;
     }

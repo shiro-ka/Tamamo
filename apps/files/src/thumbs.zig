@@ -8,7 +8,7 @@ pub fn fileUri(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
     errdefer out.deinit(gpa);
     try out.appendSlice(gpa, "file://");
     for (path) |c| {
-        const keep = std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-._~!$&'()*+,=:@/", c) != null;
+        const keep = std.ascii.isAlphanumeric(c) or std.mem.findScalar(u8, "-._~!$&'()*+,=:@/", c) != null;
         if (keep) {
             try out.append(gpa, c);
         } else {
@@ -41,7 +41,7 @@ pub fn pngText(png: []const u8, key: []const u8) ?[]const u8 {
         if (data_start + len + 4 > png.len) return null;
         const data = png[data_start .. data_start + len];
         if (std.mem.eql(u8, kind, "tEXt")) {
-            if (std.mem.indexOfScalar(u8, data, 0)) |z| {
+            if (std.mem.findScalar(u8, data, 0)) |z| {
                 if (std.mem.eql(u8, data[0..z], key)) return data[z + 1 ..];
             }
         }
@@ -135,7 +135,7 @@ pub fn parseThumbnailer(text: []const u8) ?Thumbnailer {
             continue;
         }
         if (!in_entry) continue;
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
         const key = std.mem.trim(u8, line[0..eq], " ");
         const value = std.mem.trim(u8, line[eq + 1 ..], " ");
         if (std.mem.eql(u8, key, "Exec")) t.exec = value else if (std.mem.eql(u8, key, "TryExec")) t.try_exec = value else if (std.mem.eql(u8, key, "MimeType")) t.mime = value;

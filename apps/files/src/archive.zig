@@ -82,10 +82,10 @@ fn call(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, cwd: []const u
 }
 
 fn failureOf(tail: []const u8, had_password: bool) anyerror {
-    if (std.mem.indexOf(u8, tail, "requires a password") != null) return error.NeedsPassword;
-    if (std.mem.indexOf(u8, tail, "wrong password") != null) return error.WrongPassword;
-    if (std.mem.indexOf(u8, tail, "No space left") != null) return error.NoSpaceLeft;
-    if (had_password and std.mem.indexOf(u8, tail, "Archive parsing failed") != null) return error.WrongPassword;
+    if (std.mem.find(u8, tail, "requires a password") != null) return error.NeedsPassword;
+    if (std.mem.find(u8, tail, "wrong password") != null) return error.WrongPassword;
+    if (std.mem.find(u8, tail, "No space left") != null) return error.NoSpaceLeft;
+    if (had_password and std.mem.find(u8, tail, "Archive parsing failed") != null) return error.WrongPassword;
     return error.BadArchive;
 }
 
@@ -93,7 +93,7 @@ fn partFolder(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, base: []const u8) ![]
     var k: usize = 1;
     while (k < 1000) : (k += 1) {
         const short = transfer.cutName(base, 240);
-        const name = if (k == 1) try std.fmt.allocPrint(gpa, "{s}.part", .{short}) else try std.fmt.allocPrint(gpa, "{s}.part{d}", .{ short, k });
+        const name = if (k == 1) try gpa.print("{s}.part", .{short}) else try gpa.print("{s}.part{d}", .{ short, k });
         if (dir.createDir(io, name, .default_dir)) |_| return name else |err| {
             gpa.free(name);
             if (err != error.PathAlreadyExists) return err;
@@ -183,7 +183,7 @@ pub fn pack(gpa: std.mem.Allocator, io: Io, dir_path: []const u8, names: []const
     defer out.deinit(gpa);
     const r = try call(gpa, io, argv.items, dir_path, progress, &out);
     if (r.code == 127) return error.NoTool;
-    if (r.code != 0) return if (std.mem.indexOf(u8, r.tail, "No space left") != null) error.NoSpaceLeft else error.PackFailed;
+    if (r.code != 0) return if (std.mem.find(u8, r.tail, "No space left") != null) error.NoSpaceLeft else error.PackFailed;
     var inside = try dir.openDir(io, tmp, .{});
     defer inside.close(io);
     transfer.renameNew(io, inside, made, dir, made) catch |err| return if (err == error.PathAlreadyExists) error.AlreadyExists else err;

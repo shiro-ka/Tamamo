@@ -66,7 +66,7 @@ fn convert(gpa: std.mem.Allocator, bytes: []const u8, from: Code, to: Code) ![]u
         var to_left = space.len;
         const rc = iconv(cd, &in, &left, &to_ptr, &to_left);
         out.items.len += space.len - to_left;
-        if (rc == std.math.maxInt(usize) and std.c._errno().* != @intFromEnum(std.c.E.@"2BIG")) return error.CannotConvert;
+        if (rc == std.math.maxInt(usize) and std.c._errno().* != @backingInt(std.c.E.@"2BIG")) return error.CannotConvert;
     }
     return out.toOwnedSlice(gpa);
 }
@@ -90,7 +90,7 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) !struct { []u8, Form } 
             if (!std.unicode.utf8ValidateSlice(body)) return error.NotText;
             break :blk try gpa.dupe(u8, body);
         };
-        if (std.mem.indexOfScalar(u8, bytes, 0) != null) return error.NotText;
+        if (std.mem.findScalar(u8, bytes, 0) != null) return error.NotText;
         if (std.unicode.utf8ValidateSlice(bytes)) break :blk try gpa.dupe(u8, bytes);
         const sjis: ?[]u8 = convert(gpa, bytes, .sjis, .utf8) catch null;
         const euc: ?[]u8 = convert(gpa, bytes, .eucjp, .utf8) catch null;
@@ -189,7 +189,7 @@ pub fn save(gpa: std.mem.Allocator, io: Io, path: []const u8, text: []const u8, 
 }
 
 fn swapIn(gpa: std.mem.Allocator, real: [:0]const u8, bytes: []const u8, mode: u32, exact: bool) !bool {
-    const tmp = try std.fmt.allocPrintSentinel(gpa, "{s}/.{s}.tamamo-{d}", .{ std.fs.path.dirname(real) orelse "/", std.fs.path.basename(real), linux.getpid() }, 0);
+    const tmp = try gpa.printSentinel("{s}/.{s}.tamamo-{d}", .{ std.fs.path.dirname(real) orelse "/", std.fs.path.basename(real), linux.getpid() }, 0);
     defer gpa.free(tmp);
     const rc = linux.open(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, mode);
     switch (linux.errno(rc)) {

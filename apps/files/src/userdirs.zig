@@ -29,7 +29,7 @@ pub fn parse(gpa: Allocator, text: []const u8, home: []const u8) ![]Label {
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| {
         const rest = std.mem.cutPrefix(u8, line, "XDG_") orelse continue;
-        const eq = std.mem.indexOfScalar(u8, rest, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, rest, '=') orelse continue;
         const key = std.mem.cutSuffix(u8, rest[0..eq], "_DIR") orelse continue;
         const rank = lookup(key) orelse continue;
 

@@ -6,7 +6,7 @@ const schemes = [_][]const u8{ "https://", "http://", "file://" };
 pub fn find(text: []const u8, at: usize) ?[]const u8 {
     for (schemes) |scheme| {
         var from: usize = 0;
-        while (std.mem.indexOfPos(u8, text, from, scheme)) |start| {
+        while (std.mem.findPos(u8, text, from, scheme)) |start| {
             const end = start + length(text[start..]);
             if (at >= start and at < end and end - start > scheme.len) return text[start..end];
             from = start + scheme.len;
@@ -27,7 +27,7 @@ fn length(text: []const u8) usize {
         },
         else => {},
     };
-    while (n > 0 and std.mem.indexOfScalar(u8, ".,:;!?", text[n - 1]) != null) n -= 1;
+    while (n > 0 and std.mem.findScalar(u8, ".,:;!?", text[n - 1]) != null) n -= 1;
     return n;
 }
 

@@ -592,7 +592,7 @@ fn kindText(gpa: std.mem.Allocator, name: []const u8, is_dir: bool) ![]u8 {
         defer gpa.free(file);
         const xml = std.Io.Dir.cwd().readFileAlloc(dvui.io, file, gpa, .limited(1 << 18)) catch continue;
         defer gpa.free(xml);
-        if (apps.mimeComment(xml, langEnv())) |c| return std.fmt.allocPrint(gpa, "{s} ({s})", .{ c, mime });
+        if (apps.mimeComment(xml, langEnv())) |c| return gpa.print("{s} ({s})", .{ c, mime });
     }
     return gpa.dupe(u8, mime);
 }
@@ -601,7 +601,7 @@ fn ownerText(gpa: std.mem.Allocator, uid: u32) ![]u8 {
     const passwd = std.Io.Dir.cwd().readFileAlloc(dvui.io, "/etc/passwd", gpa, .limited(1 << 20)) catch "";
     defer if (passwd.len > 0) gpa.free(passwd);
     if (fileops.ownerName(passwd, uid)) |n| return gpa.dupe(u8, n);
-    return std.fmt.allocPrint(gpa, "{d}", .{uid});
+    return gpa.print("{d}", .{uid});
 }
 
 fn readSingle(gpa: std.mem.Allocator, path: []const u8) !Single {
@@ -647,7 +647,7 @@ fn openProps(gpa: std.mem.Allocator, win: *dvui.Window) !void {
         const parent = std.fs.path.dirname(current_path) orelse return;
         dir_path = try gpa.dupe(u8, parent);
         try names.append(gpa, try gpa.dupe(u8, std.fs.path.basename(current_path)));
-        const cut = std.mem.lastIndexOf(u8, current_display, " / ");
+        const cut = std.mem.findLast(u8, current_display, " / ");
         title = if (cut) |k| current_display[k + 3 ..] else current_display;
         dirs = 1;
     } else {
@@ -698,7 +698,7 @@ fn closeProps(gpa: std.mem.Allocator) void {
 
 const prop_keys = [_][]const u8{ "名前", "選んだもの", "種類", "場所", "大きさ", "中身", "フォルダの中身", "更新した日時", "作った日時", "最後に開いた日時", "持ち主", "持ち主の権限", "グループの権限", "ほかの人の権限", "実行" };
 
-fn propRow(src: std.builtin.SourceLocation, id: usize, key: []const u8, value: []const u8, font: dvui.Font) void {
+fn propRow(src: std.lang.SourceLocation, id: usize, key: []const u8, value: []const u8, font: dvui.Font) void {
     var key_w: f32 = 0;
     for (prop_keys) |k| key_w = @max(key_w, font.textSize(k).w);
     var row = dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = id, .expand = .horizontal });
@@ -781,7 +781,7 @@ fn propsWindow(gpa: std.mem.Allocator, font: dvui.Font) void {
 }
 
 fn findInPath(gpa: std.mem.Allocator, name: []const u8) ?[]u8 {
-    if (std.mem.indexOfScalar(u8, name, '/') != null) {
+    if (std.mem.findScalar(u8, name, '/') != null) {
         std.Io.Dir.cwd().access(dvui.io, name, .{ .execute = true }) catch return null;
         return gpa.dupe(u8, name) catch null;
     }
@@ -1358,7 +1358,7 @@ fn switchTab(i: usize) void {
 fn tabTitle(t: Tab) []const u8 {
     if (t.view == .trash) return "ゴミ箱";
     const d = t.current_display;
-    if (std.mem.lastIndexOf(u8, d, " / ")) |k| return d[k + 3 ..];
+    if (std.mem.findLast(u8, d, " / ")) |k| return d[k + 3 ..];
     return d;
 }
 
@@ -1460,7 +1460,7 @@ fn lessThan(_: void, a: Entry, b: Entry) bool {
 }
 
 fn filterText() []const u8 {
-    const len = std.mem.indexOfScalar(u8, &filter_buf, 0) orelse filter_buf.len;
+    const len = std.mem.findScalar(u8, &filter_buf, 0) orelse filter_buf.len;
     return filter_buf[0..len];
 }
 
@@ -1578,7 +1578,7 @@ fn startNameInput(new_mode: Mode, initial: []const u8, select_len: usize) void {
 }
 
 fn enteredName() []const u8 {
-    const len = std.mem.indexOfScalar(u8, &name_buf, 0) orelse name_buf.len;
+    const len = std.mem.findScalar(u8, &name_buf, 0) orelse name_buf.len;
     return std.mem.trim(u8, name_buf[0..len], " ");
 }
 
@@ -2475,14 +2475,14 @@ fn iconColor(is_dir: bool, active: bool) dvui.Color {
     return if (is_dir) t.accent else t.text_note;
 }
 
-fn navButton(src: std.builtin.SourceLocation, name: []const u8, icon: []const u8, enabled: bool, font: dvui.Font) bool {
+fn navButton(src: std.lang.SourceLocation, name: []const u8, icon: []const u8, enabled: bool, font: dvui.Font) bool {
     const t = tamamo_theme.current;
     const size = font.size;
     const pressed = dvui.buttonIcon(src, name, icon, .{}, .{ .fill_color = .{ .color = if (enabled) t.text_control else t.text_disabled } }, .{ .min_size_content = .{ .w = size, .h = size }, .padding = .all(tamamo_theme.current.space.card), .gravity_y = 0.5 });
     return pressed and enabled;
 }
 
-fn sidebarItem(src: std.builtin.SourceLocation, id: usize, text: []const u8, icon: []const u8, active: bool, font: dvui.Font) bool {
+fn sidebarItem(src: std.lang.SourceLocation, id: usize, text: []const u8, icon: []const u8, active: bool, font: dvui.Font) bool {
     var item = dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = id,
         .expand = .horizontal,

@@ -358,7 +358,7 @@ test "any order of moves keeps everything on the screen" {
             var seen: std.EnumSet(Part) = .empty;
             for (b.list[0..b.n]) |*p| {
                 if (!p.blank() and !p.fill) try t.expect(Board.inner(p, room) <= p.length + 0.01);
-                if (!p.fill) try t.expect(std.mem.indexOfScalar(f32, &plates.stops, p.length) != null);
+                if (!p.fill) try t.expect(std.mem.findScalar(f32, &plates.stops, p.length) != null);
                 for (p.parts[0..p.n]) |it| {
                     if (it.part == .space) continue;
                     try t.expect(!seen.contains(it.part));

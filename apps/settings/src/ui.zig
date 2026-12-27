@@ -62,7 +62,7 @@ pub fn choose(label: []const u8, idx: usize, entries: []const []const u8, choice
     return pickFrom(@src(), entries, choice, .{ .gravity_y = 0.5, .min_size_content = .{ .w = @min(220, width * 0.45) } });
 }
 
-pub fn pickFrom(src: std.builtin.SourceLocation, entries: []const []const u8, choice: *usize, opts: dvui.Options) bool {
+pub fn pickFrom(src: std.lang.SourceLocation, entries: []const []const u8, choice: *usize, opts: dvui.Options) bool {
     return dvui.dropdown(src, entries, .{ .choice = choice }, .{}, (dvui.Options{ .margin = .{}, .padding = .{ .x = 12, .y = 6, .w = 8, .h = 6 }, .border = .all(1), .color_border = .{ .color = look.line }, .style = .content }).override(opts));
 }
 
@@ -202,15 +202,15 @@ pub fn notches(label: []const u8, idx: usize, stops: []const f32, value: f32, ra
     var buf: [16]u8 = undefined;
     dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d}", .{value}) catch "", .{ .align_x = 1 }, .{ .gravity_y = 0.5, .padding = .{ .x = 10 }, .min_size_content = .{ .w = 36 } });
     if (!moved) return null;
-    const i: usize = @intFromFloat(@round(part * last));
+    const i: usize = @round(part * last);
     return if (marks[i] and stops[i] != value) stops[i] else null;
 }
 
-pub fn track(src: std.builtin.SourceLocation, part: *f32, step: f32, opts: dvui.Options) bool {
+pub fn track(src: std.lang.SourceLocation, part: *f32, step: f32, opts: dvui.Options) bool {
     return slider(src, part, step, &.{}, true, opts);
 }
 
-fn slider(src: std.builtin.SourceLocation, part: *f32, step: f32, marks: []const bool, on: bool, opts: dvui.Options) bool {
+fn slider(src: std.lang.SourceLocation, part: *f32, step: f32, marks: []const bool, on: bool, opts: dvui.Options) bool {
     var b = dvui.box(src, .{ .dir = .horizontal }, (dvui.Options{ .role = .slider, .min_size_content = .{ .w = 120, .h = 24 } }).override(opts));
     defer b.deinit();
     const id = b.data().id;

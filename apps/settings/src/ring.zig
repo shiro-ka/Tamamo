@@ -263,7 +263,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
 
     ui.heading("中身", 3);
     for (directions, 0..) |d, i| {
-        var at = std.mem.indexOfScalar(shared.Item, items, s.items[i]).?;
+        var at = std.mem.findScalar(shared.Item, items, s.items[i]).?;
         if (ui.choose(d, 100 + i, &item_names, &at)) {
             s.items[i] = items[at];
             store(gpa);
@@ -274,7 +274,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
         ui.heading("動かしたと見なす距離", 4);
         var f: f32 = @as(f32, @floatFromInt(s.drag_distance));
         if (ui.slide("ピクセル", 200, "{d:.0}", &f, 2, 40, 1)) {
-            s.drag_distance = @intFromFloat(@round(std.math.clamp(f, 2, 40)));
+            s.drag_distance = @round(std.math.clamp(f, 2, 40));
             store(gpa);
         }
     }

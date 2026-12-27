@@ -235,7 +235,7 @@ fn newTab(gpa: std.mem.Allocator) void {
         std.log.err("tab: {}", .{err});
         return;
     };
-    const at = std.mem.indexOfScalar(*Tab, tabs.items, cur) orelse tabs.items.len - 1;
+    const at = std.mem.findScalar(*Tab, tabs.items, cur) orelse tabs.items.len - 1;
     tabs.insert(gpa, at + 1, t) catch {
         t.line.pty.terminate();
         return;
@@ -255,13 +255,13 @@ fn select(t: *Tab) void {
 
 fn stepTab(d: isize) void {
     const n: isize = @intCast(tabs.items.len);
-    const at: isize = @intCast(std.mem.indexOfScalar(*Tab, tabs.items, cur) orelse return);
+    const at: isize = @intCast(std.mem.findScalar(*Tab, tabs.items, cur) orelse return);
     select(tabs.items[@intCast(@mod(at + d, n))]);
 }
 
 fn closeTab(gpa: std.mem.Allocator, t: *Tab) void {
     if (finding and t == cur) closeFind();
-    const at = std.mem.indexOfScalar(*Tab, tabs.items, t) orelse return;
+    const at = std.mem.findScalar(*Tab, tabs.items, t) orelse return;
     dying.append(gpa, t) catch return;
     _ = tabs.orderedRemove(at);
     if (!t.exited.load(.acquire)) t.line.pty.terminate();
@@ -570,7 +570,7 @@ const Grid = struct {
     fn cell(self: Grid, p: dvui.Point.Physical) vt.Coordinate {
         const x = std.math.clamp((p.x - self.origin.x) / self.w, 0, @as(f32, @floatFromInt(self.cols - 1)));
         const y = std.math.clamp((p.y - self.origin.y) / self.h, 0, @as(f32, @floatFromInt(self.rows - 1)));
-        return .{ .x = @intFromFloat(@floor(x)), .y = @intFromFloat(@floor(y)) };
+        return .{ .x = @floor(x), .y = @floor(y) };
     }
 
     fn rect(self: Grid, x: usize, y: usize, n: usize) dvui.Rect.Physical {
@@ -609,7 +609,7 @@ fn sendMouse(grid: Grid, action: vt.input.MouseAction, button: ?vt.input.MouseBu
 
 fn wheel(grid: Grid, me: dvui.Event.Mouse, amount: f32) void {
     wheel_rest += amount / @max(1, grid.h);
-    const lines: isize = @intFromFloat(@trunc(wheel_rest));
+    const lines: isize = @trunc(wheel_rest);
     if (lines == 0) return;
     wheel_rest -= @floatFromInt(lines);
     const up = lines > 0;
@@ -876,7 +876,7 @@ fn frame() !dvui.App.Result {
     };
     if (shown_title != cur) {
         shown_title = cur;
-        const z = try std.fmt.allocPrintSentinel(dvui.currentWindow().arena(), "{s}", .{cur.name()}, 0);
+        const z = try dvui.currentWindow().arena().printSentinel("{s}", .{cur.name()}, 0);
         _ = sdl.SDL_SetWindowTitle(sdl.SDL_GetKeyboardFocus() orelse firstWindow(), z.ptr);
     }
 

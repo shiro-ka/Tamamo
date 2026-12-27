@@ -41,7 +41,7 @@ pub const Pty = struct {
         var i: usize = 0;
         outer: while (environ[i]) |e| : (i += 1) {
             const text = std.mem.span(e);
-            const eq = std.mem.indexOfScalar(u8, text, '=') orelse continue;
+            const eq = std.mem.findScalar(u8, text, '=') orelse continue;
             for (set) |s| if (std.mem.startsWith(u8, s, text[0 .. eq + 1])) continue :outer;
             try list.append(arena, e);
         }
@@ -161,7 +161,7 @@ const Heard = struct {
     fn take(self: *Heard, got: []const u8) void {
         @memcpy(self.text[self.n..][0..got.len], got);
         self.n += got.len;
-        if (self.line) |l| if (std.mem.indexOf(u8, self.text[0..self.n], "go\r\n") != null) {
+        if (self.line) |l| if (std.mem.find(u8, self.text[0..self.n], "go\r\n") != null) {
             self.line = null;
             l.write("あ\n");
         };

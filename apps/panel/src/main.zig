@@ -402,7 +402,7 @@ fn firstChar(text: []const u8) []const u8 {
 
 const ButtonResult = struct { click: bool, right: bool, hovered: bool, y: f32, id: dvui.Id };
 
-fn cell(bw: *dvui.ButtonWidget, src: std.builtin.SourceLocation, id: usize, r: dvui.Rect) void {
+fn cell(bw: *dvui.ButtonWidget, src: std.lang.SourceLocation, id: usize, r: dvui.Rect) void {
     bw.init(src, .{ .draw_focus = false }, .{ .id_extra = id, .rect = r, .background = false, .margin = .{}, .padding = .{}, .style = .control });
 }
 
@@ -931,8 +931,8 @@ fn makeTip(bi: usize, key: []const u8, y: f32, label: []const u8, g: ?*const Gro
     var t: Tooltip = .{ .bar = bi, .key = .of(key), .label = undefined, .label_len = @min(label.len, 160), .y = y, .w = 0, .h = 0 };
     @memcpy(t.label[0..t.label_len], label[0..t.label_len]);
     const size = dvui.themeGet().font_body.textSize(t.label[0..t.label_len]);
-    t.w = @intFromFloat(@ceil(@min(size.w, 480) + 20));
-    t.h = @intFromFloat(@ceil(size.h + 12));
+    t.w = @ceil(@min(size.w, 480) + 20);
+    t.h = @ceil(size.h + 12);
     if (set.preview and previews != null) if (g) |grp| addShots(&t, grp, bars[bi].bounds, size.h);
     return t;
 }
@@ -949,7 +949,7 @@ fn addShots(t: *Tooltip, g: *const Group, bounds: c.SDL_Rect, line_h: f32) void 
     const ps: u32 = @max(48, set.preview_size);
     const box_h = ps * 3 / 4;
     const scale = dvui.windowNaturalScale();
-    const title_h: u32 = @max(close_size, @as(u32, @intFromFloat(@ceil(line_h))));
+    const title_h: u32 = @max(close_size, @as(u32, @ceil(line_h)));
     const room: i64 = if (set.vertical()) bounds.h else bounds.w;
     var used: i64 = 2 * shotPad();
     var w: u32 = 0;
@@ -1390,11 +1390,11 @@ fn wrapBody(card: *Card, font: dvui.Font, width: f32) void {
             continue;
         }
         const rest = text[i..];
-        const stop = std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len;
+        const stop = std.mem.findScalar(u8, rest, '\n') orelse rest.len;
         var end: usize = stop;
         _ = font.textSizeEx(rest[0..stop], .{ .max_width = width, .end_idx = &end });
         if (end == 0) end = std.unicode.utf8ByteSequenceLength(rest[0]) catch 1;
-        if (end < stop and rest[end] < 0x80 and rest[end] != ' ') if (std.mem.lastIndexOfScalar(u8, rest[0..end], ' ')) |sp| if (sp > 0) {
+        if (end < stop and rest[end] < 0x80 and rest[end] != ' ') if (std.mem.findScalarLast(u8, rest[0..end], ' ')) |sp| if (sp > 0) {
             end = sp;
         };
         if (card.line_n == card_lines - 1) end = stop;
@@ -1455,7 +1455,7 @@ fn syncNotes(shell: *layer.Shell) void {
         .output = bars[0].output,
         .anchor = @as(u32, if (up) A.top else A.bottom) | @as(u32, if (on_left) A.left else A.right),
         .width = card_w,
-        .height = @intFromFloat(@ceil(h)),
+        .height = @ceil(h),
         .margin = .{ near(.top), near(.right), near(.bottom), near(.left) },
         .see_through = soft,
     }, &wakeLoop, true, 104);
@@ -2323,7 +2323,7 @@ fn syncTabs(shell: *layer.Shell, wins: *layer.Windows) void {
 fn tabsFrame(wins: *layer.Windows, t: *const link.Tabs) void {
     const ids = t.ids.items();
     if (ids.len == 0) return;
-    const active = std.mem.indexOfScalar(u32, ids, t.active) orelse 0;
+    const active = std.mem.findScalar(u32, ids, t.active) orelse 0;
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .mouse or e.evt.mouse.action != .wheel_y) continue;
         const next = if (e.evt.mouse.action.wheel_y > 0) active -| 1 else @min(active + 1, ids.len - 1);
@@ -3150,8 +3150,8 @@ pub fn main(init: std.process.Init) !void {
             if (did.grabbed) timer_from = timer_at;
             if (did.moved) |d| if (timer_ghost != null or @abs(d[0]) + @abs(d[1]) > 4) {
                 const area = deskArea();
-                timer_at[0] = std.math.clamp(timer_from[0] + @as(i32, @intFromFloat(@round(d[0]))), area[0], area[0] + @max(0, area[2] - timer_mod.size));
-                timer_at[1] = std.math.clamp(timer_from[1] + @as(i32, @intFromFloat(@round(d[1]))), area[1], area[1] + @max(0, area[3] - timer_mod.size));
+                timer_at[0] = std.math.clamp(timer_from[0] + @as(i32, @round(d[0])), area[0], area[0] + @max(0, area[2] - timer_mod.size));
+                timer_at[1] = std.math.clamp(timer_from[1] + @as(i32, @round(d[1])), area[1], area[1] + @max(0, area[3] - timer_mod.size));
                 if (timer_ghost == null) {
                     ghost_frames = 0;
                     timer_ghost = popup.Popup.create(gpa, io, &shell, .{

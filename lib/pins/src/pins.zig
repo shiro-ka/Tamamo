@@ -18,10 +18,10 @@ pub const Pin = struct {
         if (app_id.len == 0) return false;
         if (std.ascii.eqlIgnoreCase(self.id, app_id)) return true;
         if (self.wm_class.len > 0 and std.ascii.eqlIgnoreCase(self.wm_class, app_id)) return true;
-        if (std.mem.lastIndexOfScalar(u8, self.id, '.')) |dot| {
+        if (std.mem.findScalarLast(u8, self.id, '.')) |dot| {
             if (std.ascii.eqlIgnoreCase(self.id[dot + 1 ..], app_id)) return true;
         }
-        if (std.mem.lastIndexOfScalar(u8, app_id, '.')) |dot| {
+        if (std.mem.findScalarLast(u8, app_id, '.')) |dot| {
             if (std.ascii.eqlIgnoreCase(self.id, app_id[dot + 1 ..])) return true;
         }
         return false;
@@ -88,7 +88,7 @@ fn defaultApp(arena: std.mem.Allocator, io: std.Io, home: []const u8, mime: []co
             continue;
         }
         if (!in_defaults) continue;
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
         if (!std.mem.eql(u8, line[0..eq], mime)) continue;
         var vals = std.mem.splitScalar(u8, line[eq + 1 ..], ';');
         const first = vals.next() orelse return null;
@@ -205,10 +205,10 @@ pub fn execArgv(exec: []const u8, buf: [][]const u8) [][]const u8 {
         var end: usize = undefined;
         if (exec[i] == '"') {
             start = i + 1;
-            end = std.mem.indexOfScalarPos(u8, exec, start, '"') orelse exec.len;
+            end = std.mem.findScalarPos(u8, exec, start, '"') orelse exec.len;
             i = @min(end + 1, exec.len);
         } else {
-            end = std.mem.indexOfScalarPos(u8, exec, i, ' ') orelse exec.len;
+            end = std.mem.findScalarPos(u8, exec, i, ' ') orelse exec.len;
             i = end;
         }
         const tok = exec[start..end];

@@ -316,7 +316,7 @@ pub fn str(v: std.json.Value) []const u8 {
 pub fn int(v: std.json.Value) i64 {
     return switch (v) {
         .integer => |i| i,
-        .float => |f| @intFromFloat(@round(f)),
+        .float => |f| @round(f),
         .string => |t| std.fmt.parseInt(i64, t, 10) catch 0,
         else => 0,
     };

@@ -40,8 +40,8 @@ pub const Lang = struct {
     short: []const u8 = "",
 
     pub fn of(raw: []const u8) Lang {
-        const full = raw[0 .. std.mem.indexOfAny(u8, raw, ".@") orelse raw.len];
-        return .{ .full = full, .short = full[0 .. std.mem.indexOfScalar(u8, full, '_') orelse full.len] };
+        const full = raw[0 .. std.mem.findAny(u8, raw, ".@") orelse raw.len];
+        return .{ .full = full, .short = full[0 .. std.mem.findScalar(u8, full, '_') orelse full.len] };
     }
 
     pub fn current() Lang {
@@ -70,10 +70,10 @@ pub fn parse(text: []const u8, lang: Lang) Entry {
             continue;
         }
         if (!inside) continue;
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
         const key = std.mem.trim(u8, line[0..eq], " ");
         const value = std.mem.trim(u8, line[eq + 1 ..], " ");
-        const open = std.mem.indexOfScalar(u8, key, '[') orelse key.len;
+        const open = std.mem.findScalar(u8, key, '[') orelse key.len;
         const plain = open == key.len;
         const rank: u8 = if (plain) 1 else lang.rank(std.mem.trimEnd(u8, key[open + 1 ..], "]"));
         const Key = enum { Name, GenericName, Comment, Keywords, Exec, Icon, StartupWMClass, MimeType, Type, NoDisplay, Hidden };
@@ -120,7 +120,7 @@ fn better(text: *[]const u8, best: *u8, value: []const u8, rank: u8) void {
 }
 
 pub fn pathOf(buf: []u8, home: []const u8, folder: []const u8, id: []const u8) ?[]const u8 {
-    if (id.len == 0 or std.mem.indexOfScalar(u8, id, '/') != null) return null;
+    if (id.len == 0 or std.mem.findScalar(u8, id, '/') != null) return null;
     if (folder[0] == '/') return std.fmt.bufPrint(buf, "{s}/{s}.desktop", .{ folder, id }) catch null;
     return std.fmt.bufPrint(buf, "{s}/{s}/{s}.desktop", .{ home, folder, id }) catch null;
 }

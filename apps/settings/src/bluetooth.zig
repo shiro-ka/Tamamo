@@ -114,7 +114,7 @@ fn known(a: std.mem.Allocator, d: Device, idx: usize) void {
     defer box.deinit();
     dvui.labelNoFmt(@src(), d.name, .{}, .{ .padding = .{} });
     const state = if (d.connected) "つながっています" else "つながっていません";
-    const about = if (d.battery) |b| std.fmt.allocPrint(a, "{s}・電池 {d} %", .{ state, b }) catch return else state;
+    const about = if (d.battery) |b| a.print("{s}・電池 {d} %", .{ state, b }) catch return else state;
     dvui.labelNoFmt(@src(), about, .{}, .{ .padding = .{ .y = 3 }, .font = ui.fine() });
 }
 

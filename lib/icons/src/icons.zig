@@ -72,9 +72,9 @@ const Folder = struct { path: []const u8, rank: u32 };
 fn rankOf(outer: []const u8, inner: []const u8) ?u32 {
     var size: ?u32 = null;
     for ([_][]const u8{ outer, inner }) |part| {
-        if (std.mem.indexOfScalar(u8, part, '@') != null or std.mem.eql(u8, part, "symbolic")) return null;
+        if (std.mem.findScalar(u8, part, '@') != null or std.mem.eql(u8, part, "symbolic")) return null;
         if (std.mem.eql(u8, part, "scalable")) size = raster_size;
-        const digits = part[0 .. std.mem.indexOfNone(u8, part, "0123456789") orelse part.len];
+        const digits = part[0 .. std.mem.findNone(u8, part, "0123456789") orelse part.len];
         if (digits.len > 0) size = std.fmt.parseInt(u32, digits, 10) catch return null;
     }
     const px = size orelse return null;
@@ -198,7 +198,7 @@ pub const Finder = struct {
         const name = for ([_][]const u8{ ".png", ".svg", ".xpm" }) |ext| {
             if (std.mem.endsWith(u8, whole, ext)) break whole[0 .. whole.len - ext.len];
         } else whole;
-        if (name.len == 0 or std.mem.indexOfScalar(u8, name, '/') != null) return null;
+        if (name.len == 0 or std.mem.findScalar(u8, name, '/') != null) return null;
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
         for (self.folders.items) |f| for (exts) |ext| {
             const path = std.fmt.bufPrint(&path_buf, "{s}/{s}{s}", .{ f.path, name, ext }) catch continue;

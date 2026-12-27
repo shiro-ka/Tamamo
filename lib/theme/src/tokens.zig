@@ -96,14 +96,14 @@ pub fn load(comptime T: type, gpa: std.mem.Allocator, arena: std.mem.Allocator, 
 pub fn withFontSize(a: std.mem.Allocator, text: []const u8, size: u8) ![]const u8 {
     const key = ".font_size";
     var from: usize = 0;
-    while (std.mem.indexOfPos(u8, text, from, key)) |at| : (from = at + key.len) {
-        const line = if (std.mem.lastIndexOfScalar(u8, text[0..at], '\n')) |n| n + 1 else 0;
-        if (std.mem.indexOf(u8, text[line..at], "//") != null) continue;
-        const end = std.mem.indexOfAnyPos(u8, text, at, ",}\n") orelse text.len;
-        return std.fmt.allocPrint(a, "{s}{s} = {d}{s}", .{ text[0..at], key, size, text[end..] });
+    while (std.mem.findPos(u8, text, from, key)) |at| : (from = at + key.len) {
+        const line = if (std.mem.findScalarLast(u8, text[0..at], '\n')) |n| n + 1 else 0;
+        if (std.mem.find(u8, text[line..at], "//") != null) continue;
+        const end = std.mem.findAnyPos(u8, text, at, ",}\n") orelse text.len;
+        return a.print("{s}{s} = {d}{s}", .{ text[0..at], key, size, text[end..] });
     }
-    const open = std.mem.indexOf(u8, text, ".{") orelse return std.fmt.allocPrint(a, ".{{ {s} = {d} }}\n", .{ key, size });
-    return std.fmt.allocPrint(a, "{s}\n    {s} = {d},{s}", .{ text[0 .. open + 2], key, size, text[open + 2 ..] });
+    const open = std.mem.find(u8, text, ".{") orelse return a.print(".{{ {s} = {d} }}\n", .{ key, size });
+    return a.print("{s}\n    {s} = {d},{s}", .{ text[0 .. open + 2], key, size, text[open + 2 ..] });
 }
 
 test "only the size of the letters is rewritten" {
@@ -118,7 +118,7 @@ test "only the size of the letters is rewritten" {
         var diagnostics: std.zon.parse.Diagnostics = undefined;
         try std.zon.parse.updateFromSlice(Sample, &theme, .{ .diagnostics = &diagnostics, .gpa = t.allocator, .arena = a, .source = try a.dupeSentinel(u8, text, 0), .ignore_unknown_fields = true });
         try t.expectEqual(21, theme.font_size);
-        if (std.mem.indexOf(u8, before, "corner") != null) try t.expectEqual(3, theme.corner.?);
+        if (std.mem.find(u8, before, "corner") != null) try t.expectEqual(3, theme.corner.?);
     }
 }
 

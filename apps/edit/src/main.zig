@@ -726,7 +726,7 @@ fn findAll() void {
     const b = std.ascii.toUpper(q[0]);
     var i: usize = 0;
     while (i + q.len <= t.len) {
-        const next = (if (exact or a == b) std.mem.indexOfScalarPos(u8, t, i, q[0]) else std.mem.indexOfAnyPos(u8, t, i, &.{ a, b })) orelse break;
+        const next = (if (exact or a == b) std.mem.findScalarPos(u8, t, i, q[0]) else std.mem.findAnyPos(u8, t, i, &.{ a, b })) orelse break;
         if (next + q.len > t.len) break;
         const got = t[next..][0..q.len];
         if (if (exact) std.mem.eql(u8, got, q) else std.ascii.eqlIgnoreCase(got, q)) {
@@ -801,7 +801,7 @@ fn title() void {
     const hash = std.hash.Wyhash.hash(@intFromBool(buf.dirty()), name);
     if (hash == shown_title) return;
     shown_title = hash;
-    const z = std.fmt.allocPrintSentinel(gpa, "{s}{s}", .{ if (buf.dirty()) "● " else "", name }, 0) catch return;
+    const z = gpa.printSentinel("{s}{s}", .{ if (buf.dirty()) "● " else "", name }, 0) catch return;
     defer gpa.free(z);
     var n: c_int = 0;
     const list = sdl.SDL_GetWindows(&n) orelse return;
@@ -922,7 +922,7 @@ fn globalKeys() void {
 
 fn openFind() void {
     const s = selection();
-    if (s[1] > s[0] and s[1] - s[0] < find_buf.len and std.mem.indexOfScalar(u8, buf.text.items[s[0]..s[1]], '\n') == null) {
+    if (s[1] > s[0] and s[1] - s[0] < find_buf.len and std.mem.findScalar(u8, buf.text.items[s[0]..s[1]], '\n') == null) {
         find_buf = @splat(0);
         @memcpy(find_buf[0 .. s[1] - s[0]], buf.text.items[s[0]..s[1]]);
     }
@@ -935,7 +935,7 @@ fn newWindow() void {
 
 const Field = struct { changed: bool, entered: bool };
 
-fn field(src: std.builtin.SourceLocation, b: []u8, hint: []const u8, w: f32, first: bool, part: ?[2]usize) Field {
+fn field(src: std.lang.SourceLocation, b: []u8, hint: []const u8, w: f32, first: bool, part: ?[2]usize) Field {
     var te = dvui.textEntry(src, .{ .text = .{ .buffer = b[0 .. b.len - 1] }, .placeholder = hint }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = w, .h = dvui.themeGet().font_body.lineHeight() }, .max_size_content = .{ .w = w, .h = 100 } });
     defer te.deinit();
     if (first and focus_field) {
@@ -949,15 +949,15 @@ fn field(src: std.builtin.SourceLocation, b: []u8, hint: []const u8, w: f32, fir
     return .{ .changed = te.text_changed, .entered = te.enter_pressed };
 }
 
-fn icon(src: std.builtin.SourceLocation, name: []const u8, svg: []const u8) bool {
+fn icon(src: std.lang.SourceLocation, name: []const u8, svg: []const u8) bool {
     return dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(16), .padding = .all(theme.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(theme.radius.part), .tab_index = 0 });
 }
 
-fn button(src: std.builtin.SourceLocation, text: []const u8, main_one: bool) bool {
+fn button(src: std.lang.SourceLocation, text: []const u8, main_one: bool) bool {
     return dvui.button(src, text, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (main_one) .highlight else .control });
 }
 
-fn label(src: std.builtin.SourceLocation, text: []const u8) void {
+fn label(src: std.lang.SourceLocation, text: []const u8) void {
     dvui.labelNoFmt(src, text, .{}, .{ .gravity_y = 0.5 });
 }
 
@@ -1069,7 +1069,7 @@ var mixed_for: struct { version: u64 = std.math.maxInt(u64), yes: bool = false }
 
 fn mixed() bool {
     if (!form.mixed) return false;
-    if (mixed_for.version != buf.version) mixed_for = .{ .version = buf.version, .yes = std.mem.indexOf(u8, buf.text.items, "\r\n") != null };
+    if (mixed_for.version != buf.version) mixed_for = .{ .version = buf.version, .yes = std.mem.find(u8, buf.text.items, "\r\n") != null };
     return mixed_for.yes;
 }
 
@@ -1345,7 +1345,7 @@ fn mouse(wd: *dvui.WidgetData, e: *dvui.Event, me: dvui.Event.Mouse) void {
                 return;
             }
             wheel_rest += dy / @max(1, grid.h);
-            const lines: isize = @intFromFloat(@trunc(wheel_rest));
+            const lines: isize = @trunc(wheel_rest);
             wheel_rest -= @floatFromInt(lines);
             top = walk(top, -lines);
             dvui.refresh(null, @src(), wd.id);
@@ -1458,7 +1458,7 @@ fn draw(fonts: *const Fonts, focused: bool) !void {
         const now_line = v.r.line == here.line;
         if (now_line and s[0] == s[1]) (Physical{ .x = grid.x, .y = spot(y, 0, 1).y, .w = grid.gutter + grid.w * @as(f32, @floatFromInt(grid.cols + 2)), .h = grid.h }).fill(.{}, .{ .color = .{ .color = theme.item.opacity(0.45) } });
         if (v.r.row == 0) {
-            const num = try std.fmt.allocPrint(arena, "{d}", .{v.r.line + 1});
+            const num = try arena.print("{d}", .{v.r.line + 1});
             const w = grid.w * @as(f32, @floatFromInt(num.len));
             try fonts.draw(.mono, num, .{ .x = grid.x + grid.gutter - grid.w - w, .y = spot(y, 0, 1).y, .w = w, .h = grid.h }, if (now_line) theme.text else theme.text_disabled);
         }

@@ -278,9 +278,9 @@ fn progress() void {
             .update => "を更新しています",
         };
         const a = dvui.currentWindow().arena();
-        const more = if (waiting.len > 0) std.fmt.allocPrint(a, "・あと {d} 件", .{waiting.len}) catch "" else "";
+        const more = if (waiting.len > 0) a.print("・あと {d} 件", .{waiting.len}) catch "" else "";
         if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5 })) back.stop();
-        dvui.labelNoFmt(@src(), std.fmt.allocPrint(a, "{s} {s}{s}", .{ nameOf(j.ref), what, more }) catch "", .{}, .{ .gravity_y = 0.5 });
+        dvui.labelNoFmt(@src(), a.print("{s} {s}{s}", .{ nameOf(j.ref), what, more }) catch "", .{}, .{ .gravity_y = 0.5 });
         dvui.progress(@src(), .{ .percent = @as(f32, @floatFromInt(total % 100)) / 100 }, .{ .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 80, .h = 8 }, .margin = .{ .x = 10, .w = 10 } });
     }
 }
@@ -288,12 +288,12 @@ fn progress() void {
 fn failed() void {
     for (failures, 0..) |f, i| {
         const failure = f.text;
-        const stopped = std.ascii.findIgnoreCase(failure, "cancel") != null or std.mem.indexOf(u8, failure, "キャンセル") != null;
+        const stopped = std.ascii.findIgnoreCase(failure, "cancel") != null or std.mem.find(u8, failure, "キャンセル") != null;
         const style: dvui.Theme.Style.Name = if (stopped) .content else .err;
         var row = dvui.box(@src(), .{ .dir = .horizontal }, ui.card(.{ .id_extra = i, .expand = .horizontal, .style = style, .padding = .all(tamamo_theme.current.space.card), .margin = .all(3) }));
         defer row.deinit();
         if (ui.cross(@src(), "閉じる", .{ .style = style })) back.forget(i);
-        const text = if (stopped) std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}: やめました", .{nameOf(f.ref)}) catch "やめました" else std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}: {s}", .{ nameOf(f.ref), failure }) catch failure;
+        const text = if (stopped) dvui.currentWindow().arena().print("{s}: やめました", .{nameOf(f.ref)}) catch "やめました" else dvui.currentWindow().arena().print("{s}: {s}", .{ nameOf(f.ref), failure }) catch failure;
         var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false, .padding = .{}, .style = style });
         tl.addText(text, .{});
         tl.deinit();
@@ -302,9 +302,9 @@ fn failed() void {
 
 fn icon(id: []const u8, big: bool) ?[]const u8 {
     const a = dvui.currentWindow().arena();
-    const key = std.fmt.allocPrint(a, "{s}{s}", .{ if (big) "+" else "-", id }) catch return null;
+    const key = a.print("{s}{s}", .{ if (big) "+" else "-", id }) catch return null;
     if (icons.get(key)) |v| return v;
-    const p = std.fmt.allocPrint(a, "{s}icons/{s}/{s}.png", .{ work.root, if (big) "128x128" else "64x64", id }) catch return null;
+    const p = a.print("{s}icons/{s}/{s}.png", .{ work.root, if (big) "128x128" else "64x64", id }) catch return null;
     const bytes: ?[]const u8 = std.Io.Dir.cwd().readFileAlloc(dvui.io, p, gpa, .limited(1 << 20)) catch null;
     icons.put(gpa, gpa.dupe(u8, key) catch return bytes, bytes) catch {};
     return bytes;
@@ -335,7 +335,7 @@ fn entry(ref: []const u8, name: []const u8, about: []const u8, i: usize, w: f32)
     const s = statusOf(ref);
     const id = idOf(ref);
     const branch = branchOf(ref);
-    const line = if (std.mem.eql(u8, branch, "stable")) about else std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}・{s}", .{ branch, about }) catch about;
+    const line = if (std.mem.eql(u8, branch, "stable")) about else dvui.currentWindow().arena().print("{s}・{s}", .{ branch, about }) catch about;
     var row: dvui.ButtonWidget = undefined;
     row.init(@src(), .{ .draw_focus = false }, .{
         .id_extra = @truncate(std.hash.Wyhash.hash(0, ref)),
@@ -424,7 +424,7 @@ fn installedPage() void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 4, .y = 4, .w = 4, .h = 6 } });
         defer row.deinit();
         const a = dvui.currentWindow().arena();
-        const text = if (!checked) "更新を調べています" else if (check_failed) "更新を調べられませんでした。ネットワークを確かめてから、開き直してください" else if (updates == 0) "すべて新しいバージョンです。更新は毎日、自動でも入ります" else if (parts > 0) std.fmt.allocPrint(a, "更新があります({d} 件。うち、アプリが使う部品 {d} 件)", .{ updates, parts }) catch "" else std.fmt.allocPrint(a, "更新があります({d} 件)", .{updates}) catch "";
+        const text = if (!checked) "更新を調べています" else if (check_failed) "更新を調べられませんでした。ネットワークを確かめてから、開き直してください" else if (updates == 0) "すべて新しいバージョンです。更新は毎日、自動でも入ります" else if (parts > 0) a.print("更新があります({d} 件。うち、アプリが使う部品 {d} 件)", .{ updates, parts }) catch "" else a.print("更新があります({d} 件)", .{updates}) catch "";
         if (updates > 0 and current == null and waiting.len == 0) {
             if (dvui.button(@src(), "すべて更新", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .highlight })) back.add(.update, "", "");
         }
@@ -434,7 +434,7 @@ fn installedPage() void {
         fn f(i: usize, w: f32) void {
             const x = &installed[i];
             var b: [32]u8 = undefined;
-            const line = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}{s}{s}", .{ x.version, if (x.version.len > 0) "・" else "", sizeText(&b, x.size) }) catch "";
+            const line = dvui.currentWindow().arena().print("{s}{s}{s}", .{ x.version, if (x.version.len > 0) "・" else "", sizeText(&b, x.size) }) catch "";
             entry(x.ref, if (infoOf(x.ref)) |k| k.name else x.name, line, i, w);
         }
     }.f);
@@ -486,7 +486,7 @@ fn showDetail(ref: []const u8) void {
             back.unlock();
             var b: [32]u8 = undefined;
             var c: [32]u8 = undefined;
-            const text = if (!known) "大きさを調べています" else if (got) |g| std.fmt.allocPrint(a, "ダウンロード {s}・入れたあと {s}(ほかに部品が要ることがあります)", .{ sizeText(&b, g[0]), sizeText(&c, g[1]) }) catch "" else "";
+            const text = if (!known) "大きさを調べています" else if (got) |g| a.print("ダウンロード {s}・入れたあと {s}(ほかに部品が要ることがあります)", .{ sizeText(&b, g[0]), sizeText(&c, g[1]) }) catch "" else "";
             dvui.labelNoFmt(@src(), text, .{}, .{ .gravity_y = 0.5, .font = ui.small(), .margin = .{ .x = 8 } });
         }
     }

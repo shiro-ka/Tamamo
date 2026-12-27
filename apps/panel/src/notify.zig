@@ -433,7 +433,7 @@ fn setPlain(out: anytype, raw: []const u8, markup: bool) void {
         if (i + piece.len > raw.len) break;
         i += piece.len;
         if (markup and piece[0] == '<') {
-            if (std.mem.indexOfScalarPos(u8, raw, i, '>')) |end| {
+            if (std.mem.findScalarPos(u8, raw, i, '>')) |end| {
                 if (tagName(raw[i..end])) |tag| {
                     i = end + 1;
                     if (!std.mem.eql(u8, tag, "br")) continue;

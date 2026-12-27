@@ -89,17 +89,17 @@ fn summary(arena: Allocator, changes: ostree.Diff) ![]const u8 {
 }
 
 fn changeLine(arena: Allocator, change: ostree.Change) ![]const u8 {
-    const old = change.old orelse return std.fmt.allocPrint(arena, "{s} {s} (added)", .{ change.label, version(change.new.?) });
-    const new = change.new orelse return std.fmt.allocPrint(arena, "{s} (removed)", .{change.label});
+    const old = change.old orelse return arena.print("{s} {s} (added)", .{ change.label, version(change.new.?) });
+    const new = change.new orelse return arena.print("{s} (removed)", .{change.label});
     if (std.mem.eql(u8, version(old), version(new))) {
-        return std.fmt.allocPrint(arena, "{s} {s} -> {s}", .{ change.label, old, new });
+        return arena.print("{s} {s} -> {s}", .{ change.label, old, new });
     }
-    return std.fmt.allocPrint(arena, "{s} {s} -> {s}", .{ change.label, version(old), version(new) });
+    return arena.print("{s} {s} -> {s}", .{ change.label, version(old), version(new) });
 }
 
 fn version(evr: []const u8) []const u8 {
-    const without_epoch = if (std.mem.indexOfScalar(u8, evr, ':')) |i| evr[i + 1 ..] else evr;
-    const end = std.mem.lastIndexOfScalar(u8, without_epoch, '-') orelse without_epoch.len;
+    const without_epoch = if (std.mem.findScalar(u8, evr, ':')) |i| evr[i + 1 ..] else evr;
+    const end = std.mem.findScalarLast(u8, without_epoch, '-') orelse without_epoch.len;
     return without_epoch[0..end];
 }
 

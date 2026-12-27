@@ -31,8 +31,8 @@ const Screen = struct {
     fn size(self: *const Screen) [2]i32 {
         const w: f64 = @floatFromInt(self.w);
         const h: f64 = @floatFromInt(self.h);
-        const a: i32 = @intFromFloat(@round(w / self.scale));
-        const b: i32 = @intFromFloat(@round(h / self.scale));
+        const a: i32 = @round(w / self.scale);
+        const b: i32 = @round(h / self.scale);
         return if (self.turn % 2 == 1) .{ b, a } else .{ a, b };
     }
 };
@@ -114,7 +114,7 @@ fn about(a: std.mem.Allocator, o: std.json.Value) ![]const u8 {
     const make = run.str(run.get(o, "make"));
     const model = run.str(run.get(o, "model"));
     const serial = run.str(run.get(o, "serial"));
-    const text = try std.fmt.allocPrint(a, "{s} {s} {s}", .{ make, model, serial });
+    const text = try a.print("{s} {s} {s}", .{ make, model, serial });
     return std.mem.trim(u8, text, " ");
 }
 
@@ -130,11 +130,11 @@ fn argvFor(a: std.mem.Allocator, all: []const Screen) ![]const []const u8 {
         try out.append(a, "--on");
         if (s.modes.len > 0) {
             const m = s.modes[s.mode];
-            try out.appendSlice(a, &.{ "--mode", if (m.hz > 0) try std.fmt.allocPrint(a, "{d}x{d}@{d:.6}Hz", .{ m.w, m.h, m.hz }) else try std.fmt.allocPrint(a, "{d}x{d}", .{ m.w, m.h }) });
+            try out.appendSlice(a, &.{ "--mode", if (m.hz > 0) try a.print("{d}x{d}@{d:.6}Hz", .{ m.w, m.h, m.hz }) else try a.print("{d}x{d}", .{ m.w, m.h }) });
         }
         try out.appendSlice(a, &.{
-            "--pos",           try std.fmt.allocPrint(a, "{d},{d}", .{ s.x, s.y }),
-            "--scale",         try std.fmt.allocPrint(a, "{d}", .{s.scale}),
+            "--pos",           try a.print("{d},{d}", .{ s.x, s.y }),
+            "--scale",         try a.print("{d}", .{s.scale}),
             "--transform",     turn_names[s.turn],
             "--adaptive-sync", if (s.vrr) "enabled" else "disabled",
         });
@@ -485,8 +485,8 @@ fn map() void {
             const from = rectOf(s, f);
             if (!d.moved and @abs(m.p.x - d.dx - from.x) + @abs(m.p.y - d.dy - from.y) < 4 * rs.s) continue;
             drag.?.moved = true;
-            s.x = @intFromFloat(@round((m.p.x - d.dx - f.x) / f.k));
-            s.y = @intFromFloat(@round((m.p.y - d.dy - f.y) / f.k));
+            s.x = @round((m.p.x - d.dx - f.x) / f.k);
+            s.y = @round((m.p.y - d.dy - f.y) / f.k);
             edited = true;
             dvui.refresh(null, @src(), box.data().id);
         } else if (m.action == .release and m.button == .left and drag != null) {
@@ -599,7 +599,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (screens.len > 1) {
         map();
         var names: [max_screens][]const u8 = undefined;
-        for (screens, names[0..screens.len]) |s, *n| n.* = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}  {s}", .{ s.name, s.about }) catch s.name;
+        for (screens, names[0..screens.len]) |s, *n| n.* = dvui.currentWindow().arena().print("{s}  {s}", .{ s.name, s.about }) catch s.name;
         _ = ui.choose("設定する画面", 3, names[0..screens.len], &picked);
     }
     const s = &screens[picked];
@@ -657,7 +657,7 @@ fn controls(s: *Screen, idx: usize) void {
             if (known) continue;
             if (m.w == s.w and m.h == s.h) at = sizes.items.len;
             sizes.append(a, .{ m.w, m.h }) catch return;
-            labels.append(a, std.fmt.allocPrint(a, "{d} × {d}", .{ m.w, m.h }) catch return) catch return;
+            labels.append(a, a.print("{d} × {d}", .{ m.w, m.h }) catch return) catch return;
         }
         if (ui.choose("解像度", idx * 10 + 100, labels.items, &at)) {
             s.w = sizes.items[at][0];
@@ -676,7 +676,7 @@ fn controls(s: *Screen, idx: usize) void {
         for (s.modes, 0..) |m, i| if (m.w == s.w and m.h == s.h and m.hz > 0) {
             if (i == s.mode) rate = rates.items.len;
             rates.append(a, i) catch return;
-            rate_labels.append(a, std.fmt.allocPrint(a, "{d:.2} Hz", .{m.hz}) catch return) catch return;
+            rate_labels.append(a, a.print("{d:.2} Hz", .{m.hz}) catch return) catch return;
         };
         if (ui.choose("リフレッシュレート", idx * 10 + 101, rate_labels.items, &rate)) {
             s.mode = rates.items[rate];
@@ -698,7 +698,7 @@ fn controls(s: *Screen, idx: usize) void {
             values[n] = s.scale;
             n += 1;
         }
-        for (values[0..n], labels[0..n]) |v, *l| l.* = std.fmt.allocPrint(a, "{d:.0} %", .{v * 100}) catch return;
+        for (values[0..n], labels[0..n]) |v, *l| l.* = a.print("{d:.0} %", .{v * 100}) catch return;
         if (ui.choose("拡大率", idx * 10 + 102, labels[0..n], &at.?)) {
             s.scale = values[at.?];
             resettle();

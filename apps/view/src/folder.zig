@@ -2,10 +2,10 @@ const std = @import("std");
 const Io = std.Io;
 
 const kinds = [_][2][]const u8{
-    .{ ".png", "image/png" },      .{ ".jpg", "image/jpeg" },    .{ ".jpeg", "image/jpeg" }, .{ ".webp", "image/webp" },
-    .{ ".gif", "image/gif" },      .{ ".avif", "image/avif" },   .{ ".heic", "image/heic" }, .{ ".heif", "image/heif" },
-    .{ ".jxl", "image/jxl" },      .{ ".svg", "image/svg+xml" }, .{ ".bmp", "image/bmp" },   .{ ".tif", "image/tiff" },
-    .{ ".tiff", "image/tiff" },    .{ ".ico", "image/x-icon" },  .{ ".apng", "image/apng" }, .{ ".qoi", "image/qoi" },
+    .{ ".png", "image/png" },   .{ ".jpg", "image/jpeg" },    .{ ".jpeg", "image/jpeg" }, .{ ".webp", "image/webp" },
+    .{ ".gif", "image/gif" },   .{ ".avif", "image/avif" },   .{ ".heic", "image/heic" }, .{ ".heif", "image/heif" },
+    .{ ".jxl", "image/jxl" },   .{ ".svg", "image/svg+xml" }, .{ ".bmp", "image/bmp" },   .{ ".tif", "image/tiff" },
+    .{ ".tiff", "image/tiff" }, .{ ".ico", "image/x-icon" },  .{ ".apng", "image/apng" }, .{ ".qoi", "image/qoi" },
 };
 
 fn kindOf(name: []const u8) ?[]const u8 {

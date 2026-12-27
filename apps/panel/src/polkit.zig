@@ -353,7 +353,7 @@ pub const Agent = struct {
         if (linux.errno(rc) != .SUCCESS or rc == 0) return self.failed();
         self.line_n += rc;
         const was = self.helper;
-        while (std.mem.indexOfScalar(u8, self.line[0..self.line_n], '\n')) |end| {
+        while (std.mem.findScalar(u8, self.line[0..self.line_n], '\n')) |end| {
             var one: [1024]u8 = undefined;
             @memcpy(one[0..end], self.line[0..end]);
             std.mem.copyForwards(u8, &self.line, self.line[end + 1 .. self.line_n]);

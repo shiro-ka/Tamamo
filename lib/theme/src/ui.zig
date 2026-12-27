@@ -13,7 +13,7 @@ pub fn fine() dvui.Font {
     return f.withSize(@max(9, f.size - 3));
 }
 
-pub fn page(src: std.builtin.SourceLocation) *dvui.BoxWidget {
+pub fn page(src: std.lang.SourceLocation) *dvui.BoxWidget {
     return dvui.box(src, .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window, .padding = .all(theme.current.space.edge) });
 }
 
@@ -21,17 +21,17 @@ pub fn card(opts: dvui.Options) dvui.Options {
     return (dvui.Options{ .background = true, .style = .content, .corners = .all(theme.current.radius.card) }).override(opts);
 }
 
-pub fn choice(src: std.builtin.SourceLocation, text: []const u8, on: bool) bool {
+pub fn choice(src: std.lang.SourceLocation, text: []const u8, on: bool) bool {
     const gap = theme.current.space.gap;
     return dvui.button(src, text, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (on) .highlight else .control, .margin = .{ .x = gap, .w = gap } });
 }
 
-pub fn chip(src: std.builtin.SourceLocation, i: usize, text: []const u8, on: bool) bool {
+pub fn chip(src: std.lang.SourceLocation, i: usize, text: []const u8, on: bool) bool {
     const s = theme.current.space;
     return dvui.button(src, text, .{ .draw_focus = false }, .{ .id_extra = i, .style = if (on) .highlight else .control, .font = small(), .margin = .all(s.gap), .corners = .all(theme.current.radius.chip), .padding = .{ .x = s.part + 6, .y = s.part, .w = s.part + 6, .h = s.part } });
 }
 
-pub fn cross(src: std.builtin.SourceLocation, name: []const u8, opts: dvui.Options) bool {
+pub fn cross(src: std.lang.SourceLocation, name: []const u8, opts: dvui.Options) bool {
     return dvui.buttonIcon(src, name, dvui.entypo.cross, .{ .draw_focus = false }, .{}, (dvui.Options{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(theme.current.space.part), .margin = .{} }).override(opts));
 }
 
@@ -39,7 +39,7 @@ pub const MenuItem = struct { text: []const u8, on: bool = true };
 
 pub var menu_open = false;
 
-pub fn contextMenu(src: std.builtin.SourceLocation, rect: dvui.Rect.Physical, items: []const MenuItem) ?usize {
+pub fn contextMenu(src: std.lang.SourceLocation, rect: dvui.Rect.Physical, items: []const MenuItem) ?usize {
     const ctx = dvui.context(src, .{ .rect = rect }, .{});
     defer ctx.deinit();
     const left = app.lostFocus();
@@ -64,7 +64,7 @@ pub fn contextMenu(src: std.builtin.SourceLocation, rect: dvui.Rect.Physical, it
 var armed_key: u64 = 0;
 var armed_until: i128 = 0;
 
-pub fn pressTwice(src: std.builtin.SourceLocation, key: []const u8, text: []const u8, again: []const u8, opts: dvui.Options) bool {
+pub fn pressTwice(src: std.lang.SourceLocation, key: []const u8, text: []const u8, again: []const u8, opts: dvui.Options) bool {
     const own = std.hash.Wyhash.hash(src.line, key) | 1;
     const now = dvui.frameTimeNS();
     const armed = armed_key == own and now < armed_until;

@@ -93,7 +93,7 @@ const letters_wait = 400 * std.time.ns_per_ms;
 
 fn lettersRow(gpa: std.mem.Allocator) void {
     ui.heading("文字", 0);
-    var now: u16 = letters orelse @intFromFloat(@round(tamamo_theme.current.font_size));
+    var now: u16 = letters orelse @round(tamamo_theme.current.font_size);
     if (size("文字の大きさ", 22, &now, 12, 24)) {
         letters = now;
         letters_at = run.nowNs() + letters_wait;
@@ -188,7 +188,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
     ui.note("オンのあいだは、アプリがわざと空にしたコピーも戻ります。パスワードなどを時間で消すアプリを使うなら、オフにしてください。", 6);
     var f: f32 = @floatFromInt(k.max_items);
     if (ui.slide("覚える数", 4, "{d:.0}", &f, 10, 200, 10)) {
-        k.max_items = @intFromFloat(@round(std.math.clamp(f, 10, 200)));
+        k.max_items = @round(std.math.clamp(f, 10, 200));
         store(gpa);
     }
 }

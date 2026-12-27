@@ -40,7 +40,7 @@ pub fn plain(a: std.mem.Allocator, text: []const u8) ![]const u8 {
     while (i < text.len) {
         const c = text[i];
         if (c == '<') {
-            i = (std.mem.indexOfScalarPos(u8, text, i, '>') orelse text.len - 1) + 1;
+            i = (std.mem.findScalarPos(u8, text, i, '>') orelse text.len - 1) + 1;
             continue;
         }
         if (std.ascii.isWhitespace(c)) {
@@ -50,7 +50,7 @@ pub fn plain(a: std.mem.Allocator, text: []const u8) ![]const u8 {
             continue;
         }
         space = false;
-        if (c == '&') if (std.mem.indexOfScalarPos(u8, text, i, ';')) |end| if (end - i < 12) if (entity(text[i + 1 .. end])) |cp| {
+        if (c == '&') if (std.mem.findScalarPos(u8, text, i, ';')) |end| if (end - i < 12) if (entity(text[i + 1 .. end])) |cp| {
             var buf: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(cp, &buf) catch 0;
             try out.appendSlice(a, buf[0..n]);
@@ -68,14 +68,14 @@ const Tag = struct { attrs: []const u8, body: []const u8, end: usize };
 
 fn next(text: []const u8, name: []const u8, from: usize) ?Tag {
     var at = from;
-    while (std.mem.indexOfPos(u8, text, at, name)) |i| {
+    while (std.mem.findPos(u8, text, at, name)) |i| {
         at = i + name.len;
         if (i == 0 or text[i - 1] != '<' or at >= text.len) continue;
         if (text[at] != '>' and text[at] != ' ' and text[at] != '/') continue;
-        const open = std.mem.indexOfScalarPos(u8, text, at, '>') orelse return null;
+        const open = std.mem.findScalarPos(u8, text, at, '>') orelse return null;
         if (text[open - 1] == '/') return .{ .attrs = text[at..open], .body = text[open..open], .end = open + 1 };
         var close = open + 1;
-        while (std.mem.indexOfPos(u8, text, close, name)) |j| : (close = j + name.len) {
+        while (std.mem.findPos(u8, text, close, name)) |j| : (close = j + name.len) {
             if (j >= 2 and text[j - 1] == '/' and text[j - 2] == '<') return .{ .attrs = text[at..open], .body = text[open + 1 .. j - 2], .end = j + name.len + 1 };
         }
         return null;
@@ -85,12 +85,12 @@ fn next(text: []const u8, name: []const u8, from: usize) ?Tag {
 
 fn without(text: []const u8, name: []const u8) [2][]const u8 {
     const t = next(text, name, 0) orelse return .{ text, "" };
-    const start = std.mem.lastIndexOfScalar(u8, text[0 .. @intFromPtr(t.body.ptr) - @intFromPtr(text.ptr)], '<') orelse 0;
+    const start = std.mem.findScalarLast(u8, text[0 .. @intFromPtr(t.body.ptr) - @intFromPtr(text.ptr)], '<') orelse 0;
     return .{ text[0..start], text[t.end..] };
 }
 
 fn lang(attrs: []const u8) enum { none, ja, other } {
-    const i = std.mem.indexOf(u8, attrs, "xml:lang=\"") orelse return .none;
+    const i = std.mem.find(u8, attrs, "xml:lang=\"") orelse return .none;
     return if (std.mem.startsWith(u8, attrs[i + 10 ..], "ja\"")) .ja else .other;
 }
 
@@ -113,20 +113,20 @@ fn both(text: []const u8, name: []const u8) struct { en: []const u8 = "", ja: []
 }
 
 fn attr(attrs: []const u8, name: []const u8) []const u8 {
-    const i = std.mem.indexOf(u8, attrs, name) orelse return "";
+    const i = std.mem.find(u8, attrs, name) orelse return "";
     const from = i + name.len + 2;
     if (from > attrs.len) return "";
-    const end = std.mem.indexOfScalarPos(u8, attrs, from, '"') orelse return "";
+    const end = std.mem.findScalarPos(u8, attrs, from, '"') orelse return "";
     return attrs[from..end];
 }
 
 pub fn parse(a: std.mem.Allocator, xml: []const u8) ![]App {
     var out: std.ArrayList(App) = .empty;
     var at: usize = 0;
-    while (std.mem.indexOfPos(u8, xml, at, "<component ")) |i| {
-        const end = std.mem.indexOfPos(u8, xml, i, "</component>") orelse break;
+    while (std.mem.findPos(u8, xml, at, "<component ")) |i| {
+        const end = std.mem.findPos(u8, xml, i, "</component>") orelse break;
         at = end;
-        const open = std.mem.indexOfScalarPos(u8, xml, i, '>') orelse break;
+        const open = std.mem.findScalarPos(u8, xml, i, '>') orelse break;
         const kind = attr(xml[i..open], "type");
         if (!std.mem.eql(u8, kind, "desktop-application") and !std.mem.eql(u8, kind, "desktop") and !std.mem.eql(u8, kind, "console-application")) continue;
         try one(a, xml[open + 1 .. end], &out);

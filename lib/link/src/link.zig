@@ -218,7 +218,7 @@ const Words = struct {
 
 pub fn stateEnd(text: []const u8) ?usize {
     if (text.len > 0 and text[0] == '\n') return 1;
-    return if (std.mem.indexOf(u8, text, "\n\n")) |i| i + 2 else null;
+    return if (std.mem.find(u8, text, "\n\n")) |i| i + 2 else null;
 }
 
 pub fn address(dir: ?[*:0]const u8, display: ?[*:0]const u8) ?linux.sockaddr.un {

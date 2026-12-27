@@ -50,12 +50,12 @@ pub const Cells = struct {
 };
 
 fn wordy(cp: u21) bool {
-    return cp < 0x80 and (std.ascii.isAlphanumeric(@intCast(cp)) or std.mem.indexOfScalar(u8, "_'\"()[]{}<>.,;:!?/-", @intCast(cp)) != null);
+    return cp < 0x80 and (std.ascii.isAlphanumeric(@intCast(cp)) or std.mem.findScalar(u8, "_'\"()[]{}<>.,;:!?/-", @intCast(cp)) != null);
 }
 
 pub fn wrap(gpa: std.mem.Allocator, text: []const u8, cols: usize, out: *std.ArrayList(usize)) !void {
     try out.append(gpa, 0);
-    if (text.len <= cols and std.mem.indexOfScalar(u8, text, '\t') == null) {
+    if (text.len <= cols and std.mem.findScalar(u8, text, '\t') == null) {
         for (text) |c| {
             if (c >= 0x80) break;
         } else return;

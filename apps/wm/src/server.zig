@@ -103,7 +103,7 @@ pub const Server = struct {
             else => return false,
         }
         c.len += rc;
-        while (std.mem.indexOfScalar(u8, c.buf[0..c.len], '\n')) |end| {
+        while (std.mem.findScalar(u8, c.buf[0..c.len], '\n')) |end| {
             handle(c.buf[0..end]);
             std.mem.copyForwards(u8, &c.buf, c.buf[end + 1 .. c.len]);
             c.len -= end + 1;

@@ -4,8 +4,8 @@ const linux = std.os.linux;
 pub const Stat = struct { ppid: i32, state: u8, ticks: u64, start: u64, comm: []const u8 };
 
 pub fn parseStat(text: []const u8) ?Stat {
-    const a = std.mem.indexOfScalar(u8, text, '(') orelse return null;
-    const b = std.mem.lastIndexOfScalar(u8, text, ')') orelse return null;
+    const a = std.mem.findScalar(u8, text, '(') orelse return null;
+    const b = std.mem.findScalarLast(u8, text, ')') orelse return null;
     if (b <= a or b + 2 >= text.len) return null;
     var it = std.mem.tokenizeScalar(u8, text[b + 2 ..], ' ');
     var out: Stat = .{ .ppid = 0, .state = '?', .ticks = 0, .start = 0, .comm = text[a + 1 .. b] };
@@ -25,10 +25,10 @@ pub fn parseStat(text: []const u8) ?Stat {
 
 pub fn flatpakId(cgroup: []const u8) ?[]const u8 {
     const key = "app-flatpak-";
-    const i = std.mem.indexOf(u8, cgroup, key) orelse return null;
+    const i = std.mem.find(u8, cgroup, key) orelse return null;
     const rest = cgroup[i + key.len ..];
-    const end = std.mem.indexOf(u8, rest, ".scope") orelse return null;
-    const dash = std.mem.lastIndexOfScalar(u8, rest[0..end], '-') orelse return null;
+    const end = std.mem.find(u8, rest, ".scope") orelse return null;
+    const dash = std.mem.findScalarLast(u8, rest[0..end], '-') orelse return null;
     return rest[0..dash];
 }
 
@@ -89,7 +89,7 @@ pub fn network(text: []const u8) [2]u64 {
     var sum = [2]u64{ 0, 0 };
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |l| {
-        const colon = std.mem.indexOfScalar(u8, l, ':') orelse continue;
+        const colon = std.mem.findScalar(u8, l, ':') orelse continue;
         const name = std.mem.trim(u8, l[0..colon], " ");
         const skip = for ([_][]const u8{ "lo", "tailscale", "veth", "docker", "podman", "br-", "virbr", "tun", "wg" }) |p| {
             if (std.mem.startsWith(u8, name, p)) break true;
@@ -106,7 +106,7 @@ pub fn network(text: []const u8) [2]u64 {
 
 pub fn wholeDisk(name: []const u8) bool {
     for ([_][]const u8{ "loop", "ram", "zram", "dm-", "md", "sr", "fd" }) |p| if (std.mem.startsWith(u8, name, p)) return false;
-    if (std.mem.startsWith(u8, name, "nvme") or std.mem.startsWith(u8, name, "mmcblk")) return std.mem.indexOfScalarPos(u8, name, 4, 'p') == null;
+    if (std.mem.startsWith(u8, name, "nvme") or std.mem.startsWith(u8, name, "mmcblk")) return std.mem.findScalarPos(u8, name, 4, 'p') == null;
     return !std.ascii.isDigit(name[name.len - 1]);
 }
 

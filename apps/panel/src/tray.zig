@@ -351,7 +351,7 @@ pub const Tray = struct {
                     while (n < max_items and self.sd.read_basic(reply, 's', @ptrCast(&s)) > 0) {
                         const full = std.mem.span(s.?);
                         var it: Item = .{};
-                        if (std.mem.indexOfScalar(u8, full, '/')) |slash| {
+                        if (std.mem.findScalar(u8, full, '/')) |slash| {
                             it.service.set(full[0..slash]);
                             it.path.set(full[slash..]);
                         } else {

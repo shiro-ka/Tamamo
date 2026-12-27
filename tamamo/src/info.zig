@@ -40,7 +40,7 @@ pub fn run(arena: Allocator, io: Io, out: *Io.Writer) !void {
         const count = deployment.layeredCount();
         if (count > 0) {
             const noun = if (count == 1) "package" else "packages";
-            try image.append(arena, .{ .label = "Added", .value = try std.fmt.allocPrint(arena, "{d} {s}", .{ count, noun }) });
+            try image.append(arena, .{ .label = "Added", .value = try arena.print("{d} {s}", .{ count, noun }) });
         }
         if (!deployment.isVerified()) {
             try image.append(arena, .{ .label = "Note", .value = "image signature is not verified" });
@@ -60,7 +60,7 @@ pub fn run(arena: Allocator, io: Io, out: *Io.Writer) !void {
 
 fn kernelValue(arena: Allocator) ![]const u8 {
     const uts = std.posix.uname();
-    return std.fmt.allocPrint(arena, "{s} {s}", .{
+    return arena.print("{s} {s}", .{
         std.mem.sliceTo(&uts.sysname, 0),
         std.mem.sliceTo(&uts.release, 0),
     });
@@ -73,7 +73,7 @@ fn uptimeValue(arena: Allocator, io: Io) ![]const u8 {
 }
 
 fn uptimeSeconds(proc_uptime: []const u8) !u64 {
-    const end = std.mem.indexOfScalar(u8, proc_uptime, '.') orelse return error.InvalidUptime;
+    const end = std.mem.findScalar(u8, proc_uptime, '.') orelse return error.InvalidUptime;
     return std.fmt.parseInt(u64, proc_uptime[0..end], 10);
 }
 
@@ -101,7 +101,7 @@ fn formatMemory(arena: Allocator, used_kib: u64, total_kib: u64) ![]const u8 {
     const used: f64 = @as(f64, @floatFromInt(used_kib)) / kib_per_gib;
     const total: f64 = @as(f64, @floatFromInt(total_kib)) / kib_per_gib;
     const percent = (used_kib * 100 + total_kib / 2) / total_kib;
-    return std.fmt.allocPrint(arena, "{d:.1} / {d:.1} GiB ({d}%)", .{ used, total, percent });
+    return arena.print("{d:.1} / {d:.1} GiB ({d}%)", .{ used, total, percent });
 }
 
 test meminfoKib {
@@ -150,7 +150,7 @@ test policyCoversTamamo {
 fn signatureHint(arena: Allocator, has_policy: bool, image_name: ?[]const u8) ![]const u8 {
     const name = image_name orelse return "run: rpm-ostree upgrade, then reboot";
     if (!has_policy) return "run: rpm-ostree upgrade, then reboot";
-    return std.fmt.allocPrint(arena, "run: rpm-ostree rebase ostree-image-signed:docker://{s}", .{name});
+    return arena.print("run: rpm-ostree rebase ostree-image-signed:docker://{s}", .{name});
 }
 
 test signatureHint {

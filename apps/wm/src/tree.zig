@@ -79,7 +79,7 @@ pub fn Tree(comptime T: type) type {
             }
 
             fn indexOf(g: *const Group, item: T) ?usize {
-                return std.mem.indexOfScalar(T, g.items.items, item);
+                return std.mem.findScalar(T, g.items.items, item);
             }
         };
 
@@ -502,7 +502,7 @@ pub fn Tree(comptime T: type) type {
             var from: i32 = 0;
             for (s.kids.items, 0..) |kid, i| {
                 before += kid.room;
-                const to: i32 = @intFromFloat(@round(before));
+                const to: i32 = @round(before);
                 const size = @max(1, to - from);
                 const at = from + gap * @as(i32, @intCast(i));
                 self.place(kid, if (s.axis == .row) .{ .x = r.x + at, .y = r.y, .w = size, .h = r.h } else .{ .x = r.x, .y = r.y + at, .w = r.w, .h = size }, gap);
@@ -531,7 +531,7 @@ pub fn Tree(comptime T: type) type {
             if (someBut(root, item) == null) return null;
             const r = self.whole;
             const far = [_]i32{ x - r.x, r.x + r.w - 1 - x, y - r.y, r.y + r.h - 1 - y };
-            const at = std.mem.indexOfMin(i32, &far);
+            const at = std.mem.findMin(i32, &far);
             if (far[at] >= reach) return null;
             const side = ([_]Dir{ .left, .right, .up, .down })[at];
             if (root.kind == .split and root.kind.split.axis == side.axis()) {
@@ -634,7 +634,7 @@ pub fn Tree(comptime T: type) type {
             var out: Self = .{ .gpa = self.gpa, .whole = self.whole, .needs = self.needs };
             errdefer out.deinit();
             if (shape == .main) {
-                const at = if (first) |f| std.mem.indexOfScalar(T, items, f) orelse 0 else 0;
+                const at = if (first) |f| std.mem.findScalar(T, items, f) orelse 0 else 0;
                 std.mem.rotate(T, items[0 .. at + 1], at);
                 try out.insert(items[0], null);
                 for (items[1..], 1..) |x, i| if (i == 1) try out.insertEdge(x, .right) else try out.insertBeside(x, items[i - 1], .down);

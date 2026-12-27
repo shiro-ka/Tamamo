@@ -285,7 +285,7 @@ fn drawJoined(id: u32, px: f32) ?Glyph {
     const font = find(l, 0x1F600) orelse return null;
     const unit = 1024.0;
     const wide = @min(16, 2 + text.len / 4);
-    const paper = Paper.init(l, @intFromFloat(@ceil(px * @as(f32, @floatFromInt(wide * 2)))), @intFromFloat(@ceil(px * 4))) orelse return null;
+    const paper = Paper.init(l, @intFromFloat(@ceil(px * @as(f32, @floatFromInt(wide * 2)))), @ceil(px * 4)) orelse return null;
     defer paper.deinit();
     const layout = p.layout(paper.cr) orelse return null;
     defer p.unref(layout);

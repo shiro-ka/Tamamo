@@ -13,7 +13,7 @@ pub fn mimeFromGlobs(globs: []const u8, file_name: []const u8) ?[]const u8 {
         const mime = fields.next() orelse continue;
         const glob = fields.next() orelse continue;
         const flags = fields.next() orelse "";
-        const case_sensitive = std.mem.indexOf(u8, flags, "cs") != null;
+        const case_sensitive = std.mem.find(u8, flags, "cs") != null;
         if (!globMatch(glob, file_name, case_sensitive)) continue;
         if (best == null or weight > best_weight or (weight == best_weight and glob.len > best_len)) {
             best = mime;
@@ -25,13 +25,13 @@ pub fn mimeFromGlobs(globs: []const u8, file_name: []const u8) ?[]const u8 {
 }
 
 fn globMatch(glob: []const u8, name: []const u8, case_sensitive: bool) bool {
-    if (glob.len > 1 and glob[0] == '*' and std.mem.indexOfAny(u8, glob[1..], "*?[") == null) {
+    if (glob.len > 1 and glob[0] == '*' and std.mem.findAny(u8, glob[1..], "*?[") == null) {
         const tail = glob[1..];
         if (name.len < tail.len) return false;
         const end = name[name.len - tail.len ..];
         return if (case_sensitive) std.mem.eql(u8, end, tail) else std.ascii.eqlIgnoreCase(end, tail);
     }
-    if (std.mem.indexOfAny(u8, glob, "*?[") != null) return false;
+    if (std.mem.findAny(u8, glob, "*?[") != null) return false;
     return if (case_sensitive) std.mem.eql(u8, glob, name) else std.ascii.eqlIgnoreCase(glob, name);
 }
 
@@ -63,15 +63,15 @@ fn contains(list: []const []const u8, item: []const u8) bool {
 
 pub fn mimeComment(xml: []const u8, lang: []const u8) ?[]const u8 {
     var short = lang;
-    if (std.mem.indexOfAny(u8, lang, "_.@")) |k| short = lang[0..k];
+    if (std.mem.findAny(u8, lang, "_.@")) |k| short = lang[0..k];
     var plain: ?[]const u8 = null;
     var rest = xml;
-    while (std.mem.indexOf(u8, rest, "<comment")) |start| {
+    while (std.mem.find(u8, rest, "<comment")) |start| {
         rest = rest[start + "<comment".len ..];
-        const close = std.mem.indexOfScalar(u8, rest, '>') orelse return plain;
+        const close = std.mem.findScalar(u8, rest, '>') orelse return plain;
         const attrs = rest[0..close];
         const body_start = close + 1;
-        const end = std.mem.indexOf(u8, rest[body_start..], "</comment>") orelse return plain;
+        const end = std.mem.find(u8, rest[body_start..], "</comment>") orelse return plain;
         const body = rest[body_start .. body_start + end];
         rest = rest[body_start + end ..];
         if (std.mem.trim(u8, attrs, " ").len == 0) {
@@ -80,7 +80,7 @@ pub fn mimeComment(xml: []const u8, lang: []const u8) ?[]const u8 {
         }
         var want_buf: [40]u8 = undefined;
         const want = std.fmt.bufPrint(&want_buf, "xml:lang=\"{s}\"", .{short}) catch continue;
-        if (short.len > 0 and std.mem.indexOf(u8, attrs, want) != null) return body;
+        if (short.len > 0 and std.mem.find(u8, attrs, want) != null) return body;
     }
     return plain;
 }

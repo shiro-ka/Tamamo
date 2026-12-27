@@ -7,7 +7,7 @@ pub fn main(init: std.process.Init, id: [:0]const u8) !u8 {
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, id);
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     const session = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
-    if (std.mem.indexOf(u8, session, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
+    if (std.mem.find(u8, session, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
     return dvui.App.main(init);
 }
 

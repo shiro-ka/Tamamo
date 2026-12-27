@@ -326,7 +326,7 @@ fn build(c: *Copier, src: Dir, name: []const u8, dst: Dir) ![]const u8 {
     var k: usize = 1;
     while (k < 1000) : (k += 1) {
         const base = cutName(std.fs.path.basename(name), 240);
-        const part = if (k == 1) try std.fmt.allocPrint(c.arena, "{s}.part", .{base}) else try std.fmt.allocPrint(c.arena, "{s}.part{d}", .{ base, k });
+        const part = if (k == 1) try c.arena.print("{s}.part", .{base}) else try c.arena.print("{s}.part{d}", .{ base, k });
         if (fileops.exists(c.io, dst, part)) continue;
         c.one(src, name, dst, part, name, part, 0) catch |err| {
             if (err == error.PathAlreadyExists) continue;

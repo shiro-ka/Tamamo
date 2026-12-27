@@ -213,7 +213,7 @@ fn keepOld(arena: std.mem.Allocator, io: std.Io, file: []const u8, comptime end:
     const text = try cwd.readFileAlloc(io, file, arena, .limited(16 << 20));
     var k: usize = 1;
     while (k < 100) : (k += 1) {
-        const name = if (k == 1) try std.fmt.allocPrint(arena, "{s}." ++ end, .{file}) else try std.fmt.allocPrint(arena, "{s}." ++ end ++ "{d}", .{ file, k });
+        const name = if (k == 1) try arena.print("{s}." ++ end, .{file}) else try arena.print("{s}." ++ end ++ "{d}", .{ file, k });
         var to = cwd.createFile(io, name, .{ .exclusive = true }) catch |err| {
             if (err == error.PathAlreadyExists) continue;
             return err;
@@ -335,7 +335,7 @@ test "saving keeps a file that could not be read" {
     for ([_][]const u8{ "", "2" }) |n| {
         try tmp.dir.writeFile(io, .{ .sub_path = "deep/x.zon", .data = "mine {" });
         try write(Sample, a, io, file, .{});
-        const kept = try std.fmt.allocPrint(a, "deep/x.zon.bad{s}", .{n});
+        const kept = try a.print("deep/x.zon.bad{s}", .{n});
         try t.expectEqualStrings("mine {", try tmp.dir.readFileAlloc(io, kept, a, .limited(100)));
         try t.expectEqual(State.ok, read(Sample, a, io, file, .{}).state);
     }

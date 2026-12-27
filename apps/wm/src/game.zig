@@ -56,14 +56,14 @@ fn startedBySteam(env: []const u8) bool {
 
 fn flatpakOf(group: []const u8) ?[]const u8 {
     const key = "app-flatpak-";
-    const from = (std.mem.lastIndexOf(u8, group, key) orelse return null) + key.len;
-    const end = std.mem.indexOfPos(u8, group, from, ".scope") orelse return null;
-    const dash = std.mem.lastIndexOfScalar(u8, group[from..end], '-') orelse return null;
+    const from = (std.mem.findLast(u8, group, key) orelse return null) + key.len;
+    const end = std.mem.findPos(u8, group, from, ".scope") orelse return null;
+    const dash = std.mem.findScalarLast(u8, group[from..end], '-') orelse return null;
     return group[from..][0..dash];
 }
 
 fn listedAsGame(gpa: std.mem.Allocator, io: std.Io, id: []const u8) bool {
-    if (id.len == 0 or std.mem.indexOfScalar(u8, id, '/') != null) return false;
+    if (id.len == 0 or std.mem.findScalar(u8, id, '/') != null) return false;
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (std.c.getenv("XDG_DATA_HOME")) |home| {
         if (inEntry(gpa, io, std.fmt.bufPrint(&buf, "{s}/applications/{s}.desktop", .{ home, id }) catch return false)) |is| return is;

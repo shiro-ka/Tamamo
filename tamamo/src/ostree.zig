@@ -24,7 +24,7 @@ pub const Deployment = struct {
 
     pub fn imageName(self: Deployment) ?[]const u8 {
         const reference = self.@"container-image-reference";
-        const colon = std.mem.indexOfScalar(u8, reference, ':') orelse return null;
+        const colon = std.mem.findScalar(u8, reference, ':') orelse return null;
         const rest = reference[colon + 1 ..];
         return std.mem.cutPrefix(u8, rest, "docker://") orelse rest;
     }
@@ -52,7 +52,7 @@ fn parseDeployments(arena: Allocator, json: []const u8) ![]const Deployment {
 }
 
 pub fn osRelease(arena: Allocator, io: Io, deployment: Deployment) ![]const u8 {
-    const path = try std.fmt.allocPrint(arena, "/ostree/deploy/{s}/deploy/{s}.{d}/usr/lib/os-release", .{
+    const path = try arena.print("/ostree/deploy/{s}/deploy/{s}.{d}/usr/lib/os-release", .{
         deployment.osname,
         deployment.checksum,
         deployment.serial,

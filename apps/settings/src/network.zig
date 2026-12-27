@@ -226,7 +226,7 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
         var box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
         defer box.deinit();
         dvui.labelNoFmt(@src(), s.ssid, .{}, .{ .padding = .{} });
-        const about = std.fmt.allocPrint(a, "{s}電波 {d} %・{s}", .{ if (trying) "つないでいます・" else if (s.active) "つながっています・" else "", s.signal, if (open) "パスワードなし" else s.security }) catch return;
+        const about = a.print("{s}電波 {d} %・{s}", .{ if (trying) "つないでいます・" else if (s.active) "つながっています・" else "", s.signal, if (open) "パスワードなし" else s.security }) catch return;
         dvui.labelNoFmt(@src(), about, .{}, .{ .padding = .{ .y = 3 }, .font = ui.fine() });
         if (s.active) dvui.labelNoFmt(@src(), address(a, device), .{}, .{ .padding = .{ .y = 3 }, .font = ui.fine() });
     }
@@ -244,7 +244,7 @@ fn spot(a: std.mem.Allocator, s: Spot, device: []const u8, idx: usize) void {
     };
     const typed = te.getText();
     if (go and typed.len > 0) {
-        const input = std.fmt.allocPrint(a, "{s}\n", .{typed}) catch return;
+        const input = a.print("{s}\n", .{typed}) catch return;
         run.steps(&.{.{
             .argv = &.{ "env", "LC_ALL=C.UTF-8", "nmcli", "--ask", "device", "wifi", "connect", s.ssid },
             .input = input,

@@ -59,7 +59,7 @@ pub const langs = [_]Lang{
 fn listed(list: []const u8, word: []const u8) bool {
     if (word.len == 0 or list.len == 0) return false;
     var from: usize = 0;
-    while (std.mem.indexOfPos(u8, list, from, word)) |i| : (from = i + 1) {
+    while (std.mem.findPos(u8, list, from, word)) |i| : (from = i + 1) {
         if (i > 0 and list[i - 1] == ' ' and i + word.len < list.len and list[i + word.len] == ' ') return true;
     }
     return false;
@@ -115,7 +115,7 @@ fn code(l: *const Lang, line: []const u8, from: usize, before: State, pen: Pen) 
     var state = before;
     if (state == in_block) {
         const end = l.block.?[1];
-        const at = std.mem.indexOfPos(u8, line, i, end) orelse {
+        const at = std.mem.findPos(u8, line, i, end) orelse {
             pen.mark(i, line.len, .comment);
             return in_block;
         };
@@ -133,7 +133,7 @@ fn code(l: *const Lang, line: []const u8, from: usize, before: State, pen: Pen) 
             return 0;
         };
         if (l.block) |b| if (std.mem.startsWith(u8, line[i..], b[0])) {
-            const at = std.mem.indexOfPos(u8, line, i + b[0].len, b[1]) orelse {
+            const at = std.mem.findPos(u8, line, i + b[0].len, b[1]) orelse {
                 pen.mark(i, line.len, .comment);
                 return in_block;
             };
@@ -154,7 +154,7 @@ fn code(l: *const Lang, line: []const u8, from: usize, before: State, pen: Pen) 
             i = closeMulti(l, line, i + open, in_multi + @as(State, @intCast(k)), pen) orelse return in_multi + @as(State, @intCast(k));
             continue;
         }
-        if (std.mem.indexOfScalar(u8, l.quotes, c) != null) {
+        if (std.mem.findScalar(u8, l.quotes, c) != null) {
             const end = quoted(line, i);
             var next = end;
             while (next < line.len and line[next] == ' ') next += 1;
@@ -169,10 +169,10 @@ fn code(l: *const Lang, line: []const u8, from: usize, before: State, pen: Pen) 
             pen.mark(start, i, .number);
             continue;
         }
-        if (std.mem.indexOfScalar(u8, l.marks, c) != null and i + 1 < line.len and (isWord(line[i + 1]) or c == '$' and line[i + 1] == '{')) {
+        if (std.mem.findScalar(u8, l.marks, c) != null and i + 1 < line.len and (isWord(line[i + 1]) or c == '$' and line[i + 1] == '{')) {
             const start = i;
             i += 1;
-            if (line[i] == '{') i = (std.mem.indexOfScalarPos(u8, line, i, '}') orelse line.len - 1) + 1 else while (i < line.len and (isWord(line[i]) or l.dash and c != '$' and line[i] == '-')) i += 1;
+            if (line[i] == '{') i = (std.mem.findScalarPos(u8, line, i, '}') orelse line.len - 1) + 1 else while (i < line.len and (isWord(line[i]) or l.dash and c != '$' and line[i] == '-')) i += 1;
             pen.mark(start, i, if (c == '$') .type else .keyword);
             continue;
         }
@@ -250,7 +250,7 @@ fn markdown(line: []const u8, before: State, pen: Pen) State {
         return if ((before == in_block) != fence) in_block else 0;
     }
     if (text.len > 0 and text[0] == '#') {
-        const n = std.mem.indexOfNone(u8, text, "#") orelse text.len;
+        const n = std.mem.findNone(u8, text, "#") orelse text.len;
         if (n <= 6 and (n == text.len or text[n] == ' ')) {
             pen.mark(0, line.len, .heading);
             return 0;
@@ -261,7 +261,7 @@ fn markdown(line: []const u8, before: State, pen: Pen) State {
         return 0;
     }
     var i: usize = line.len - text.len;
-    if (text.len > 1 and std.mem.indexOfScalar(u8, "-*+", text[0]) != null and text[1] == ' ') {
+    if (text.len > 1 and std.mem.findScalar(u8, "-*+", text[0]) != null and text[1] == ' ') {
         pen.mark(i, i + 1, .keyword);
         i += 1;
     }
@@ -272,24 +272,24 @@ fn markdown(line: []const u8, before: State, pen: Pen) State {
             continue;
         }
         if (c == '`') {
-            const end = (std.mem.indexOfScalarPos(u8, line, i + 1, '`') orelse line.len - 1) + 1;
+            const end = (std.mem.findScalarPos(u8, line, i + 1, '`') orelse line.len - 1) + 1;
             pen.mark(i, end, .string);
             i = end;
             continue;
         }
-        if (std.mem.startsWith(u8, line[i..], "**")) if (std.mem.indexOfPos(u8, line, i + 2, "**")) |at| {
+        if (std.mem.startsWith(u8, line[i..], "**")) if (std.mem.findPos(u8, line, i + 2, "**")) |at| {
             pen.mark(i, at + 2, .type);
             i = at + 2;
             continue;
         };
-        if (c == '[') if (std.mem.indexOfPos(u8, line, i, "](")) |mid| if (std.mem.indexOfScalarPos(u8, line, mid, ')')) |end| {
+        if (c == '[') if (std.mem.findPos(u8, line, i, "](")) |mid| if (std.mem.findScalarPos(u8, line, mid, ')')) |end| {
             pen.mark(i, mid + 1, .call);
             pen.mark(mid + 1, end + 1, .comment);
             i = end + 1;
             continue;
         };
         if (std.mem.startsWith(u8, line[i..], "https://") or std.mem.startsWith(u8, line[i..], "http://")) {
-            const end = std.mem.indexOfAnyPos(u8, line, i, " \t)>") orelse line.len;
+            const end = std.mem.findAnyPos(u8, line, i, " \t)>") orelse line.len;
             pen.mark(i, end, .call);
             i = end;
             continue;
@@ -304,7 +304,7 @@ fn markup(l: *const Lang, line: []const u8, before: State, pen: Pen) State {
     var state = before;
     while (i < line.len) {
         if (state == in_block) {
-            const at = std.mem.indexOfPos(u8, line, i, l.block.?[1]) orelse {
+            const at = std.mem.findPos(u8, line, i, l.block.?[1]) orelse {
                 pen.mark(i, line.len, .comment);
                 return in_block;
             };
@@ -318,7 +318,7 @@ fn markup(l: *const Lang, line: []const u8, before: State, pen: Pen) State {
                 state = 0;
                 i += 1;
             } else if (c == '"' or c == '\'') {
-                const end = (std.mem.indexOfScalarPos(u8, line, i + 1, c) orelse line.len - 1) + 1;
+                const end = (std.mem.findScalarPos(u8, line, i + 1, c) orelse line.len - 1) + 1;
                 pen.mark(i, end, .string);
                 i = end;
             } else if (isWord(c)) {
@@ -328,14 +328,14 @@ fn markup(l: *const Lang, line: []const u8, before: State, pen: Pen) State {
             } else i += 1;
         } else if (std.mem.startsWith(u8, line[i..], l.block.?[0])) {
             state = in_block;
-        } else if (line[i] == '<' and i + 1 < line.len and (std.ascii.isAlphabetic(line[i + 1]) or std.mem.indexOfScalar(u8, "/!?", line[i + 1]) != null)) {
+        } else if (line[i] == '<' and i + 1 < line.len and (std.ascii.isAlphabetic(line[i + 1]) or std.mem.findScalar(u8, "/!?", line[i + 1]) != null)) {
             const start = i;
             i += 2;
             while (i < line.len and (isWord(line[i]) or line[i] == '-' or line[i] == ':')) i += 1;
             pen.mark(start, i, .keyword);
             state = in_tag;
         } else if (line[i] == '&') {
-            const end = std.mem.indexOfScalarPos(u8, line, i, ';') orelse i;
+            const end = std.mem.findScalarPos(u8, line, i, ';') orelse i;
             if (end > i and end - i < 12) pen.mark(i, end + 1, .number);
             i = @max(end, i) + 1;
         } else i += 1;
@@ -360,9 +360,9 @@ fn table(l: *const Lang, line: []const u8, before: State, pen: Pen) State {
         pen.mark(i, i + 1, .keyword);
         i += 2;
     };
-    if (std.mem.indexOfScalarPos(u8, line, i, l.between)) |at| {
+    if (std.mem.findScalarPos(u8, line, i, l.between)) |at| {
         const key = line[i..at];
-        const ok = std.mem.indexOfAny(u8, key, "\"'{#") == null and (l.between == '=' or at + 1 == line.len or line[at + 1] == ' ');
+        const ok = std.mem.findAny(u8, key, "\"'{#") == null and (l.between == '=' or at + 1 == line.len or line[at + 1] == ' ');
         if (ok) {
             pen.mark(i, at, .call);
             i = at + 1;

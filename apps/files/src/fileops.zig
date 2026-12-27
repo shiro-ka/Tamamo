@@ -16,7 +16,7 @@ pub const Progress = struct {
 pub fn validName(name: []const u8) bool {
     if (name.len == 0 or name.len > 255) return false;
     if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
-    return std.mem.indexOfAny(u8, name, "/\x00") == null;
+    return std.mem.findAny(u8, name, "/\x00") == null;
 }
 
 pub fn exists(io: Io, dir: Dir, name: []const u8) bool {
@@ -73,7 +73,7 @@ fn viaPart(io: Io, dir: Dir, old: []const u8, new: []const u8) !void {
 
 pub fn splitExt(name: []const u8, is_dir: bool) struct { []const u8, []const u8 } {
     if (is_dir) return .{ name, "" };
-    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return .{ name, "" };
+    const dot = std.mem.findScalarLast(u8, name, '.') orelse return .{ name, "" };
     if (dot == 0) return .{ name, "" };
     return .{ name[0..dot], name[dot..] };
 }
@@ -84,9 +84,9 @@ pub fn freeName(gpa: std.mem.Allocator, io: Io, dir: Dir, name: []const u8, is_d
     var k: usize = 1;
     while (k < 10000) : (k += 1) {
         const candidate = if (k == 1)
-            try std.fmt.allocPrint(gpa, "{s} (コピー){s}", .{ stem, ext })
+            try gpa.print("{s} (コピー){s}", .{ stem, ext })
         else
-            try std.fmt.allocPrint(gpa, "{s} (コピー {d}){s}", .{ stem, k, ext });
+            try gpa.print("{s} (コピー {d}){s}", .{ stem, k, ext });
         if (!exists(io, dir, candidate)) return candidate;
         gpa.free(candidate);
     }
@@ -181,9 +181,9 @@ pub fn trash(gpa: std.mem.Allocator, io: Io, dir: Dir, dir_path: []const u8, nam
     var k: usize = 1;
     while (k < 10000) : (k += 1) {
         const short = transfer.cutName(name, 255 - ".trashinfo".len - 6);
-        const trash_name = if (k == 1) try gpa.dupe(u8, short) else try std.fmt.allocPrint(gpa, "{s}.{d}", .{ short, k });
+        const trash_name = if (k == 1) try gpa.dupe(u8, short) else try gpa.print("{s}.{d}", .{ short, k });
         defer gpa.free(trash_name);
-        const info_name = try std.fmt.allocPrint(gpa, "{s}.trashinfo", .{trash_name});
+        const info_name = try gpa.print("{s}.trashinfo", .{trash_name});
         defer gpa.free(info_name);
         if (exists(io, files, trash_name)) continue;
         var f = info.createFile(io, info_name, .{ .exclusive = true }) catch |err| switch (err) {
@@ -237,7 +237,7 @@ pub fn percentDecode(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
 }
 
 fn infoName(gpa: std.mem.Allocator, name: []const u8) ![]u8 {
-    return std.fmt.allocPrint(gpa, "{s}.trashinfo", .{name});
+    return gpa.print("{s}.trashinfo", .{name});
 }
 
 fn readInfo(gpa: std.mem.Allocator, io: Io, info: Dir, name: []const u8, orig_path: *[]u8, date: *[]u8) !void {
@@ -437,7 +437,7 @@ pub fn topTrash(gpa: std.mem.Allocator, io: Io, top: []const u8, uid: u32, creat
             gpa.free(path);
         }
     } else |_| {}
-    const own_name = try std.fmt.allocPrint(gpa, ".Trash-{d}", .{uid});
+    const own_name = try gpa.print(".Trash-{d}", .{uid});
     defer gpa.free(own_name);
     const own = try std.fs.path.join(gpa, &.{ top, own_name });
     errdefer gpa.free(own);
@@ -478,7 +478,7 @@ pub fn diskMounts(gpa: std.mem.Allocator, io: Io) ![][]u8 {
     const disk_types = [_][]const u8{ "ext2", "ext3", "ext4", "btrfs", "xfs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "f2fs", "bcachefs", "zfs", "tmpfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "9p", "virtiofs" };
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        const sep = std.mem.indexOf(u8, line, " - ") orelse continue;
+        const sep = std.mem.find(u8, line, " - ") orelse continue;
         var head = std.mem.tokenizeScalar(u8, line[0..sep], ' ');
         var i: usize = 0;
         var mount_point: []const u8 = "";
@@ -646,7 +646,7 @@ test "ゴミ箱の一覧と元に戻す・完全に消す" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const gpa = testing.allocator;
-    const base = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    const base = try gpa.print(".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer gpa.free(base);
     try tmp.dir.createDirPath(testing.io, "home/sub");
     try writeTestFile(tmp.dir, "home/sub/メモ 1.txt", "x");
@@ -658,9 +658,9 @@ test "ゴミ箱の一覧と元に戻す・完全に消す" {
     defer sub.close(testing.io);
     var home = try tmp.dir.openDir(testing.io, "home", .{});
     defer home.close(testing.io);
-    const sub_path = try std.fmt.allocPrint(gpa, "{s}/home/sub", .{base});
+    const sub_path = try gpa.print("{s}/home/sub", .{base});
     defer gpa.free(sub_path);
-    const home_path = try std.fmt.allocPrint(gpa, "{s}/home", .{base});
+    const home_path = try gpa.print("{s}/home", .{base});
     defer gpa.free(home_path);
 
     try trash(gpa, testing.io, sub, sub_path, "メモ 1.txt", trash_dir, null, "2026-12-08T10:00:00");
@@ -731,7 +731,7 @@ test "ドライブのゴミ箱は元の場所をドライブからの相対で�
     try trash(gpa, testing.io, tmp.dir, "/run/media/u/USB/写真", "a.txt", trash_dir, "/run/media/u/USB", "2026-12-08T10:00:00");
     const info = try trash_dir.readFileAlloc(testing.io, "info/a.txt.trashinfo", gpa, .limited(1 << 16));
     defer gpa.free(info);
-    try testing.expect(std.mem.indexOf(u8, info, "Path=%E5%86%99%E7%9C%9F/a.txt\n") != null);
+    try testing.expect(std.mem.find(u8, info, "Path=%E5%86%99%E7%9C%9F/a.txt\n") != null);
     const items = try listTrash(gpa, testing.io, trash_dir, "/run/media/u/USB");
     defer {
         for (items) |item| item.deinit(gpa);
@@ -744,7 +744,7 @@ test "外付けのゴミ箱に書かれた、ドライブの外の場所へは�
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const rel = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/usb", .{&tmp.sub_path});
+    const rel = try gpa.print(".zig-cache/tmp/{s}/usb", .{&tmp.sub_path});
     defer gpa.free(rel);
     try tmp.dir.createDirPath(testing.io, "usb/.Trash-1000/files");
     try tmp.dir.createDirPath(testing.io, "usb/.Trash-1000/info");
@@ -756,7 +756,7 @@ test "外付けのゴミ箱に書かれた、ドライブの外の場所へは�
     try tmp.dir.symLink(testing.io, "dir", "usb/in", .{});
     var trash_dir = try tmp.dir.openDir(testing.io, "usb/.Trash-1000", .{});
     defer trash_dir.close(testing.io);
-    const inside = try std.fmt.allocPrint(gpa, "{s}/dir/f", .{top});
+    const inside = try gpa.print("{s}/dir/f", .{top});
     defer gpa.free(inside);
     const cases = [_]struct { []const u8, []const u8, bool }{
         .{ "a", "../home/a", false },
@@ -772,7 +772,7 @@ test "外付けのゴミ箱に書かれた、ドライブの外の場所へは�
     for (cases) |case| {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         try writeTestFile(trash_dir, try std.fmt.bufPrint(&buf, "files/{s}", .{case[0]}), case[0]);
-        const text = try std.fmt.allocPrint(gpa, "[Trash Info]\nPath={s}\nDeletionDate=2026-12-25T00:00:00\n", .{case[1]});
+        const text = try gpa.print("[Trash Info]\nPath={s}\nDeletionDate=2026-12-25T00:00:00\n", .{case[1]});
         defer gpa.free(text);
         try writeTestFile(trash_dir, try std.fmt.bufPrint(&buf, "info/{s}.trashinfo", .{case[0]}), text);
     }

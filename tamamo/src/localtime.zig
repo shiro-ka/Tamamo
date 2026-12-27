@@ -32,7 +32,7 @@ pub fn format(arena: Allocator, unix: i64, utc_offset: i32) ![]const u8 {
     const year_day = seconds.getEpochDay().calculateYearDay();
     const month_day = year_day.calculateMonthDay();
     const day_seconds = seconds.getDaySeconds();
-    return std.fmt.allocPrint(arena, "{d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{
+    return arena.print("{d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{
         year_day.year,
         month_day.month.numeric(),
         month_day.day_index + 1,

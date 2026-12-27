@@ -310,7 +310,7 @@ fn slow() void {
     if (!stuck) return;
     var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .gravity_y = 1, .padding = .{ .x = 2, .w = 2, .y = 6 } });
     defer row.deinit();
-    const text = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s} が終わりません。保存するか聞いているかもしれません", .{asked_label[0..asked_len]}) catch "";
+    const text = dvui.currentWindow().arena().print("{s} が終わりません。保存するか聞いているかもしれません", .{asked_label[0..asked_len]}) catch "";
     dvui.labelNoFmt(@src(), text, .{}, .{ .margin = .all(4) });
     var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer group.deinit();
@@ -332,9 +332,9 @@ fn armed() bool {
 
 const num_w = 92;
 
-fn head(src: std.builtin.SourceLocation, text: []const u8, s: Sort, opts: dvui.Options) void {
+fn head(src: std.lang.SourceLocation, text: []const u8, s: Sort, opts: dvui.Options) void {
     const mark = if (sort != s) "" else if (up) " ▲" else " ▼";
-    const label = std.fmt.allocPrint(dvui.currentWindow().arena(), "{s}{s}", .{ text, mark }) catch text;
+    const label = dvui.currentWindow().arena().print("{s}{s}", .{ text, mark }) catch text;
     if (!dvui.button(src, label, .{ .draw_focus = false }, opts.override(.{ .font = ui.small(), .background = false, .margin = .{}, .padding = .{ .x = 6, .y = 4, .w = 6, .h = 4 } }))) return;
     if (sort == s) up = !up else {
         sort = s;
@@ -402,9 +402,9 @@ fn drawRow(r: Row, i: usize, h: f32, w: f32) void {
     dvui.labelNoFmt(@src(), if (cpu < 0.05) "0 %" else std.fmt.bufPrint(&b, "{d:.1} %", .{cpu}) catch "", .{ .align_x = 1 }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = num_w }, .padding = .{}, .color_text = if (heavy) .{ .color = theme.accent } else null });
     const arena_f = dvui.currentWindow().arena();
     const text = if (r.member != null)
-        std.fmt.allocPrint(arena_f, "{d}  {s}", .{ it.pid, if (it.command.len > 0) it.command else it.name }) catch it.name
+        arena_f.print("{d}  {s}", .{ it.pid, if (it.command.len > 0) it.command else it.name }) catch it.name
     else if (many)
-        std.fmt.allocPrint(arena_f, "{s}  ({d})", .{ labelOf(g), g.members.items.len }) catch g.label
+        arena_f.print("{s}  ({d})", .{ labelOf(g), g.members.items.len }) catch g.label
     else
         labelOf(g);
     const room = @max(40, w - 2 * num_w - 60);

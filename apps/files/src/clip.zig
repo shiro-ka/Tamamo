@@ -70,11 +70,11 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) ![][]u8 {
         const scheme = "file://";
         if (!std.ascii.startsWithIgnoreCase(line, scheme)) continue;
         const rest = line[scheme.len..];
-        const slash = std.mem.indexOfScalar(u8, rest, '/') orelse continue;
+        const slash = std.mem.findScalar(u8, rest, '/') orelse continue;
         if (slash != 0 and !std.mem.eql(u8, rest[0..slash], "localhost")) continue;
         const path = try percentDecode(gpa, rest[slash..]);
         const trimmed = std.mem.trimEnd(u8, path, "/");
-        if (trimmed.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) {
+        if (trimmed.len == 0 or std.mem.findScalar(u8, path, 0) != null) {
             gpa.free(path);
             continue;
         }

@@ -154,7 +154,7 @@ fn openPath(p: []const u8) void {
     clearDoc();
     state = .loading;
     eng.open(own, null, is_pdf) catch {};
-    const title = std.fmt.allocPrintSentinel(gpa, "{s}", .{std.fs.path.basename(own)}, 0) catch return;
+    const title = gpa.printSentinel("{s}", .{std.fs.path.basename(own)}, 0) catch return;
     defer gpa.free(title);
     var n: c_int = 0;
     const list = sdl.SDL_GetWindows(&n) orelse return;
@@ -471,7 +471,7 @@ fn frame() !dvui.App.Result {
     return if (closing) .close else keys();
 }
 
-fn icon(src: std.builtin.SourceLocation, name: []const u8, svg: []const u8) bool {
+fn icon(src: std.lang.SourceLocation, name: []const u8, svg: []const u8) bool {
     return letGo(dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(18), .padding = .all(tamamo_theme.current.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(tamamo_theme.current.radius.part) }));
 }
 

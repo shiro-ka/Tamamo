@@ -70,7 +70,7 @@ pub fn find(text: []const u8, name: []const u8) Choice {
             continue;
         }
         if (!on) continue;
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
         const key = std.mem.trim(u8, line[0..eq], " ");
         const value = std.mem.trim(u8, line[eq + 1 ..], " ");
         const is = struct {

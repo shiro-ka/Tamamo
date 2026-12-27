@@ -113,7 +113,7 @@ pub const Buffer = struct {
 
     pub fn replace(self: *Buffer, at: usize, del: usize, ins: []const u8, before: Mark, after: Mark, join: bool) !void {
         if (del == 0 and ins.len == 0) return;
-        const typed = join and std.mem.indexOfScalar(u8, ins, '\n') == null;
+        const typed = join and std.mem.findScalar(u8, ins, '\n') == null;
         if (typed and self.joinable and self.done.items.len > 0 and self.saved != self.done.items.len) {
             const e = &self.done.items[self.done.items.len - 1];
             if (del == 0 and e.at + e.added.len == at and e.removed.len == 0) {

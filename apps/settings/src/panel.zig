@@ -85,7 +85,7 @@ fn hex(buf: *[9]u8, hsv: dvui.Color.HSV) []const u8 {
 }
 
 fn u16Of(v: f32) u16 {
-    return @intFromFloat(@round(@max(0, v)));
+    return @round(@max(0, v));
 }
 
 fn toSettings() config.Settings {
@@ -100,7 +100,7 @@ fn toSettings() config.Settings {
     out.radius = u16Of(radius);
     out.plate_gap = u16Of(plate_gap);
     out.opacity = @round(opacity) / 100;
-    out.hover_delay_ms = @intFromFloat(@round(@max(0, hover_delay)));
+    out.hover_delay_ms = @round(@max(0, hover_delay));
     out.preview_size = u16Of(preview_size);
     out.side = @fromBackingInt(@intCast(side));
     out.indicator = @fromBackingInt(@intCast(indicator));

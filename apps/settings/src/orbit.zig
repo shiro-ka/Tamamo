@@ -105,8 +105,8 @@ fn onArcs(a: f32, r: f32, arcs: []const Arc) f32 {
 
 fn mix(comptime rgb: u24, a: f32) u32 {
     const c = [3]f32{ rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff };
-    var out: u32 = @as(u32, @intFromFloat(@round(a * 255))) << 24;
-    for (c, 0..) |v, i| out |= @as(u32, @intFromFloat(@round(v * a))) << @intCast(16 - 8 * i);
+    var out: u32 = @as(u32, @round(a * 255)) << 24;
+    for (c, 0..) |v, i| out |= @as(u32, @round(v * a)) << @intCast(16 - 8 * i);
     return out;
 }
 

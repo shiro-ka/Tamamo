@@ -48,9 +48,9 @@ pub fn formatDuration(arena: Allocator, seconds: u64) ![]const u8 {
     const hours = seconds % std.time.s_per_day / std.time.s_per_hour;
     const minutes = seconds % std.time.s_per_hour / std.time.s_per_min;
 
-    if (days > 0) return std.fmt.allocPrint(arena, "{d}d, {d}h {d}m", .{ days, hours, minutes });
-    if (hours > 0) return std.fmt.allocPrint(arena, "{d}h {d}m", .{ hours, minutes });
-    return std.fmt.allocPrint(arena, "{d}m", .{minutes});
+    if (days > 0) return arena.print("{d}d, {d}h {d}m", .{ days, hours, minutes });
+    if (hours > 0) return arena.print("{d}h {d}m", .{ hours, minutes });
+    return arena.print("{d}m", .{minutes});
 }
 
 test formatDuration {
@@ -66,10 +66,10 @@ test formatDuration {
 
 pub fn timeValue(arena: Allocator, tz: std.tz.Tz, timestamp: i64, note: []const u8) ![]const u8 {
     const when = try localtime.format(arena, timestamp, localtime.offsetAt(tz, timestamp));
-    return std.fmt.allocPrint(arena, "{s} ({s})", .{ when, note });
+    return arena.print("{s} ({s})", .{ when, note });
 }
 
 pub fn agoText(arena: Allocator, timestamp: i64, now: i64) ![]const u8 {
     const elapsed = try formatDuration(arena, @intCast(@max(now - timestamp, 0)));
-    return std.fmt.allocPrint(arena, "{s} ago", .{elapsed});
+    return arena.print("{s} ago", .{elapsed});
 }

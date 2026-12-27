@@ -166,8 +166,8 @@ test "color" {
 test "render skips defaults" {
     const text = render(std.testing.allocator, .{ .side = .left, .size = 40 }).?;
     defer std.testing.allocator.free(text);
-    try std.testing.expect(std.mem.indexOf(u8, text, ".side = .left") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "icon_size") == null);
+    try std.testing.expect(std.mem.find(u8, text, ".side = .left") != null);
+    try std.testing.expect(std.mem.find(u8, text, "icon_size") == null);
 }
 
 test "an older file keeps its parts" {

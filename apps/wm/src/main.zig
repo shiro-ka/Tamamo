@@ -774,7 +774,7 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
             const busy = for (seats.items) |s| {
                 if (s.op != null) break true;
             } else false;
-            if (!busy or std.mem.indexOf(u8, server.last.items, "\ntabs\t") != null) publish() catch |err| std.log.err("publish: {}", .{err});
+            if (!busy or std.mem.find(u8, server.last.items, "\ntabs\t") != null) publish() catch |err| std.log.err("publish: {}", .{err});
         },
         .session_locked => {
             locked = true;
@@ -1184,7 +1184,7 @@ fn keyOf(w: *Window) ?skin.Key {
     const x1 = @min(w.top[0] + w.top[2], o.rect.x + o.rect.w);
     const y = w.top[1] + 1;
     if (x1 - x0 < 40 or y < o.rect.y or y >= o.rect.y + o.rect.h) return null;
-    const me = std.mem.indexOfScalar(*Window, w.space.stack.items, w) orelse return null;
+    const me = std.mem.findScalar(*Window, w.space.stack.items, w) orelse return null;
     for (w.space.stack.items, 0..) |other, i| {
         if (other == w or !other.visible or other.minimized) continue;
         if (!held(other) and !skin.above(lies(other), i, lies(w), me)) continue;
@@ -1795,7 +1795,7 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
             }
             if (s.on_bar) |w| return pressBar(s, w);
             const g = s.over orelse return;
-            if (std.mem.indexOfScalar(*Window, windows.items, g.win) == null) return;
+            if (std.mem.findScalar(*Window, windows.items, g.win) == null) return;
             const n = g.win.space.tiles.edge(g.win, g.side) orelse return;
             if (!mayStart(s)) return;
             s.op = .{ .kind = .resize, .win = g.win, .start = g.win.rect, .from = s.pointer, .side = .{ g.side, g.side }, .gap = true, .born = nowNs() };
@@ -2023,7 +2023,7 @@ fn sameDisplay(proc: std.Io.Dir, pid: []const u8) bool {
         const mine = std.mem.span(std.c.getenv(key) orelse return false);
         var it = std.mem.splitScalar(u8, env, 0);
         while (it.next()) |line| {
-            const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+            const eq = std.mem.findScalar(u8, line, '=') orelse continue;
             if (std.mem.eql(u8, line[0..eq], std.mem.span(key)) and std.mem.eql(u8, line[eq + 1 ..], mine)) break;
         } else return false;
     }

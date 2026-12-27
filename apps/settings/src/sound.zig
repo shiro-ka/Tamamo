@@ -84,9 +84,9 @@ const Kind = enum(u8) {
 fn send(h: Held) void {
     const a = dvui.currentWindow().arena();
     const kind: Kind = @fromBackingInt(@intCast(h.kind));
-    const verb = std.fmt.allocPrint(a, "set-{s}-volume", .{kind.word()}) catch return;
-    const id = std.fmt.allocPrint(a, "{d}", .{h.id}) catch return;
-    const level = std.fmt.allocPrint(a, "{d:.0}%", .{h.value * 100}) catch return;
+    const verb = a.print("set-{s}-volume", .{kind.word()}) catch return;
+    const id = a.print("{d}", .{h.id}) catch return;
+    const level = a.print("{d:.0}%", .{h.value * 100}) catch return;
     run.act(&.{ "pactl", verb, id, level });
 }
 
@@ -97,8 +97,8 @@ fn volume(kind: Kind, v: std.json.Value, idx: usize) void {
     defer line.deinit();
     const muted = run.yes(run.get(v, "mute"));
     if (dvui.button(@src(), if (muted) "ミュート中" else "ミュート", .{}, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 112 }, .margin = .{ .w = 10 }, .style = if (muted) .highlight else .window })) {
-        const verb = std.fmt.allocPrint(a, "set-{s}-mute", .{kind.word()}) catch return;
-        run.act(&.{ "pactl", verb, std.fmt.allocPrint(a, "{d}", .{id}) catch return, "toggle" });
+        const verb = a.print("set-{s}-mute", .{kind.word()}) catch return;
+        run.act(&.{ "pactl", verb, a.print("{d}", .{id}) catch return, "toggle" });
     }
     var level = levelOf(v);
     if (held) |h| if (h.kind == @backingInt(kind) and h.id == id) {
@@ -185,7 +185,7 @@ fn app(v: std.json.Value, sinks: []const std.json.Value, idx: usize) void {
                 if (run.int(run.get(s, "index")) == now) at = i;
             }
             if (ui.pickFrom(@src(), names, &at, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
-                run.act(&.{ "pactl", "move-sink-input", std.fmt.allocPrint(a, "{d}", .{run.int(run.get(v, "index"))}) catch return, run.str(run.get(sinks[at], "name")) });
+                run.act(&.{ "pactl", "move-sink-input", a.print("{d}", .{run.int(run.get(v, "index"))}) catch return, run.str(run.get(sinks[at], "name")) });
             }
         }
     }

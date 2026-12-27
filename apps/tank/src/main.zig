@@ -586,7 +586,7 @@ const Walls = struct {
 
 fn onTamamo() bool {
     const name = std.c.getenv("XDG_CURRENT_DESKTOP") orelse return false;
-    return std.mem.indexOf(u8, std.mem.span(name), "tamamo") != null;
+    return std.mem.find(u8, std.mem.span(name), "tamamo") != null;
 }
 
 fn wallWindow(w: c_int, h: c_int) ?*c.SDL_Window {
@@ -629,7 +629,7 @@ var queryAge: ?*const fn (?*anyopaque, ?*anyopaque, c_int, *c_int) callconv(.c) 
 fn findAge() void {
     const query: *const fn (?*anyopaque, c_int) callconv(.c) ?[*:0]const u8 = @ptrCast(c.SDL_EGL_GetProcAddress("eglQueryString") orelse return);
     const names = query(c.SDL_EGL_GetCurrentDisplay(), EGL_EXTENSIONS) orelse return;
-    if (std.mem.indexOf(u8, std.mem.span(names), "EGL_EXT_buffer_age") == null) return;
+    if (std.mem.find(u8, std.mem.span(names), "EGL_EXT_buffer_age") == null) return;
     queryAge = @ptrCast(c.SDL_EGL_GetProcAddress("eglQuerySurface") orelse return);
 }
 
