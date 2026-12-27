@@ -12,10 +12,11 @@ pub const Probe = struct {
     bytes: ?[]align(std.heap.page_size_min) u8 = null,
     width: usize = 0,
     order: ?[3]u2 = null,
+    patient: bool,
     state: enum { waiting, ready, failed } = .waiting,
 
-    pub fn start(self: *Probe, manager: *zwlr.ScreencopyManagerV1, shm: *wl.Shm, output: *wl.Output, x: i32, y: i32, w: i32) !void {
-        self.* = .{ .shm = shm, .frame = try manager.captureOutputRegion(0, output, x, y, w, 1) };
+    pub fn start(self: *Probe, manager: *zwlr.ScreencopyManagerV1, shm: *wl.Shm, output: *wl.Output, x: i32, y: i32, w: i32, patient: bool) !void {
+        self.* = .{ .patient = patient, .shm = shm, .frame = try manager.captureOutputRegion(0, output, x, y, w, 1) };
         self.frame.setListener(*Probe, onFrame, self);
     }
 
@@ -60,7 +61,7 @@ pub const Probe = struct {
         const pool = try self.shm.createPool(fd, @intCast(size));
         defer pool.destroy();
         self.buffer = try pool.createBuffer(0, @intCast(width), @intCast(height), @intCast(stride), format);
-        self.frame.copy(self.buffer.?);
+        if (self.patient) self.frame.copyWithDamage(self.buffer.?) else self.frame.copy(self.buffer.?);
     }
 };
 
@@ -69,6 +70,12 @@ const near = 6;
 fn alike(a: [3]u8, b: [3]u8) bool {
     for (a, b) |x, y| if (@max(x, y) - @min(x, y) > near) return false;
     return true;
+}
+
+pub fn same(a: ?tokens.Rgba, b: ?tokens.Rgba) bool {
+    const x = a orelse return b == null;
+    const y = b orelse return false;
+    return alike(.{ x.r, x.g, x.b }, .{ y.r, y.g, y.b });
 }
 
 fn common(bytes: []const u8, order: [3]u2) ?tokens.Rgba {

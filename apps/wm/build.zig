@@ -32,7 +32,7 @@ pub fn build(b: *std.Build) void {
     scanner.generate("river_input_manager_v1", 1);
     scanner.generate("river_libinput_config_v1", 1);
     scanner.generate("zwlr_virtual_pointer_manager_v1", 1);
-    scanner.generate("zwlr_screencopy_manager_v1", 1);
+    scanner.generate("zwlr_screencopy_manager_v1", 2);
     scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
     scanner.generate("river_window_manager_v1", 4);
     scanner.generate("river_xkb_bindings_v1", 3);

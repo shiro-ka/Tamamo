@@ -208,10 +208,12 @@ const Window = struct {
     title: std.ArrayList(u8) = .empty,
     pid: i32 = 0,
     game: ?bool = null,
-    skin: ?tokens.Rgba = null,
+    skins: [2]?tokens.Rgba = @splat(null),
+    skins_known: [2]bool = @splat(false),
     probe: ?*skin.Probe = null,
-    probe_key: [4]i32 = @splat(0),
+    probe_for: ?bool = null,
     probe_step: usize = 0,
+    probe_agreed: u8 = 0,
     probe_at: i128 = 0,
     top: [3]i32 = @splat(0),
     parent: ?*river.WindowV1 = null,
@@ -727,7 +729,7 @@ fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) vo
             } else if (std.mem.eql(u8, name, "zwlr_virtual_pointer_manager_v1")) {
                 pointers = registry.bind(g.name, zwlr.VirtualPointerManagerV1, 1) catch return;
             } else if (std.mem.eql(u8, name, "zwlr_screencopy_manager_v1")) {
-                screens_eye = registry.bind(g.name, zwlr.ScreencopyManagerV1, 1) catch return;
+                screens_eye = registry.bind(g.name, zwlr.ScreencopyManagerV1, @min(g.version, 2)) catch return;
             } else if (std.mem.eql(u8, name, "zwp_virtual_keyboard_manager_v1")) {
                 typists = registry.bind(g.name, zwp.VirtualKeyboardManagerV1, 1) catch return;
             } else if (std.mem.eql(u8, name, "wl_compositor")) {
@@ -1126,15 +1128,23 @@ fn onTime() bool {
     return again;
 }
 
-const probe_waits = [_]i128{ 150, 500, 1500, 4000 };
-const probe_rest = 30 * std.time.ns_per_s;
+const probe_waits = [_]i128{ 120, 400, 1000, 2500 };
+const probe_rest = 10 * std.time.ns_per_s;
+
+fn skinOf(w: *const Window) ?tokens.Rgba {
+    const on = @intFromBool(w == focused());
+    return w.skins[if (w.skins_known[on]) on else 1 - on];
+}
 
 fn lookAgain(w: *Window) void {
-    const key = [4]i32{ w.top[0], w.top[1], w.top[2], @intFromBool(w == focused()) };
-    if (std.mem.eql(i32, &key, &w.probe_key)) return;
-    w.probe_key = key;
-    w.probe_step = 0;
-    w.probe_at = nowNs() + probe_waits[0] * std.time.ns_per_ms;
+    const on = w == focused();
+    if (w.probe_for == on or !mayLook(w)) return;
+    stopLooking(w);
+    w.probe_for = on;
+    const known = w.skins_known[@intFromBool(on)];
+    w.probe_agreed = @intFromBool(known);
+    w.probe_step = @intFromBool(known);
+    w.probe_at = nowNs() + probe_waits[w.probe_step] * std.time.ns_per_ms;
 }
 
 fn stopLooking(w: *Window) void {
@@ -1144,32 +1154,49 @@ fn stopLooking(w: *Window) void {
     w.probe = null;
 }
 
+fn mayLook(w: *const Window) bool {
+    const o = outputOf(w.space) orelse return false;
+    if (locked or w.bar == null or !w.visible or w.minimized or o.space() != w.space) return false;
+    for (w.space.stack.items) |x| if (x.fullscreen and x.visible and !x.minimized) return false;
+    return true;
+}
+
 fn lookAt(w: *Window, now: i128) bool {
-    if (w.probe) |p| {
-        if (p.state == .waiting) return false;
-        const found = if (p.state == .ready) p.color() else w.skin;
-        stopLooking(w);
-        if (std.meta.eql(found, w.skin)) return false;
-        w.skin = found;
-        return true;
-    }
-    if (!takeDue(&w.probe_at, now)) return false;
+    if (w.probe_for == null) return false;
     if (!mayLook(w)) {
-        w.probe_key = @splat(-1);
+        stopLooking(w);
+        w.probe_for = null;
+        w.probe_at = 0;
         return false;
     }
-    w.probe_step = @min(w.probe_step + 1, probe_waits.len);
-    w.probe_at = now + if (w.probe_step < probe_waits.len) (probe_waits[w.probe_step] - probe_waits[w.probe_step - 1]) * std.time.ns_per_ms else probe_rest;
-    beginLook(w) catch |err| std.log.err("skin: {}", .{err});
+    if (w.probe) |p| {
+        if (p.state == .waiting) return false;
+        const found = p.color();
+        const good = p.state == .ready;
+        stopLooking(w);
+        const on = @intFromBool(w.probe_for.?);
+        const same = w.skins_known[on] and skin.same(found, w.skins[on]);
+        if (good) {
+            w.probe_agreed = if (same) w.probe_agreed + 1 else 1;
+            w.skins_known[on] = true;
+            if (!same) w.skins[on] = found;
+        }
+        const done = w.probe_agreed >= 2 or w.probe_step >= 6;
+        w.probe_at = now + if (done) probe_rest else probe_waits[@min(w.probe_step, probe_waits.len - 1)] * std.time.ns_per_ms;
+        if (done) {
+            w.probe_step = 0;
+            w.probe_agreed = 2;
+        }
+        return good and !same;
+    }
+    if (!takeDue(&w.probe_at, now)) return false;
+    w.probe_step += 1;
+    beginLook(w, w.probe_agreed >= 2) catch |err| std.log.err("skin: {}", .{err});
+    if (w.probe == null) w.probe_for = null;
     return false;
 }
 
-fn mayLook(w: *const Window) bool {
-    const o = outputOf(w.space) orelse return false;
-    return !locked and w.bar != null and w.visible and !w.minimized and o.space() == w.space;
-}
-
-fn beginLook(w: *Window) !void {
+fn beginLook(w: *Window, patient: bool) !void {
     const eye = screens_eye orelse return;
     const o = outputOf(w.space) orelse return;
     const screen = o.wl_obj orelse return;
@@ -1185,7 +1212,7 @@ fn beginLook(w: *Window) !void {
     }
     const p = try gpa.create(skin.Probe);
     errdefer gpa.destroy(p);
-    try p.start(eye, globals.shm orelse return error.NoShm, screen, x0 - o.rect.x, y - o.rect.y, x1 - x0);
+    try p.start(eye, globals.shm orelse return error.NoShm, screen, x0 - o.rect.x, y - o.rect.y, x1 - x0, patient and eye.getVersion() >= 2);
     w.probe = p;
 }
 
@@ -2996,7 +3023,7 @@ fn showBar(o: *const Output, w: *Window, width: i32, edge: i32) i32 {
         .maximized = w.maximized,
         .can_maximize = canMaximize(w),
         .can_minimize = w.parent == null,
-        .ground = w.skin,
+        .ground = skinOf(w),
         .size = bar_font,
         .generation = bar_generation,
     };
