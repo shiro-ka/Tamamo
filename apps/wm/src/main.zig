@@ -1218,11 +1218,12 @@ fn lookAt(w: *Window, now: i128) bool {
         }
         const on = @intFromBool(w.watch.key.?.on);
         const before = skinOf(w);
+        const bare = plain(w);
         const same = w.skins_known[on] and skin.same(found, w.skins[on]);
         w.watch.got(same, now);
         if (!same) w.skins[on] = if (skin.same(found, before)) before else found;
         w.skins_known[on] = true;
-        return !std.meta.eql(before, skinOf(w));
+        return bare != plain(w) or !std.meta.eql(before, skinOf(w));
     }
     if (!w.watch.due(now)) return false;
     beginLook(w, o) catch |err| {
