@@ -146,7 +146,7 @@ fn control(which: look.Control, name: []const u8, idx: usize) bool {
 var closing = false;
 
 fn head(name: []const u8, shown: f32) void {
-    var box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = head_height - 28 }, .padding = .{ .x = 24, .y = 15, .w = 8, .h = 13 } });
+    var box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = head_height - 28 }, .padding = .{ .x = 24 + shift, .y = 15, .w = 8, .h = 13 } });
     defer box.deinit();
     const place = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 28, .h = 28 }, .gravity_y = 0.5, .margin = .{ .w = 13 } });
     look.icon(.middle(place.contentRectScale()), iconOf(page), 28, look.accent);
@@ -263,6 +263,8 @@ fn turning() bool {
     return desk.moves() and flags() & (sdl.SDL_WINDOW_MINIMIZED | sdl.SDL_WINDOW_OCCLUDED | sdl.SDL_WINDOW_HIDDEN) == 0;
 }
 
+var shift: f32 = 0;
+
 fn frame() !dvui.App.Result {
     if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
     if (tamamo_theme.app.wantsClose()) closing = true;
@@ -286,13 +288,15 @@ fn frame() !dvui.App.Result {
     look.ornament(far);
     if (!orbit.drift(far, whole.r)) look.drift(far, time);
     const come = if (since == 0) 1 else look.easeOut(part(now, 0, 220));
+    shift = @max(0, @round((dvui.windowRect().w - 102 - 28 - 34 - 780) / 2));
     head(page.label(), come);
-    var below = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    var below = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .padding = .{ .x = shift } });
     defer below.deinit();
     side(now, time);
     var scroll = dvui.scrollArea(@src(), .{}, .{ .id_extra = @backingInt(page), .expand = .both, .background = false });
     defer scroll.deinit();
-    var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .x = 28 + 10 * (1 - come), .y = 6, .w = 34, .h = 28 } });
+    const room = @max(0, dvui.parentGet().data().contentRect().w - 28 - 34 - 780);
+    var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .x = 28 + 10 * (1 - come), .y = 6, .w = 34 + room, .h = 28 } });
     defer body.deinit();
     const old = dvui.alpha(come);
     defer dvui.alphaSet(old);
