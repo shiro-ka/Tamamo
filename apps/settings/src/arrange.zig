@@ -33,6 +33,8 @@ pub const Plate = struct {
 pub const From = union(enum) { chip: Part, item: [2]usize, plate: usize };
 pub const To = union(enum) { into: [2]usize, at: usize, out };
 
+const first_apps = 4;
+
 pub const Board = struct {
     list: [plates.most_plates]Plate = undefined,
     n: usize = 0,
@@ -161,7 +163,10 @@ pub const Board = struct {
             const lo = need(p, room);
             if (lo > 10) return false;
             p.fill = false;
-            p.length = back(p.length, lo, lo + before.spare(room));
+            const apps: f32 = for (p.parts[0..p.n]) |it| {
+                if (it.part == .apps and it.fill) break first_apps - room.least.get(.apps);
+            } else 0;
+            p.length = back(@max(p.length, lo + apps), lo, lo + before.spare(room));
         } else p.fill = true;
         return self.settle(&before, room);
     }
@@ -175,7 +180,7 @@ pub const Board = struct {
             it.fill = false;
             const others = inner(p, room) - @max(lo, it.length);
             const most = if (p.fill) lo + before.spare(room) else p.length - others;
-            it.length = back(it.length, lo, most);
+            it.length = back(if (it.part == .apps and it.length <= lo) first_apps else it.length, lo, most);
         } else it.fill = true;
         return self.settle(&before, room);
     }
@@ -196,7 +201,7 @@ pub const Board = struct {
 
     fn fresh(part: Part, room: Room) Item {
         return .{ .part = part, .length = switch (part) {
-            .apps => 4,
+            .apps => first_apps,
             .tray => 1,
             else => plates.fits(room.least.get(part)),
         } };
@@ -289,6 +294,16 @@ test "a clock with room around it" {
     try t.expect(b.setItem(0.5, sample));
     try t.expectEqual(2, b.chosen().?.length);
     try t.expect(!b.setPlate(10, sample));
+}
+
+test "the apps stay in sight when the panel stops filling" {
+    var b = started(sample);
+    b.plate = 1;
+    b.item = 0;
+    try t.expect(b.fillPlate(sample));
+    try t.expectEqual(first_apps, b.chosen().?.length);
+    try t.expect(b.fillItem(sample));
+    try t.expectEqual(first_apps, b.chosenItem().?.length);
 }
 
 test "taking apart and putting together" {
