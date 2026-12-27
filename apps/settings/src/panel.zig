@@ -121,6 +121,7 @@ fn save() void {
     defer current.deinit();
     var next = toSettings();
     next.pins = current.settings.pins;
+    board.follow(gpa, current.settings);
     config.save(gpa, dvui.io, next) catch {};
 }
 

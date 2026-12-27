@@ -28,6 +28,16 @@ pub fn open(gpa: std.mem.Allocator, s: config.Settings) void {
     changed_once = s.panels != null;
 }
 
+pub fn follow(gpa: std.mem.Allocator, s: config.Settings) void {
+    const ids = s.pins orelse return;
+    var at: usize = 0;
+    for (ids) |id| {
+        if (at < apps.len and std.mem.eql(u8, apps[at].id, id)) at += 1 else break;
+    } else if (at == apps.len) return;
+    gpa.free(apps);
+    apps = pins.load(gpa, dvui.io, finder.home, ids);
+}
+
 pub fn reset(s: config.Settings) void {
     s.arrangement(&kept);
     board.read(&kept);
