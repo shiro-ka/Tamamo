@@ -1156,7 +1156,8 @@ fn stopLooking(w: *Window) void {
 }
 
 fn calm() bool {
-    if (locked or ring_view != null or ahead != null) return false;
+    if (locked or ahead != null) return false;
+    if (ring_view) |v| if (v.open) return false;
     for (seats.items) |s| if (s.layer_focus) return false;
     for (outputs.items) |o| for (o.space().stack.items) |w| if (w.fullscreen and w.visible and !w.minimized and isGame(w)) return false;
     return true;
