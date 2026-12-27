@@ -180,8 +180,7 @@ fn orbit(l: *const Lib, c: *anyopaque, index: usize, from: f64, w: f64, part_of:
         l.pattern(c, p);
         const reach_angle = std.math.asin(@min(1, w / a[2]));
         l.new_path(c);
-        const middle: f64 = if (a[1] < 0) std.math.pi / 2.0 else -std.math.pi / 2.0;
-        l.arc(c, w + a[0], a[1], a[2], middle - reach_angle, middle + reach_angle);
+        l.arc(c, w + a[0], a[1], a[2], std.math.pi / 2.0 - reach_angle, std.math.pi / 2.0 + reach_angle);
         l.stroke(c);
     }
     for (o.dots) |d| {
