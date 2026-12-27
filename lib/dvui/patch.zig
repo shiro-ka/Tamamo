@@ -4,6 +4,16 @@ const Change = struct { file: []const u8, old: []const u8, new: []const u8 };
 
 const changes = [_]Change{
     .{
+        .file = "Window.zig",
+        .old = "    self.positionMouseEventRemove();\n\n    self.event_num += 1;\n    try self.events.append(self.arena(), Event{\n        .num = self.event_num,\n        .target_widgetId = self.data().id,\n        .evt = .{ .window = evt },\n",
+        .new = "    self.positionMouseEventRemove();\n    if (evt.action == .leave) self.mouse_pt = .{ .x = -1, .y = -1 };\n\n    self.event_num += 1;\n    try self.events.append(self.arena(), Event{\n        .num = self.event_num,\n        .target_widgetId = self.data().id,\n        .evt = .{ .window = evt },\n",
+    },
+    .{
+        .file = "Window.zig",
+        .old = "                // Put off-screen to avoid things like hover to appear stuck\n                self.mouse_pt = .{ .x = -1, .y = -1 };\n",
+        .new = "",
+    },
+    .{
         .file = "Font.zig",
         .old = "glyph_load_flags: LoadFlags = .{ .force_autohint = true };",
         .new = "glyph_load_flags: LoadFlags = .{ .force_autohint = true, .target_light = true };",

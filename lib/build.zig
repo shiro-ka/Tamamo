@@ -85,7 +85,7 @@ pub const Kit = struct {
         const mod = dep.module("dvui_sdl3");
         const tool = b.addExecutable(.{ .name = "patch-dvui", .root_module = b.createModule(.{ .root_source_file = kit.here.path("dvui/patch.zig"), .target = b.graph.host, .optimize = .debug }) });
         const files = b.addWriteFiles();
-        const changed = [_][]const u8{ "Font.zig", "FontCache.zig", "render.zig", "widgets/TextEntryWidget.zig", "widgets/TextLayoutWidget.zig" };
+        const changed = [_][]const u8{ "Font.zig", "FontCache.zig", "render.zig", "Window.zig", "widgets/TextEntryWidget.zig", "widgets/TextLayoutWidget.zig" };
         _ = files.addCopyDirectory(dep.path("src"), "src", .{ .exclude_extensions = &changed });
         for (changed) |name| {
             const run = b.addRunArtifact(tool);

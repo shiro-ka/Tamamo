@@ -207,7 +207,7 @@ var arranging: ?usize = null;
 var arrange_pos: f32 = 0;
 var apps: ?[]pins.Pin = null;
 var query_buf: [128]u8 = @splat(0);
-var pointed_app: ?pins.Pin = null;
+var app_menu: ?struct { app: pins.Pin, at: [2]f32 } = null;
 var tray: ?*tray_mod.Tray = null;
 var previews: ?*preview.Previews = null;
 var center: ?*notify.Center = null;
@@ -1012,6 +1012,7 @@ fn syncPopup(shell: *layer.Shell) void {
         },
         .launcher => |bi| {
             query_buf = @splat(0);
+            app_menu = null;
             const stamp = pins.appsStamp(home);
             if (apps != null and stamp != apps_stamp) finder = .init(gpa, io);
             if (apps == null or stamp != apps_stamp) apps = pins.listApps(gpa, io, home);
@@ -1391,11 +1392,16 @@ fn launcherButton(wins: *layer.Windows, bi: usize) bool {
 fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = if (first) .highlight else .control, .background = first, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .corners = .all(tamamo_theme.current.radius.part) });
-    for (dvui.events()) |*e| {
-        if (e.evt != .mouse or e.evt.mouse.button != .right or e.evt.mouse.action != .press) continue;
-        if (bw.matchEvent(e)) pointed_app = app;
+    if (app_menu == null) {
+        for (dvui.events()) |*e| {
+            if (e.handled or e.evt != .mouse or e.evt.mouse.button != .right or e.evt.mouse.action != .press) continue;
+            if (!bw.matchEvent(e)) continue;
+            e.handle(@src(), bw.data());
+            const at = e.evt.mouse.p.toNatural();
+            app_menu = .{ .app = app, .at = .{ at.x, at.y } };
+        }
+        bw.processEvents();
     }
-    bw.processEvents();
     bw.drawBackground();
     {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
@@ -2252,9 +2258,6 @@ fn launcherFrame(wins: *layer.Windows) bool {
     head.deinit();
     if (power) openPower(true);
 
-    for (dvui.events()) |*e| {
-        if (e.evt == .mouse and e.evt.mouse.button == .right and e.evt.mouse.action == .press and !e.handled) pointed_app = null;
-    }
     var first: ?pins.Pin = null;
     {
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
@@ -2270,22 +2273,6 @@ fn launcherFrame(wins: *layer.Windows) bool {
             }
             idx += 1;
         };
-        const ctx = dvui.context(@src(), .{ .rect = scroll.data().borderRectScale().r }, .{});
-        defer ctx.deinit();
-        if (ctx.activePoint()) |at| if (pointed_app) |app| {
-            var more = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(at) }, .{});
-            defer more.deinit();
-            if (menuItem("起動", 0)) {
-                launchAt(wins, middleOf(launcher orelse 0), app);
-                more.close();
-                keep = false;
-            }
-            const on = isPinned(app.id);
-            if (menuItem(if (on) "ピン留めを外す" else "ピン留めする", 1)) {
-                setPinned(app, !on);
-                more.close();
-            }
-        };
     }
     if (entered) {
         if (first) |app| launchAt(wins, middleOf(launcher orelse 0), app);
@@ -2293,6 +2280,7 @@ fn launcherFrame(wins: *layer.Windows) bool {
     }
     const inside = box.data().borderRectScale().r;
     box.deinit();
+    if (app_menu != null) return appMenuFrame(wins) and keep;
 
     for (dvui.events()) |*e| {
         if (e.handled) continue;
@@ -2306,6 +2294,27 @@ fn launcherFrame(wins: *layer.Windows) bool {
             else => {},
         }
     }
+    return keep;
+}
+
+fn appMenuFrame(wins: *layer.Windows) bool {
+    const m = app_menu.?;
+    var keep = true;
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeAt(m.at, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
+    if (menuItem("起動", 0)) {
+        launchAt(wins, middleOf(launcher orelse 0), m.app);
+        app_menu = null;
+        keep = false;
+    }
+    const on = isPinned(m.app.id);
+    if (menuItem(if (on) "ピン留めを外す" else "ピン留めする", 1)) {
+        setPinned(m.app, !on);
+        app_menu = null;
+    }
+    const inside = box.data().borderRectScale().r;
+    box.deinit();
+    if (leftMenu(inside)) app_menu = null;
+    if (app_menu == null) dvui.refresh(null, @src(), null);
     return keep;
 }
 
