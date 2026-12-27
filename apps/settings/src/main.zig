@@ -19,6 +19,7 @@ pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 860, .h = 680 },
         .transparent = true,
+        .hidden = true,
         .title = "設定",
         .org = "shiro-ka",
         .app = "tamamo-settings",
@@ -96,9 +97,10 @@ fn init(win: *dvui.Window) !void {
     run.io = dvui.io;
     run.window = win;
     look.wear(win);
-    orbit.open(win.backend.impl.window);
     _ = sdl.SDL_SetWindowBordered(win.backend.impl.window, false);
     _ = sdl.SDL_SetWindowHitTest(win.backend.impl.window, &hitTest, null);
+    _ = sdl.SDL_ShowWindow(win.backend.impl.window);
+    orbit.open(win.backend.impl.window);
     run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null, null, null });
     run.show(@backingInt(page));
 }
