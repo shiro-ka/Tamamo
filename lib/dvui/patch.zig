@@ -4,6 +4,11 @@ const Change = struct { file: []const u8, old: []const u8, new: []const u8 };
 
 const changes = [_]Change{
     .{
+        .file = "Font.zig",
+        .old = "glyph_load_flags: LoadFlags = .{ .force_autohint = true };",
+        .new = "glyph_load_flags: LoadFlags = .{ .force_autohint = true, .target_light = true };",
+    },
+    .{
         .file = "FontCache.zig",
         .old = "const Cache = @This();\n",
         .new = "const Cache = @This();\nconst Outside = @import(\"outside.zig\");\n",
