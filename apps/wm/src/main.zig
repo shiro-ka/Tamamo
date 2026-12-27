@@ -10,6 +10,7 @@ const frames = @import("frame.zig");
 const bars = @import("bar.zig");
 const desktop = @import("tamamo_desktop");
 const game = @import("game.zig");
+const skin = @import("skin.zig");
 const wp = wayland.client.wp;
 const wl = wayland.client.wl;
 const zwlr = wayland.client.zwlr;
@@ -26,7 +27,7 @@ var border: i32 = (desktop.Windows{}).border;
 var radius: i32 = (desktop.Windows{}).corner();
 var kit: ?frames.Kit = null;
 var title_bar = (desktop.Windows{}).title_bar;
-var bar_colors: ?bars.Colors = null;
+var bars_ready = false;
 var bar_font: f32 = 14;
 var bar_generation: u32 = 0;
 const tab_bar = 34;
@@ -207,6 +208,12 @@ const Window = struct {
     title: std.ArrayList(u8) = .empty,
     pid: i32 = 0,
     game: ?bool = null,
+    skin: ?tokens.Rgba = null,
+    probe: ?*skin.Probe = null,
+    probe_key: [4]i32 = @splat(0),
+    probe_step: usize = 0,
+    probe_at: i128 = 0,
+    top: [3]i32 = @splat(0),
     parent: ?*river.WindowV1 = null,
     home: ?Home = null,
     fixed: bool = false,
@@ -241,7 +248,7 @@ const Window = struct {
     }
 
     fn takesBar(self: *const Window) bool {
-        return title_bar and kit != null and bar_colors != null and !self.drawsOwn();
+        return title_bar and kit != null and bars_ready and !self.drawsOwn();
     }
 
     fn barHeight(self: *const Window) i32 {
@@ -491,6 +498,7 @@ var drag_gaps = true;
 var when_small: desktop.Windows.WhenSmall = .auto;
 var glide_ms: u16 = 0;
 var glide_at: i128 = 0;
+var screens_eye: ?*zwlr.ScreencopyManagerV1 = null;
 var shapes: ?*wp.CursorShapeManagerV1 = null;
 var running = true;
 var locked = false;
@@ -718,6 +726,8 @@ fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) vo
                 bindings = registry.bind(g.name, river.XkbBindingsV1, @min(g.version, 3)) catch return;
             } else if (std.mem.eql(u8, name, "zwlr_virtual_pointer_manager_v1")) {
                 pointers = registry.bind(g.name, zwlr.VirtualPointerManagerV1, 1) catch return;
+            } else if (std.mem.eql(u8, name, "zwlr_screencopy_manager_v1")) {
+                screens_eye = registry.bind(g.name, zwlr.ScreencopyManagerV1, 1) catch return;
             } else if (std.mem.eql(u8, name, "zwp_virtual_keyboard_manager_v1")) {
                 typists = registry.bind(g.name, zwp.VirtualKeyboardManagerV1, 1) catch return;
             } else if (std.mem.eql(u8, name, "wl_compositor")) {
@@ -1086,6 +1096,9 @@ fn waitMs() i32 {
     for ([_]i128{ restore_at, scatter_at, ring_rest, glide_at }) |t| if (t != 0) {
         next = @min(next, t);
     };
+    for (windows.items) |w| if (w.probe_at != 0) {
+        next = @min(next, w.probe_at);
+    };
     if (next == std.math.maxInt(i128)) return -1;
     return @intCast(@min(60_000, @divTrunc(@max(0, next - nowNs()) + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
 }
@@ -1106,8 +1119,74 @@ fn onTime() bool {
     if (takeDue(&ring_rest, now)) again = true;
     if (takeDue(&glide_at, now)) again = true;
     if (scatter_at != 0 and now >= scatter_at) again = true;
+    for (windows.items) |w| if (lookAt(w, now)) {
+        again = true;
+    };
     if (takeDue(&restore_at, now)) spawn("tamamo-settings --restore-screens");
     return again;
+}
+
+const probe_waits = [_]i128{ 150, 500, 1500, 4000 };
+const probe_rest = 30 * std.time.ns_per_s;
+
+fn lookAgain(w: *Window) void {
+    const key = [4]i32{ w.top[0], w.top[1], w.top[2], @intFromBool(w == focused()) };
+    if (std.mem.eql(i32, &key, &w.probe_key)) return;
+    w.probe_key = key;
+    w.probe_step = 0;
+    w.probe_at = nowNs() + probe_waits[0] * std.time.ns_per_ms;
+}
+
+fn stopLooking(w: *Window) void {
+    const p = w.probe orelse return;
+    p.stop();
+    gpa.destroy(p);
+    w.probe = null;
+}
+
+fn lookAt(w: *Window, now: i128) bool {
+    if (w.probe) |p| {
+        if (p.state == .waiting) return false;
+        const found = if (p.state == .ready) p.color() else w.skin;
+        stopLooking(w);
+        if (std.meta.eql(found, w.skin)) return false;
+        w.skin = found;
+        return true;
+    }
+    if (!takeDue(&w.probe_at, now)) return false;
+    if (!mayLook(w)) {
+        w.probe_key = @splat(-1);
+        return false;
+    }
+    w.probe_step = @min(w.probe_step + 1, probe_waits.len);
+    w.probe_at = now + if (w.probe_step < probe_waits.len) (probe_waits[w.probe_step] - probe_waits[w.probe_step - 1]) * std.time.ns_per_ms else probe_rest;
+    beginLook(w) catch |err| std.log.err("skin: {}", .{err});
+    return false;
+}
+
+fn mayLook(w: *const Window) bool {
+    const o = outputOf(w.space) orelse return false;
+    return !locked and w.bar != null and w.visible and !w.minimized and o.space() == w.space;
+}
+
+fn beginLook(w: *Window) !void {
+    const eye = screens_eye orelse return;
+    const o = outputOf(w.space) orelse return;
+    const screen = o.wl_obj orelse return;
+    if (w.since != 0) return;
+    const x0 = @max(w.top[0], o.rect.x);
+    const x1 = @min(w.top[0] + w.top[2], o.rect.x + o.rect.w);
+    const y = w.top[1] + 1;
+    if (x1 - x0 < 40 or y < o.rect.y or y >= o.rect.y + o.rect.h) return;
+    for (w.space.stack.items) |other| {
+        if (other == w or !other.visible or other.minimized) continue;
+        const r = other.rect;
+        if (r.x < x1 and r.x + r.w > x0 and r.y <= y and r.y + r.h > y) return;
+    }
+    const p = try gpa.create(skin.Probe);
+    errdefer gpa.destroy(p);
+    try p.start(eye, globals.shm orelse return error.NoShm, screen, x0 - o.rect.x, y - o.rect.y, x1 - x0);
+    w.probe = p;
 }
 
 fn finishOp(s: *Seat, h: *Hold) bool {
@@ -1849,7 +1928,7 @@ fn loadLook() void {
         bars.setFamily(t.font_family);
         bar_font = @max(9, t.font_size - 2);
         bar_generation +%= 1;
-        bar_colors = if (bars.ready()) .{ .on = t.accent_tint, .on_text = t.text, .off = t.item, .off_text = t.text_control, .accent = t.accent, .danger = t.err } else null;
+        bars_ready = bars.ready();
     } else |err| std.log.err("テーマを読めません: {}", .{err});
     const look = desktop.load(arena.allocator(), io).windows;
     gap = @min(look.gap, 64);
@@ -2460,6 +2539,7 @@ fn sweep() !void {
             s.refocus = true;
         }
         w.node.destroy();
+        stopLooking(w);
         dropFrame(w);
         dropBar(w);
         w.obj.destroy();
@@ -2828,7 +2908,9 @@ fn show(o: *Output, w: *Window) void {
     }
     const clip = w.isTiled() and (w.w > r.w or w.h > r.h);
     w.obj.setContentClipBox(0, 0, if (clip) r.w else 0, if (clip) r.h else 0);
-    const bar_h = showBar(o, w, if (clip) @min(w.w, r.w) else w.w, edge);
+    w.top = .{ r.x, r.y, if (clip) @min(w.w, r.w) else w.w };
+    const bar_h = showBar(o, w, w.top[2], edge);
+    if (bar_h > 0) lookAgain(w);
     const c = if (w == focused()) focus_color else border_color;
     if (kit) |*k| if (edge > 0) {
         if (w.frame == null) w.frame = frames.Frame.create(k, w.obj) catch null;
@@ -2914,7 +2996,7 @@ fn showBar(o: *const Output, w: *Window, width: i32, edge: i32) i32 {
         .maximized = w.maximized,
         .can_maximize = canMaximize(w),
         .can_minimize = w.parent == null,
-        .colors = bar_colors.?,
+        .ground = w.skin,
         .size = bar_font,
         .generation = bar_generation,
     };

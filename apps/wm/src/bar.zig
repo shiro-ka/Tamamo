@@ -5,22 +5,18 @@ const wp = wayland.client.wp;
 const river = wayland.client.river;
 const tokens = @import("tamamo_tokens");
 const Kit = @import("frame.zig").Kit;
+const skin = @import("skin.zig");
 const linux = std.os.linux;
 
-pub const height = 28;
-const button_w = 32;
-const mark = 9;
+pub const height = 24;
+const button_w = 28;
+const reach = 4.5;
+const ground = tokens.Rgba{ .r = 0x0c, .g = 0x0e, .b = 0x13 };
+const plate = tokens.Rgba{ .r = 0xec, .g = 0xea, .b = 0xe5 };
+const plate_ink = tokens.Rgba{ .r = 0x14, .g = 0x15, .b = 0x1a };
+const lit = tokens.Rgba{ .r = 0xf3, .g = 0xf2, .b = 0xee };
 
 pub const Button = enum { close, maximize, minimize };
-
-pub const Colors = struct {
-    on: tokens.Rgba,
-    on_text: tokens.Rgba,
-    off: tokens.Rgba,
-    off_text: tokens.Rgba,
-    accent: tokens.Rgba,
-    danger: tokens.Rgba,
-};
 
 pub const Look = struct {
     w: i32,
@@ -32,7 +28,7 @@ pub const Look = struct {
     can_minimize: bool,
     hover: ?Button = null,
     down: bool = false,
-    colors: Colors,
+    ground: ?tokens.Rgba = null,
     size: f32,
     generation: u32,
 
@@ -186,9 +182,13 @@ fn paint(data: []u8, look: Look, title: []const u8) !void {
         l.close_path(c);
         l.clip(c);
     }
-    const fill = if (look.focused) look.colors.on else look.colors.off;
-    const text = if (look.focused) look.colors.on_text else look.colors.off_text;
-    ink(l, c, fill);
+    const base = look.ground orelse ground;
+    const bright = skin.contrast(plate_ink, base) > skin.contrast(lit, base);
+    const strong = if (bright) plate_ink else lit;
+    var fade: f32 = 0.5;
+    while (fade > 0.2 and skin.contrast(mix(strong, base, fade), base) < 2.5) fade -= 0.1;
+    const text = if (look.focused) strong else mix(strong, base, fade);
+    ink(l, c, base);
     l.rectangle(c, 0, 0, w, h);
     l.fill(c);
 
@@ -197,36 +197,39 @@ fn paint(data: []u8, look: Look, title: []const u8) !void {
         const button = b orelse continue;
         const x = right - button_w;
         right = x;
-        if (look.hover == button) {
-            ink(l, c, mix(fill, if (button == .close) look.colors.danger else look.colors.accent, if (look.down) 0.55 else 0.35));
-            l.rectangle(c, x, 0, button_w, h);
+        const cx = @floor(x + @as(f64, button_w) / 2) + 0.5;
+        const cy = @floor(h / 2) + 0.5;
+        const over = look.hover == button;
+        if (over) {
+            ink(l, c, if (bright) plate_ink else plate);
+            l.arc(c, cx, cy, @min(h / 2 - 1, 12) - @as(f64, if (look.down) 1 else 0), 0, 2 * pi);
             l.fill(c);
         }
-        ink(l, c, text);
-        l.line_width(c, 1.4);
-        l.line_cap(c, 1);
-        const cx = x + @as(f64, button_w) / 2;
-        const cy = h / 2;
-        const m: f64 = @as(f64, mark) / 2;
+        ink(l, c, if (over) (if (bright) lit else plate_ink) else text);
+        l.line_width(c, 1);
+        const m: f64 = @floor(reach);
+        const ends = [4][2]f64{ .{ -m, -m }, .{ m, -m }, .{ m, m }, .{ -m, m } };
         switch (button) {
-            .close => {
-                l.move_to(c, cx - m, cy - m);
-                l.line_to(c, cx + m, cy + m);
-                l.move_to(c, cx + m, cy - m);
-                l.line_to(c, cx - m, cy + m);
+            .close => for ([_][2]usize{ .{ 0, 2 }, .{ 1, 3 } }) |e| {
+                l.move_to(c, cx + ends[e[0]][0], cy + ends[e[0]][1]);
+                l.line_to(c, cx + ends[e[1]][0], cy + ends[e[1]][1]);
             },
-            .maximize => if (look.maximized) {
-                l.rectangle(c, cx - m, cy - m + 2, mark - 2, mark - 2);
-                l.move_to(c, cx - m + 2.5, cy - m);
-                l.line_to(c, cx + m, cy - m);
-                l.line_to(c, cx + m, cy + m - 2.5);
-            } else l.rectangle(c, cx - m, cy - m, mark, mark),
+            .maximize => l.rectangle(c, cx - m, cy - m, 2 * m, 2 * m),
             .minimize => {
-                l.move_to(c, cx - m, cy + m - 1);
-                l.line_to(c, cx + m, cy + m - 1);
+                l.move_to(c, cx - m, cy);
+                l.line_to(c, cx + m, cy);
             },
         }
         l.stroke(c);
+        if (button == .minimize) {
+            for ([_]f64{ -m, m }) |dx| {
+                l.arc(c, cx + dx, cy, 1.5, 0, 2 * pi);
+                l.fill(c);
+            }
+        } else for (ends) |e| {
+            l.arc(c, cx + e[0], cy + e[1], 1.5, 0, 2 * pi);
+            l.fill(c);
+        }
     }
 
     const room = right - 12 - 6;
@@ -236,7 +239,7 @@ fn paint(data: []u8, look: Look, title: []const u8) !void {
     const font = l.font() orelse return;
     defer l.font_free(font);
     l.font_family(font, &family_buf);
-    l.font_size(font, look.size * 1024);
+    l.font_size(font, @min(look.size, @round(h * 0.56)) * 1024);
     l.layout_font(layout, font);
     l.layout_single(layout, 1);
     l.layout_width(layout, @intFromFloat(room * 1024));
@@ -311,27 +314,19 @@ const sample: Look = .{
     .can_minimize = true,
     .size = 14,
     .generation = 0,
-    .colors = .{
-        .on = .{ .r = 10, .g = 20, .b = 30 },
-        .on_text = .{ .r = 255, .g = 255, .b = 255 },
-        .off = .{ .r = 0, .g = 0, .b = 0 },
-        .off_text = .{ .r = 200, .g = 200, .b = 200 },
-        .accent = .{ .r = 0, .g = 0, .b = 255 },
-        .danger = .{ .r = 255, .g = 0, .b = 0 },
-    },
 };
 
 test "buttons sit at the end of the bar" {
     const t = std.testing;
-    try t.expectEqual(.close, buttonAt(sample, 199));
-    try t.expectEqual(.close, buttonAt(sample, 168));
-    try t.expectEqual(.maximize, buttonAt(sample, 167));
-    try t.expectEqual(.minimize, buttonAt(sample, 105));
-    try t.expectEqual(null, buttonAt(sample, 103));
-    try t.expectEqual(null, buttonAt(sample, 200));
+    try t.expectEqual(.close, buttonAt(sample, 199, 5));
+    try t.expectEqual(.close, buttonAt(sample, 172, 5));
+    try t.expectEqual(.maximize, buttonAt(sample, 171, 5));
+    try t.expectEqual(.minimize, buttonAt(sample, 117, 5));
+    try t.expectEqual(null, buttonAt(sample, 115, 5));
+    try t.expectEqual(null, buttonAt(sample, 200, 5));
     var only = sample;
     only.can_maximize = false;
     only.can_minimize = false;
-    try t.expectEqual(.close, buttonAt(only, 170));
-    try t.expectEqual(null, buttonAt(only, 160));
+    try t.expectEqual(.close, buttonAt(only, 173, 5));
+    try t.expectEqual(null, buttonAt(only, 160, 5));
 }

@@ -12,6 +12,7 @@ pub fn build(b: *std.Build) void {
     scanner.addCustomProtocol(b.path("protocol/river-xkb-bindings-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/river-layer-shell-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/wlr-screencopy-unstable-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/virtual-keyboard-unstable-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/river-input-management-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/river-libinput-config-v1.xml"));
@@ -31,6 +32,7 @@ pub fn build(b: *std.Build) void {
     scanner.generate("river_input_manager_v1", 1);
     scanner.generate("river_libinput_config_v1", 1);
     scanner.generate("zwlr_virtual_pointer_manager_v1", 1);
+    scanner.generate("zwlr_screencopy_manager_v1", 1);
     scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
     scanner.generate("river_window_manager_v1", 4);
     scanner.generate("river_xkb_bindings_v1", 3);
@@ -41,5 +43,5 @@ pub fn build(b: *std.Build) void {
     mod.addImport("wayland", kit.module(scanner.result, &.{}));
     mod.linkSystemLibrary("wayland-client", .{});
     kit.check(mod);
-    kit.tests(&.{ "src/tree.zig", "src/game.zig", "src/kde_input.zig" }, uses);
+    kit.tests(&.{ "src/tree.zig", "src/game.zig", "src/skin.zig", "src/kde_input.zig" }, uses);
 }
