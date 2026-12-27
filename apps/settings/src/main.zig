@@ -331,4 +331,5 @@ test {
     _ = network;
     _ = look;
     _ = panel;
+    _ = @import("arrange.zig");
 }

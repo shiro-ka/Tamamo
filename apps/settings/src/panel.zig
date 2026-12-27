@@ -2,7 +2,9 @@ const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
 const config = @import("tamamo_panel");
+const look = @import("tamamo_look");
 const ui = @import("ui.zig");
+const board = @import("board.zig");
 
 var gpa: std.mem.Allocator = undefined;
 var ready = false;
@@ -17,6 +19,7 @@ var button_radius: f32 = 0;
 var button_radius_theme = true;
 var float: f32 = 0;
 var radius: f32 = 0;
+var plate_gap: f32 = 0;
 var opacity: f32 = 1;
 var hover_delay: f32 = 0;
 var preview_size: f32 = 0;
@@ -36,7 +39,7 @@ var clock_date: usize = 0;
 var clock_size: f32 = 0;
 
 const side_labels = [_][]const u8{ "左", "右", "上", "下" };
-const indicator_labels = [_][]const u8{ "ボタンの背景", "点", "線", "なし" };
+const indicator_labels = [_][]const u8{ "ひし形", "ボタンの背景", "点", "線", "なし" };
 const screen_labels = [_][]const u8{ "すべての画面", "メインの画面だけ" };
 const clock_form_labels = [_][]const u8{ "24時間", "12時間", "12時間 AM/PM" };
 const clock_way_labels = [_][]const u8{ "1行", "縦" };
@@ -53,6 +56,7 @@ fn fromSettings() void {
     button_radius = @floatFromInt(s.button_radius orelse 6);
     float = @floatFromInt(s.float);
     radius = @floatFromInt(s.radius);
+    plate_gap = @floatFromInt(s.plate_gap);
     opacity = s.opacity * 100;
     hover_delay = @floatFromInt(s.hover_delay_ms);
     preview_size = @floatFromInt(s.preview_size);
@@ -65,9 +69,9 @@ fn fromSettings() void {
     clock_date = @backingInt(s.clock_date);
     clock_size = @floatFromInt(s.clock_size);
     bg_theme = s.background == null;
-    bg_hsv = .fromColor(colorOf(s.background) orelse tamamo_theme.current.bg);
+    bg_hsv = .fromColor(colorOf(s.background) orelse look.bg);
     accent_theme = s.accent == null;
-    accent_hsv = .fromColor(colorOf(s.accent) orelse tamamo_theme.current.accent_tint);
+    accent_hsv = .fromColor(colorOf(s.accent) orelse look.plate);
 }
 
 fn colorOf(text: ?[]const u8) ?dvui.Color {
@@ -94,6 +98,7 @@ fn toSettings() config.Settings {
     out.button_radius = if (button_radius_theme) null else u16Of(button_radius);
     out.float = u16Of(float);
     out.radius = u16Of(radius);
+    out.plate_gap = u16Of(plate_gap);
     out.opacity = @round(opacity) / 100;
     out.hover_delay_ms = @intFromFloat(@round(@max(0, hover_delay)));
     out.preview_size = u16Of(preview_size);
@@ -107,6 +112,7 @@ fn toSettings() config.Settings {
     out.clock_size = u16Of(clock_size);
     out.background = if (bg_theme) null else hex(&bg_text, bg_hsv);
     out.accent = if (accent_theme) null else hex(&accent_text, accent_hsv);
+    board.store(&out);
     return out;
 }
 
@@ -124,7 +130,9 @@ fn load(allocator: std.mem.Allocator) !void {
     var loaded = config.load(gpa, dvui.io);
     defer loaded.deinit();
     s = loaded.settings;
+    board.open(gpa, loaded.settings);
     s.pins = null;
+    s.panels = null;
     s.background = null;
     s.accent = null;
     if (loaded.settings.background) |b| s.background = try gpa.dupe(u8, b);
@@ -145,11 +153,14 @@ pub fn frame(allocator: std.mem.Allocator) void {
     load(allocator) catch return;
     var changed = false;
     {
-        ui.heading("位置と大きさ", 0);
+        if (board.frame(toSettings())) changed = true;
+
+        ui.heading("位置と大きさ", 1);
         if (ui.choose("出す位置", 1, &side_labels, &side)) changed = true;
         if (ui.slide("太さ", 2, "{d:.0} px", &size, 24, 128, 1)) changed = true;
         if (ui.slide("画面の縁からの距離", 3, "{d:.0} px", &float, 0, 32, 1)) changed = true;
         if (ui.slide("パネルの角の丸み", 4, "{d:.0} px", &radius, 0, 32, 1)) changed = true;
+        if (ui.slide("パネルの間", 6, "{d:.0} px", &plate_gap, 0, 32, 1)) changed = true;
         if (ui.choose("出す画面", 5, &screen_labels, &screens)) changed = true;
 
         ui.heading("ボタン", 10);
@@ -173,36 +184,31 @@ pub fn frame(allocator: std.mem.Allocator) void {
             if (colorRow("背景の色を指定する", 21, &custom, &bg_hsv)) changed = true;
             bg_theme = !custom;
         }
-        if (ui.slide("背景の不透明度", 22, "{d:.0} %", &opacity, 10, 100, 5)) changed = true;
+        if (ui.slide("背景の不透明度", 22, "{d:.0} %", &opacity, 0, 100, 5)) changed = true;
         {
             var custom = !accent_theme;
             if (colorRow("強調の色を指定する", 23, &custom, &accent_hsv)) changed = true;
             accent_theme = !custom;
         }
 
-        ui.heading("表示するもの", 30);
-        if (ui.check("アプリの起動ボタン", 31, &s.launcher)) changed = true;
-        if (ui.check("トレイ", 32, &s.tray)) changed = true;
-        if (ui.check("並べ方を選ぶボタン", 37, &s.arrange)) changed = true;
+        ui.heading("ホバー", 30);
         if (ui.slide("題名が出るまで", 34, "{d:.0} ミリ秒", &hover_delay, 0, 2000, 50)) changed = true;
         if (ui.check("ホバーでウィンドウの中身を出す", 35, &s.preview)) changed = true;
         if (s.preview and ui.slide("中身の大きさ", 36, "{d:.0} px", &preview_size, 120, 480, 10)) changed = true;
 
         ui.heading("時計", 40);
-        if (ui.check("時計を出す", 33, &s.clock)) changed = true;
-        if (s.clock) {
-            const upright = side < 2;
-            if (ui.choose("形式", 41, &clock_form_labels, &clock_form)) changed = true;
-            if (ui.check("頭の0を付ける", 42, &s.clock_zero)) changed = true;
-            if (upright and ui.choose("並べ方", 43, &clock_way_labels, &clock_way)) changed = true;
-            if (upright and clock_form == 2 and ui.choose("AM/PM の出し方", 44, &clock_mark_labels, &clock_mark)) changed = true;
-            if (ui.choose("日付", 45, &clock_date_labels, &clock_date)) changed = true;
-            if (ui.slide("時計の文字の大きさ", 46, "{d:.0}", &clock_size, 8, 24, 1)) changed = true;
-        }
+        const upright = side < 2;
+        if (ui.choose("形式", 41, &clock_form_labels, &clock_form)) changed = true;
+        if (ui.check("頭の0を付ける", 42, &s.clock_zero)) changed = true;
+        if (upright and ui.choose("並べ方", 43, &clock_way_labels, &clock_way)) changed = true;
+        if (upright and clock_form == 2 and ui.choose("AM/PM の出し方", 44, &clock_mark_labels, &clock_mark)) changed = true;
+        if (ui.choose("日付", 45, &clock_date_labels, &clock_date)) changed = true;
+        if (ui.slide("時計の文字の大きさ", 46, "{d:.0}", &clock_size, 8, 24, 1)) changed = true;
 
         if (tamamo_theme.ui.pressTwice(@src(), "", "すべて最初の値に戻す", "もう一度押すと戻す", .{ .margin = .{ .y = 24 } })) {
             s = .{};
             fromSettings();
+            board.reset(s);
             changed = true;
         }
     }
