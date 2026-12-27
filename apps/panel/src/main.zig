@@ -207,6 +207,7 @@ var arranging: ?usize = null;
 var arrange_pos: f32 = 0;
 var apps: ?[]pins.Pin = null;
 var query_buf: [128]u8 = @splat(0);
+var pointed_app: ?pins.Pin = null;
 var tray: ?*tray_mod.Tray = null;
 var previews: ?*preview.Previews = null;
 var center: ?*notify.Center = null;
@@ -1390,6 +1391,10 @@ fn launcherButton(wins: *layer.Windows, bi: usize) bool {
 fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = if (first) .highlight else .control, .background = first, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .corners = .all(tamamo_theme.current.radius.part) });
+    for (dvui.events()) |*e| {
+        if (e.evt != .mouse or e.evt.mouse.button != .right or e.evt.mouse.action != .press) continue;
+        if (bw.matchEvent(e)) pointed_app = app;
+    }
     bw.processEvents();
     bw.drawBackground();
     {
@@ -2247,6 +2252,9 @@ fn launcherFrame(wins: *layer.Windows) bool {
     head.deinit();
     if (power) openPower(true);
 
+    for (dvui.events()) |*e| {
+        if (e.evt == .mouse and e.evt.mouse.button == .right and e.evt.mouse.action == .press and !e.handled) pointed_app = null;
+    }
     var first: ?pins.Pin = null;
     {
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
@@ -2261,6 +2269,22 @@ fn launcherFrame(wins: *layer.Windows) bool {
                 keep = false;
             }
             idx += 1;
+        };
+        const ctx = dvui.context(@src(), .{ .rect = scroll.data().borderRectScale().r }, .{});
+        defer ctx.deinit();
+        if (ctx.activePoint()) |at| if (pointed_app) |app| {
+            var more = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(at) }, .{});
+            defer more.deinit();
+            if (menuItem("起動", 0)) {
+                launchAt(wins, middleOf(launcher orelse 0), app);
+                more.close();
+                keep = false;
+            }
+            const on = isPinned(app.id);
+            if (menuItem(if (on) "ピン留めを外す" else "ピン留めする", 1)) {
+                setPinned(app, !on);
+                more.close();
+            }
         };
     }
     if (entered) {
@@ -2285,8 +2309,12 @@ fn launcherFrame(wins: *layer.Windows) bool {
     return keep;
 }
 
-fn setPinned(g: *const Group, pin_it: bool) void {
-    const d = g.desktop() orelse return;
+fn isPinned(id: []const u8) bool {
+    for (pinned) |p| if (std.mem.eql(u8, p.id, id)) return true;
+    return false;
+}
+
+fn setPinned(d: pins.Pin, pin_it: bool) void {
     var next: std.ArrayList(pins.Pin) = .empty;
     for (pinned) |p| {
         if (!pin_it and std.mem.eql(u8, p.id, d.id)) continue;
@@ -2305,6 +2333,7 @@ fn setPinned(g: *const Group, pin_it: bool) void {
     var next_set = set;
     next_set.pins = ids.items;
     config.save(gpa, io, next_set) catch {};
+    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
 }
 
 fn menuLook(y: f32, at: ?[2]f32, opts: dvui.Options) dvui.Options {
@@ -2398,7 +2427,7 @@ fn menuFrame(wins: *layer.Windows, m: *const Menu) bool {
         }
         idx += 1;
         if (menuItem(if (g.pin != null) "ピン留めを外す" else "ピン留めする", idx)) {
-            setPinned(g, g.pin == null);
+            setPinned(d, g.pin == null);
             keep = false;
         }
         idx += 1;
