@@ -212,6 +212,7 @@ const Window = struct {
     game: ?bool = null,
     skins: [2]?tokens.Rgba = @splat(null),
     skins_known: [2]bool = @splat(false),
+    orbit: usize = 0,
     probe: ?*skin.Probe = null,
     watch: skin.Watch = .{},
     top: [3]i32 = @splat(0),
@@ -794,10 +795,13 @@ fn onManager(m: *river.WindowManagerV1, event: river.WindowManagerV1.Event, _: ?
     }
 }
 
+var last_orbit: usize = 0;
+
 fn addWindow(obj: *river.WindowV1) !void {
     const w = try gpa.create(Window);
     next_id += 1;
-    w.* = .{ .obj = obj, .node = try obj.getNode(), .id = next_id, .born = nowNs() };
+    last_orbit += 1 + @as(usize, @intCast(@mod(@divTrunc(nowNs(), 1000), 7)));
+    w.* = .{ .obj = obj, .node = try obj.getNode(), .id = next_id, .born = nowNs(), .orbit = last_orbit };
     try windows.append(gpa, w);
     obj.setListener(*Window, onWindow, w);
 }
@@ -1135,6 +1139,10 @@ fn onTime() bool {
 fn skinOf(w: *const Window) ?tokens.Rgba {
     const on = @intFromBool(w == focused());
     return w.skins[if (w.skins_known[on]) on else 1 - on];
+}
+
+fn plain(w: *const Window) bool {
+    return (w.skins_known[0] or w.skins_known[1]) and skinOf(w) == null;
 }
 
 fn aimAll() void {
@@ -3045,6 +3053,7 @@ fn showBar(o: *const Output, w: *Window, width: i32, edge: i32) i32 {
         .can_maximize = canMaximize(w),
         .can_minimize = w.parent == null,
         .ground = skinOf(w),
+        .orbit = if (plain(w)) w.orbit % 8 else null,
         .size = bar_font,
         .generation = bar_generation,
     };

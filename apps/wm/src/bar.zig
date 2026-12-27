@@ -6,6 +6,7 @@ const river = wayland.client.river;
 const tokens = @import("tamamo_tokens");
 const Kit = @import("frame.zig").Kit;
 const skin = @import("skin.zig");
+const orbits = @import("orbits.zig");
 const linux = std.os.linux;
 
 pub const height = 24;
@@ -29,6 +30,7 @@ pub const Look = struct {
     hover: ?Button = null,
     down: bool = false,
     ground: ?tokens.Rgba = null,
+    orbit: ?usize = null,
     size: f32,
     generation: u32,
 
@@ -72,6 +74,11 @@ const Lib = struct {
     fill: *const fn (*anyopaque) callconv(.c) void,
     stroke: *const fn (*anyopaque) callconv(.c) void,
     clip: *const fn (*anyopaque) callconv(.c) void,
+    new_path: *const fn (*anyopaque) callconv(.c) void,
+    linear: *const fn (f64, f64, f64, f64) callconv(.c) ?*anyopaque,
+    stop: *const fn (*anyopaque, f64, f64, f64, f64, f64) callconv(.c) void,
+    pattern: *const fn (*anyopaque, *anyopaque) callconv(.c) void,
+    pattern_free: *const fn (*anyopaque) callconv(.c) void,
     layout: *const fn (*anyopaque) callconv(.c) ?*anyopaque,
     layout_show: *const fn (*anyopaque, *anyopaque) callconv(.c) void,
     layout_text: *const fn (*anyopaque, [*]const u8, c_int) callconv(.c) void,
@@ -125,6 +132,11 @@ fn load() ?*const Lib {
         .{ "fill", "cairo_fill" },
         .{ "stroke", "cairo_stroke" },
         .{ "clip", "cairo_clip" },
+        .{ "new_path", "cairo_new_path" },
+        .{ "linear", "cairo_pattern_create_linear" },
+        .{ "stop", "cairo_pattern_add_color_stop_rgba" },
+        .{ "pattern", "cairo_set_source" },
+        .{ "pattern_free", "cairo_pattern_destroy" },
     }) |t| @field(l, t[0]) = @ptrCast(@alignCast(std.c.dlsym(cairo, t[1]) orelse return null));
     inline for (.{
         .{ "layout", "pango_cairo_create_layout" },
@@ -151,6 +163,34 @@ fn ink(l: *const Lib, c: *anyopaque, color: tokens.Rgba) void {
 
 fn part(v: u8) f64 {
     return @as(f64, @floatFromInt(v)) / 255;
+}
+
+const orbit_fade = 80;
+const orbit_least = 200;
+
+fn orbit(l: *const Lib, c: *anyopaque, index: usize, from: f64, w: f64, part_of: f64) void {
+    if (w - from < orbit_least) return;
+    const o = orbits.all[index % orbits.all.len];
+    l.line_width(c, 1);
+    for (o.arcs) |a| {
+        const p = l.linear(from, 0, from + orbit_fade, 0) orelse return;
+        defer l.pattern_free(p);
+        l.stop(p, 0, part(lit.r), part(lit.g), part(lit.b), 0);
+        l.stop(p, 1, part(lit.r), part(lit.g), part(lit.b), a[3] * part_of);
+        l.pattern(c, p);
+        const reach_angle = std.math.asin(@min(1, w / a[2]));
+        l.new_path(c);
+        l.arc(c, w + a[0], a[1], a[2], std.math.pi / 2.0 - reach_angle, std.math.pi / 2.0 + reach_angle);
+        l.stroke(c);
+    }
+    for (o.dots) |d| {
+        const x = w + d[0];
+        const shown = std.math.clamp((x - from) / orbit_fade, 0, 1);
+        l.source(c, part(lit.r), part(lit.g), part(lit.b), d[3] * part_of * shown);
+        l.new_path(c);
+        l.arc(c, x, d[1], d[2], 0, 2 * std.math.pi);
+        l.fill(c);
+    }
 }
 
 fn mix(a: tokens.Rgba, b: tokens.Rgba, t: f32) tokens.Rgba {
@@ -245,8 +285,10 @@ fn paint(data: []u8, look: Look, title: []const u8) !void {
     l.layout_width(layout, @intFromFloat(room * 1024));
     l.layout_ellipsize(layout, 3);
     l.layout_text(layout, title.ptr, @intCast(title.len));
+    var tw: c_int = 0;
     var th: c_int = 0;
-    l.layout_size(layout, null, &th);
+    l.layout_size(layout, &tw, &th);
+    if (look.orbit) |i| orbit(l, c, i, 12 + @as(f64, @floatFromInt(tw)) + 14, w, if (look.focused) 1 else 0.55);
     ink(l, c, text);
     l.move_to(c, 12, @round((h - @as(f64, @floatFromInt(th))) / 2));
     l.layout_show(c, layout);
