@@ -315,6 +315,7 @@ const Bar = struct {
     apps_at: f32 = 0,
     apps_n: usize = 0,
     apps_folded: bool = false,
+    tray_shown: usize = 0,
     region: [plates.most_plates][4]i32 = @splat(.{ 0, 0, 0, 0 }),
     region_n: usize = std.math.maxInt(usize),
 };
@@ -893,8 +894,8 @@ fn foldFrame(wins: *layer.Windows, shape: Fold) bool {
             for (tray_items[0..tray_n], 0..) |*it, k| {
                 if (it.passive) continue;
                 defer i += 1;
-                if (i < tray_shown) continue;
-                const r = trayCell(it, k, foldCellRect(spot, i - tray_shown), f.bar, f.y);
+                if (i < b.tray_shown) continue;
+                const r = trayCell(it, k, foldCellRect(spot, i - b.tray_shown), f.bar, f.y);
                 if (r.click or r.right) keep = false;
             }
         },
@@ -1012,8 +1013,6 @@ fn requestShots(w: Want) void {
     pv.request(targets[0..n]);
 }
 
-var tray_shown: usize = 0;
-
 fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
     var n: usize = 0;
     for (tray_items[0..tray_n]) |it| {
@@ -1023,7 +1022,7 @@ fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
     const length = if (set.vertical()) at.h else at.w;
     const room: usize = @intFromFloat(@max(1, length / step + plates.slack));
     const folded = n > room;
-    tray_shown = if (folded) room - 1 else n;
+    b.tray_shown = if (folded) room - 1 else n;
     const used = step * @as(f32, @floatFromInt(@min(n, room)));
     var from = at;
     if (set.vertical()) from.y += (length - used) / 2 else from.x += (length - used) / 2;
@@ -1032,7 +1031,7 @@ fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
     for (tray_items[0..tray_n], 0..) |*it, k| {
         if (it.passive) continue;
         defer i += 1;
-        if (i >= tray_shown) continue;
+        if (i >= b.tray_shown) continue;
         const r = trayCell(it, k, cellAt(from, step, i), bi, null);
         if (r.hovered) {
             var key_buf: [128]u8 = undefined;
@@ -1042,7 +1041,7 @@ fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
         }
     }
     if (folded) {
-        if (foldCell(b, bi, .tray, cellAt(from, step, tray_shown), n - tray_shown, false)) hovered_any = true;
+        if (foldCell(b, bi, .tray, cellAt(from, step, b.tray_shown), n - b.tray_shown, false)) hovered_any = true;
     } else dropFold(bi, .tray);
     return hovered_any;
 }
