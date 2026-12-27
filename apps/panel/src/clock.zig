@@ -74,10 +74,7 @@ pub fn show(set: config.Settings, id: dvui.Id) void {
     const small = full.withSize(@max(7, full.size * 0.7));
     const note = tamamo_theme.current.text_note;
 
-    var box = dvui.box(@src(), .{ .dir = if (vertical) .vertical else .horizontal }, if (vertical)
-        .{ .gravity_x = 0.5, .padding = .{ .h = 6 } }
-    else
-        .{ .gravity_y = 0.5, .padding = .{ .x = 8, .w = 8 } });
+    var box = dvui.box(@src(), .{ .dir = if (vertical) .vertical else .horizontal }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
     defer box.deinit();
 
     const drop = if (vertical) 0 else (big.textHeight() - small.textHeight()) * 0.6;
@@ -89,6 +86,18 @@ pub fn show(set: config.Settings, id: dvui.Id) void {
     if (half) |t| if (!vertical or set.clock_mark == .below) put(t, 3, small, note, vertical, drop);
     if (set.clock_date != .none) put(date, 4, small, note, vertical, drop);
     if (set.clock_date == .weekday) put(days[@intCast(tm.wday)], 5, small, note, vertical, drop);
+}
+
+pub fn showDate(set: config.Settings, id: dvui.Id) void {
+    var now = time(null);
+    var tm: Tm = undefined;
+    if (localtime_r(&now, &tm) == null) return;
+    if (dvui.timerDoneOrNone(id)) dvui.timer(id, @max(1, 60 - tm.sec) * std.time.us_per_s);
+    var buf: [16]u8 = undefined;
+    const date = std.fmt.bufPrint(&buf, "{d}/{d}", .{ @as(u32, @intCast(tm.mon + 1)), @as(u32, @intCast(tm.mday)) }) catch return;
+    const full = dvui.themeGet().font_body.withSize(@floatFromInt(std.math.clamp(set.clock_size, 6, 64)));
+    const room: f32 = @as(f32, @floatFromInt(set.size)) - 8;
+    dvui.labelNoFmt(@src(), date, .{}, .{ .font = if (set.vertical()) fitted(full, room) else full, .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{} });
 }
 
 test "hour" {

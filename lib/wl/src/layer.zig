@@ -378,6 +378,20 @@ pub const Surface = struct {
         _ = wl.marshal(region, 0, null, wl.get_version(region), 1, &dargs);
     }
 
+    pub fn takeClicks(self: *Surface, spots: []const [4]i32) void {
+        const comp = self.shell.compositor orelse return;
+        var rargs = [_]Arg{.{ .n = 0 }};
+        const region = wl.marshal(comp, 1, wl.region_interface, wl.get_version(comp), 0, &rargs) orelse return;
+        for (spots) |s| {
+            var args = [_]Arg{ .{ .i = s[0] }, .{ .i = s[1] }, .{ .i = s[2] }, .{ .i = s[3] } };
+            _ = wl.marshal(region, 1, null, wl.get_version(region), 0, &args);
+        }
+        var sargs = [_]Arg{.{ .o = region }};
+        _ = wl.marshal(self.surface, 5, null, wl.get_version(self.surface), 0, &sargs);
+        var dargs = [_]Arg{.{ .u = 0 }};
+        _ = wl.marshal(region, 0, null, wl.get_version(region), 1, &dargs);
+    }
+
     pub fn fade(self: *Surface, part: f32) void {
         const fades = self.shell.fades orelse return;
         if (self.veil == null) {

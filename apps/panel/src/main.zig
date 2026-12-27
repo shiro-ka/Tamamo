@@ -3,8 +3,10 @@ const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
 const layer = @import("tamamo_wl");
 const link = @import("tamamo_link");
-const icons = @import("icons.zig");
-const pins = @import("pins.zig");
+const icons = @import("tamamo_icons");
+const pins = @import("tamamo_pins");
+const hud = @import("tamamo_look");
+const Order = @import("order.zig").Order;
 const popup = @import("tamamo_popup");
 const tray_mod = @import("tray.zig");
 const desktop = @import("tamamo_desktop");
@@ -14,6 +16,7 @@ const clip = @import("clip.zig");
 const polkit = @import("polkit.zig");
 const secrets = @import("tamamo_secret");
 const config = @import("tamamo_panel");
+const plates = config.plates;
 const clock = @import("clock.zig");
 const time = clock.time;
 const preview = @import("preview.zig");
@@ -37,21 +40,19 @@ fn rgba(text: ?[]const u8) ?dvui.Color {
 
 fn alongRect(r: dvui.Rect.Physical) f32 {
     const scale = dvui.windowNaturalScale();
-    return if (set.vertical()) (r.y + r.h / 2) / scale else (r.x + r.w / 2) / scale;
+    return (if (set.vertical()) (r.y + r.h / 2) / scale else (r.x + r.w / 2) / scale) + @as(f32, @floatFromInt(set.float));
 }
 
-fn crossExpand() dvui.Options.Expand {
-    return if (set.vertical()) .horizontal else .vertical;
+fn unit() f32 {
+    return @floatFromInt(@max(1, set.size));
 }
 
-fn spacing() dvui.Rect {
-    const h: f32 = @as(f32, @floatFromInt(set.button_spacing)) / 2;
-    return if (set.vertical()) .{ .y = h, .h = h } else .{ .x = h, .w = h };
+fn lane(at: f32, length: f32) dvui.Rect {
+    return if (set.vertical()) .{ .y = at, .w = unit(), .h = length } else .{ .x = at, .w = length, .h = unit() };
 }
 
-fn buttonCorners() ?dvui.CornerRect {
-    const r = set.button_radius orelse return null;
-    return .all(@floatFromInt(r));
+fn buttonCorners() dvui.CornerRect {
+    return .round(if (set.button_radius) |x| @floatFromInt(x) else tamamo_theme.current.radius.control);
 }
 
 fn screenPoint(bi: usize, pos: f32) [2]i32 {
@@ -158,11 +159,14 @@ fn nowNs() i128 {
     return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
 }
 const Menu = struct { bar: usize, key: Key, y: f32, at: ?[2]f32 = null, one: ?u32 = null, output: ?*anyopaque = null, blank: bool = false };
+const Fold = struct { bar: usize, kind: Kind, y: f32, n: usize, pinned: bool, left: i128 = 0 };
+const Kind = enum { apps, tray };
 const TrayMenu = struct { bar: usize, item: tray_mod.Address, y: f32, after: u64 };
 const Want = union(enum) {
     none,
     tooltip: Tooltip,
     menu: Menu,
+    fold: Fold,
     launcher: usize,
     history: usize,
     arranging: usize,
@@ -184,6 +188,10 @@ var want: Want = .none;
 var shown: Want = .none;
 var popup_win: ?*popup.Popup = null;
 var menu: ?Menu = null;
+var fold: ?Fold = null;
+var order: Order = undefined;
+var windows: *layer.Windows = undefined;
+var grab: ?struct { key: Key, bar: usize, at: [2]f32, active: bool = false } = null;
 var launcher: ?usize = null;
 var power_view = false;
 var apps_stamp: u64 = 0;
@@ -304,6 +312,11 @@ const Bar = struct {
     tip: ?Tooltip = null,
     hover_key: Key = .{},
     hover_since: i128 = 0,
+    apps_at: f32 = 0,
+    apps_n: usize = 0,
+    apps_folded: bool = false,
+    region: [plates.most_plates][4]i32 = @splat(.{ 0, 0, 0, 0 }),
+    region_n: usize = std.math.maxInt(usize),
 };
 var bars: [max_bars]Bar = undefined;
 var bar_n: usize = 0;
@@ -388,80 +401,206 @@ fn firstChar(text: []const u8) []const u8 {
 
 const ButtonResult = struct { click: bool, right: bool, hovered: bool, y: f32, id: dvui.Id };
 
-fn drawIndicator(r: dvui.Rect.Physical, active: bool) void {
-    const scale = dvui.windowNaturalScale();
-    const color = rgba(set.accent) orelse dvui.themeGet().color(.highlight, .fill);
-    const c2 = if (active) color else color.opacity(0.6);
-    const t = 3 * scale;
-    var mark: dvui.Rect.Physical = r;
+fn cell(bw: *dvui.ButtonWidget, src: std.builtin.SourceLocation, id: usize, r: dvui.Rect) void {
+    bw.init(src, .{ .draw_focus = false }, .{ .id_extra = id, .rect = r, .background = false, .margin = .{}, .padding = .{}, .style = .control });
+}
+
+fn backing(rs: dvui.RectScale, color: dvui.Color) void {
+    const side: f32 = @floatFromInt(set.icon_size + 2 * set.button_padding);
+    const space: f32 = @floatFromInt(set.button_spacing);
+    const w = @min(side, unit() - 4, rs.r.w / rs.s - space) * rs.s;
+    const h = @min(side, unit() - 4, rs.r.h / rs.s - space) * rs.s;
+    if (w <= 0 or h <= 0) return;
+    (dvui.Rect.Physical{ .x = rs.r.x + (rs.r.w - w) / 2, .y = rs.r.y + (rs.r.h - h) / 2, .w = w, .h = h }).fill(buttonCorners().scale(rs.s, dvui.CornerRect.Physical), .{ .color = .{ .color = color } });
+}
+
+fn opened(bw: *dvui.ButtonWidget, on: bool) void {
+    if (on) backing(bw.data().contentRectScale(), hud.stone);
+}
+
+fn edgeMarks(rs: dvui.RectScale, n: usize, active: bool) void {
+    const accent = rgba(set.accent) orelse hud.accent;
+    const color = if (active) accent else if (set.accent != null) accent.opacity(0.7) else hud.dim;
+    const away = unit() / 2 - 4;
+    const k = rs.r.w / rs.s / 2;
+    const l = rs.r.h / rs.s / 2;
+    const mid: hud.Pen = .middle(rs);
+    const p = switch (set.side) {
+        .right => mid.moved(@min(away, k), 0),
+        .left => mid.moved(-@min(away, k), 0),
+        .top => mid.moved(0, -@min(away, l)),
+        .bottom => mid.moved(0, @min(away, l)),
+    };
+    const x: f32 = if (set.vertical()) 0 else 1;
+    const y = 1 - x;
     switch (set.indicator) {
-        .background, .none => return,
-        .dot => {
-            const d = 6 * scale;
-            mark = switch (set.side) {
-                .right => .{ .x = r.x + r.w - d - 1 * scale, .y = r.y + r.h / 2 - d / 2, .w = d, .h = d },
-                .left => .{ .x = r.x + 1 * scale, .y = r.y + r.h / 2 - d / 2, .w = d, .h = d },
-                .top => .{ .x = r.x + r.w / 2 - d / 2, .y = r.y + 1 * scale, .w = d, .h = d },
-                .bottom => .{ .x = r.x + r.w / 2 - d / 2, .y = r.y + r.h - d - 1 * scale, .w = d, .h = d },
-            };
-            mark.fill(.all(d * 0.49), .{ .color = .{ .color = c2 } });
-            return;
+        .background, .none => {},
+        .diamond, .dot => for (0..@min(n, 2)) |i| {
+            const off: f32 = if (n < 2) 0 else if (i == 0) -5 else 5;
+            if (set.indicator == .diamond) p.diamond(x * off, y * off, 2.8, color) else p.dot(x * off, y * off, 2, color);
         },
-        .line => {
-            mark = switch (set.side) {
-                .right => .{ .x = r.x + r.w - t, .y = r.y + r.h * 0.25, .w = t, .h = r.h * 0.5 },
-                .left => .{ .x = r.x, .y = r.y + r.h * 0.25, .w = t, .h = r.h * 0.5 },
-                .top => .{ .x = r.x + r.w * 0.25, .y = r.y, .w = r.w * 0.5, .h = t },
-                .bottom => .{ .x = r.x + r.w * 0.25, .y = r.y + r.h - t, .w = r.w * 0.5, .h = t },
-            };
-            mark.fill(.all(t / 2), .{ .color = .{ .color = c2 } });
-        },
+        .line => p.stroke(&.{ .{ -8 * x, -8 * y }, .{ 8 * x, 8 * y } }, 3, color, false),
     }
 }
 
-fn groupButton(g: *const Group) ButtonResult {
+fn plateUnder(rs: dvui.RectScale) void {
+    const k = unit() / 48;
+    const p = hud.Pen.middle(rs).scaled(k);
+    p.fill(&hud.pointed(@min(21, rs.r.w / rs.s / k / 2), @min(17, rs.r.h / rs.s / k / 2)), rgba(set.accent) orelse hud.plate);
+}
+
+fn appMark(rs: dvui.RectScale, n: usize, active: bool) void {
+    if (set.indicator == .diamond) return if (active) plateUnder(rs) else if (n > 0) edgeMarks(rs, n, false);
+    if (active) backing(rs, rgba(set.accent) orelse dvui.themeGet().color(.highlight, .fill)) else if (n > 0 and set.indicator == .background) backing(rs, dvui.themeGet().color(.control, .fill));
+    if (n > 0) edgeMarks(rs, n, active);
+}
+
+fn picked(ic: icons.Icon, px: f32) void {
+    const size: dvui.Size = .all(px);
+    _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
+}
+
+fn appCell(g: *const Group, r: dvui.Rect, bi: usize, origin: [2]f32) ButtonResult {
     const first: ?*layer.Window = if (g.n > 0) g.wins[0] else null;
     const icon = if (g.pin) |p| finder.find(p.icon, p.id) else finder.find(first.?.iconNameText(), first.?.appIdText());
     const active = g.activeIndex() != null;
-    const style: dvui.Theme.Style.Name = if (active) .highlight else .control;
-    const isz: f32 = @floatFromInt(set.icon_size);
-    const size: dvui.Size = .{ .w = isz, .h = isz };
     var bw: dvui.ButtonWidget = undefined;
-    const accent = rgba(set.accent);
-    bw.init(@src(), .{ .draw_focus = false }, .{
-        .id_extra = @truncate(std.hash.Wyhash.hash(0, g.key())),
-        .style = style,
-        .background = g.n > 0 and (set.indicator == .background or active),
-        .color_fill = if (active and accent != null) .{ .color = accent.? } else null,
-        .corners = buttonCorners(),
-        .expand = crossExpand(),
-        .margin = spacing(),
-        .padding = .all(@floatFromInt(set.button_padding)),
-    });
+    cell(&bw, @src(), @truncate(std.hash.Wyhash.hash(0, g.key())), r);
     var right = false;
     for (dvui.events()) |*e| {
-        if (!bw.matchEvent(e)) continue;
-        if (e.evt == .mouse and e.evt.mouse.button == .right and e.evt.mouse.action == .press) {
+        if (e.evt != .mouse or !bw.matchEvent(e)) continue;
+        const m = e.evt.mouse;
+        if (m.action == .press and m.button == .right) {
             e.handle(@src(), bw.data());
             right = true;
-        }
+        } else if (m.action == .press and m.button.pointer()) {
+            grab = .{ .key = .of(g.key()), .bar = bi, .at = onScreen(m.p, origin) };
+        } else if (m.action == .release and m.button.pointer()) grab = null;
     }
     bw.processEvents();
-    bw.drawBackground();
-    if (g.n > 0) drawIndicator(bw.data().borderRectScale().r, active);
-    if (icon) |ic| {
-        const source: dvui.ImageSource = switch (ic) {
-            .image => |bytes| .{ .imageFile = .{ .bytes = bytes, .name = "icon" } },
-            .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height, .invalidation = .bytes } },
-        };
-        _ = dvui.image(@src(), .{ .source = source, .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
-    } else {
+    const rs = bw.data().contentRectScale();
+    appMark(rs, g.n, active);
+    const px = @min(@as(f32, @floatFromInt(set.icon_size)), @min(r.w, r.h));
+    if (icon) |ic| picked(ic, px) else {
         const title = if (g.pin) |p| p.name else if (first.?.titleText().len > 0) first.?.titleText() else first.?.appIdText();
-        dvui.labelNoFmt(@src(), firstChar(title), .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .style = style, .min_size_content = size, .padding = .{} });
+        dvui.labelNoFmt(@src(), firstChar(title), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .color_text = if (active and set.indicator == .diamond) .{ .color = hud.plate_ink } else null });
     }
     const out: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = alongRect(bw.data().borderRectScale().r), .id = bw.data().id };
     bw.deinit();
     return out;
+}
+
+fn onScreen(p: dvui.Point.Physical, origin: [2]f32) [2]f32 {
+    const scale = dvui.windowNaturalScale();
+    return .{ p.x / scale + origin[0], p.y / scale + origin[1] };
+}
+
+fn barOrigin(bi: usize) [2]f32 {
+    const b = bars[bi].bounds;
+    const f: f32 = @floatFromInt(set.float);
+    const w: f32 = @floatFromInt(b.w);
+    const h: f32 = @floatFromInt(b.h);
+    return switch (set.side) {
+        .right => .{ w - f - unit(), f },
+        .bottom => .{ f, h - f - unit() },
+        .left, .top => .{ f, f },
+    };
+}
+
+fn dragEvents(bi: usize, origin: [2]f32) void {
+    const g = if (grab) |*x| x else return;
+    if (g.bar != bi) return;
+    for (dvui.events()) |*e| {
+        if (e.evt != .mouse) continue;
+        const m = e.evt.mouse;
+        if (m.action == .motion) {
+            const at = onScreen(m.p, origin);
+            if (!g.active and @abs(at[0] - g.at[0]) + @abs(at[1] - g.at[1]) > 8) {
+                g.active = true;
+                held = null;
+            }
+            if (g.active) dragTo(bi, at);
+        } else if (m.action == .release and m.button.pointer()) {
+            if (g.active) {
+                e.handled = true;
+                dvui.captureMouse(null, e.num);
+                savePins(null);
+                if (fold) |*f| if (!f.pinned) {
+                    f.left = nowNs();
+                };
+            }
+            grab = null;
+            return;
+        }
+    }
+}
+
+fn dragTo(bi: usize, at: [2]f32) void {
+    const b = &bars[bi];
+    var buf: [64]Group = undefined;
+    const groups = buildGroups(windows, bi, &buf);
+    const from = for (groups, 0..) |*g, i| {
+        if (grab.?.key.eql(g.key())) break i;
+    } else return;
+    const u = unit();
+    var to: ?usize = null;
+    if (fold) |f| if (f.kind == .apps and f.bar == bi and b.apps_folded) {
+        const spot = foldSpot(f, groups.len - b.apps_n);
+        const x = at[0] - spot.r.x - fold_pad;
+        const y = at[1] - spot.r.y - fold_pad;
+        if (x >= 0 and y >= 0 and x < spot.r.w - 2 * fold_pad and y < spot.r.h - 2 * fold_pad) {
+            const c2: usize = @intFromFloat(x / spot.pitch);
+            const r2: usize = @intFromFloat(y / spot.pitch);
+            to = @min(b.apps_n + r2 * spot.cols + @min(c2, spot.cols - 1), groups.len - 1);
+        }
+    };
+    const o = barOrigin(bi);
+    const cross = if (set.vertical()) at[0] - o[0] else at[1] - o[1];
+    const along = (if (set.vertical()) at[1] - o[1] else at[0] - o[0]) - b.apps_at;
+    if (to == null and cross > -u / 4 and cross < u * 1.25 and along > -u) {
+        const k: usize = @intFromFloat(@max(0, along) / u);
+        if (k < b.apps_n) to = k else if (b.apps_folded) {
+            if (k == b.apps_n) {
+                if (fold == null) fold = .{ .bar = bi, .kind = .apps, .y = b.apps_at + (@as(f32, @floatFromInt(k)) + 0.5) * u + @as(f32, @floatFromInt(set.float)), .n = groups.len - b.apps_n, .pinned = false };
+                to = @max(from, b.apps_n);
+            }
+        } else if (along < u * @as(f32, @floatFromInt(groups.len + 1))) to = groups.len - 1;
+    }
+    const target = to orelse return;
+    if (target == from) return;
+    if (order.move(grab.?.key.text(), groups[target].key())) refreshAll();
+}
+
+fn refreshAll() void {
+    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+    if (popup_win) |p| dvui.refresh(&p.win, @src(), null);
+}
+
+fn syncOrder() void {
+    var keep: [256][]const u8 = undefined;
+    var n: usize = 0;
+    for (pinned) |p| {
+        if (n == 128) break;
+        keep[n] = p.id;
+        n += 1;
+    }
+    const own = n;
+    for (windows.list.items) |w| {
+        if (n == keep.len) break;
+        if (w.skipTaskbar()) continue;
+        const id = w.appIdText();
+        const has = for (pinned) |p| {
+            if (matcher.matches(p, id)) break true;
+        } else false;
+        if (has) continue;
+        keep[n] = if (id.len > 0) id else w.uuidText();
+        n += 1;
+    }
+    order.sync(keep[0..own], keep[own..n]);
+}
+
+fn placeInOrder(key: []const u8) usize {
+    return order.find(key) orelse std.math.maxInt(usize);
 }
 
 fn buildGroups(wins: *layer.Windows, bi: usize, out: []Group) []Group {
@@ -487,6 +626,11 @@ fn buildGroups(wins: *layer.Windows, bi: usize, out: []Group) []Group {
             n += 1;
         }
     }
+    std.mem.sort(Group, out[0..n], {}, struct {
+        fn before(_: void, a: Group, b: Group) bool {
+            return placeInOrder(a.key()) < placeInOrder(b.key());
+        }
+    }.before);
     return out[0..n];
 }
 
@@ -513,74 +657,261 @@ fn wakeLoop() void {
 
 fn frame(wins: *layer.Windows, bi: usize) void {
     const b = &bars[bi];
-    if (bi == 0) layoutCards();
-    const fill = (rgba(set.background) orelse dvui.themeGet().color(.window, .fill)).opacity(std.math.clamp(set.opacity, 0, 1));
-    const dir: dvui.enums.Direction = if (set.vertical()) .vertical else .horizontal;
-    var bar = dvui.box(@src(), .{ .dir = dir }, .{ .expand = .both, .background = true, .style = .window, .color_fill = .{ .color = fill }, .corners = .all(@floatFromInt(set.radius)), .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 } });
-    defer bar.deinit();
-
-    var hovered_any = false;
-    b.tip = null;
-    if (set.launcher and launcherButton(wins, bi)) {
-        menu = null;
-        tray_menu = null;
-        openPower(false);
-        launcher = if (launcher == null) bi else null;
+    if (bi == 0) {
+        layoutCards();
+        if (grab == null or !grab.?.active) syncOrder();
     }
-    {
-        var list = dvui.box(@src(), .{ .dir = dir }, .{ .expand = .both });
-        defer list.deinit();
-        var buf: [64]Group = undefined;
-        for (buildGroups(wins, bi, &buf)) |*g| {
-            const r = groupButton(g);
-            if (r.click) {
-                menu = null;
-                launcher = null;
-                tray_menu = null;
-                g.click(wins, bi);
-            }
-            if (r.right) {
-                launcher = null;
-                tray_menu = null;
-                menu = .{ .bar = bi, .key = .of(g.key()), .y = r.y };
-            }
-            if (r.hovered) {
-                var label: [160]u8 = undefined;
-                const len = tooltipLabel(g, &label);
-                if (hover(b, bi, g.key(), r, label[0..len], g)) hovered_any = true;
-            }
-            if (held) |h| if (h.bar == bi and h.key.eql(g.key())) {
-                held_seen = true;
-                if (!r.hovered) {
-                    var label: [160]u8 = undefined;
-                    const len = tooltipLabel(g, &label);
-                    const t = makeTip(bi, h.key.text(), h.y, label[0..len], g);
-                    held = if (t.shot_n > 0) t else null;
-                }
-            };
+    dragEvents(bi, barOrigin(bi));
+    var root = dvui.overlay(@src(), .{ .expand = .both });
+    defer root.deinit();
+    b.tip = null;
+    b.apps_n = 0;
+    b.apps_folded = false;
+
+    const least = set.least();
+    const total = set.units(if (set.vertical()) b.bounds.h else b.bounds.w);
+    var spread: plates.Set = .{};
+    set.arrangement(&spread);
+    if (center == null or center.?.past_n == 0) spread.without(.notes);
+    spread.shorten(total, set.gap(), least);
+    const plan = plates.lay(spread.all(), total, set.gap(), least);
+    const fill = (rgba(set.background) orelse hud.bg).opacity(std.math.clamp(set.opacity, 0, 1));
+    const u = unit();
+    var hovered_any = false;
+    var region: [plates.most_plates][4]i32 = undefined;
+    var region_n: usize = 0;
+    for (spread.all(), plan.plates[0..plan.n], 0..) |plate, spot, i| {
+        if (plate.parts.len == 0) continue;
+        const r = lane(@round(spot.at * u), @round(spot.length * u));
+        region[region_n] = .{ @intFromFloat(r.x), @intFromFloat(r.y), @intFromFloat(r.w), @intFromFloat(r.h) };
+        region_n += 1;
+        var box = dvui.overlay(@src(), .{ .id_extra = i, .rect = r, .background = true, .color_fill = .{ .color = fill }, .corners = .all(@min(@as(f32, @floatFromInt(set.radius)), @min(r.w, r.h) / 2)) });
+        defer box.deinit();
+        for (plate.parts, spot.parts[0..spot.n], 0..) |it, in, j| {
+            const at = lane(in.at * u, in.length * u);
+            if (switch (it.part) {
+                .launcher => launcherButton(wins, bi, at),
+                .apps => appsPart(wins, bi, at, spot.at * u + in.at * u),
+                .tray => trayPart(b, bi, at),
+                .arrange => arrangeButton(bi, at),
+                .notes => bellButton(bi, at),
+                .clock, .date => blk: {
+                    var here = dvui.overlay(@src(), .{ .id_extra = j, .rect = at });
+                    defer here.deinit();
+                    if (it.part == .clock) clock.show(set, here.data().id) else clock.showDate(set, here.data().id);
+                    break :blk false;
+                },
+                .space => false,
+            }) hovered_any = true;
         }
     }
-    if (set.tray and trayButtons(b, bi)) hovered_any = true;
     if (!hovered_any) b.hover_key = .{};
-    if (set.arrange) arrangeButton(bi);
-    if (center) |cc| if (cc.past_n > 0) bellButton(cc, bi);
+    if (region_n != b.region_n or !std.mem.eql([4]i32, region[0..region_n], b.region[0..region_n])) {
+        b.p.surf.takeClicks(region[0..region_n]);
+        @memcpy(b.region[0..region_n], region[0..region_n]);
+        b.region_n = region_n;
+    }
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .mouse) continue;
         const at = e.evt.mouse;
         if (at.button != .right or at.action != .press) continue;
         e.handled = true;
-        launcher = null;
-        tray_menu = null;
-        history = null;
-        arranging = null;
-        clip_bar = null;
+        closeMenus();
         menu = .{ .bar = bi, .key = .{}, .y = alongRect(.{ .x = at.p.x, .y = at.p.y }), .blank = true };
     }
-    if (set.clock) clock.show(set, bar.data().id);
+}
+
+fn closeMenus() void {
+    menu = null;
+    fold = null;
+    launcher = null;
+    tray_menu = null;
+    history = null;
+    arranging = null;
+    clip_bar = null;
+}
+
+fn appsPart(wins: *layer.Windows, bi: usize, at: dvui.Rect, start: f32) bool {
+    const b = &bars[bi];
+    var buf: [64]Group = undefined;
+    const groups = buildGroups(wins, bi, &buf);
+    const u = unit();
+    const room: usize = @intFromFloat(@max(1, (if (set.vertical()) at.h else at.w) / u + plates.slack));
+    b.apps_folded = groups.len > room;
+    b.apps_n = if (b.apps_folded) room - 1 else groups.len;
+    b.apps_at = start;
+    var hovered_any = false;
+    for (groups[0..b.apps_n], 0..) |*g, i| {
+        const r = appCell(g, cellAt(at, u, i), bi, barOrigin(bi));
+        if (r.click) {
+            closeMenus();
+            g.click(wins, bi);
+        }
+        if (r.right) {
+            closeMenus();
+            menu = .{ .bar = bi, .key = .of(g.key()), .y = r.y };
+        }
+        var label: [160]u8 = undefined;
+        if (r.hovered) {
+            const len = tooltipLabel(g, &label);
+            if (hover(b, bi, g.key(), r, label[0..len], g)) hovered_any = true;
+        }
+        if (held) |h| if (h.bar == bi and h.key.eql(g.key())) {
+            held_seen = true;
+            if (!r.hovered) {
+                const len = tooltipLabel(g, &label);
+                const t = makeTip(bi, h.key.text(), h.y, label[0..len], g);
+                held = if (t.shot_n > 0) t else null;
+            }
+        };
+    }
+    if (b.apps_folded) {
+        const active = for (groups[b.apps_n..]) |*g| {
+            if (g.activeIndex() != null) break true;
+        } else false;
+        if (foldCell(b, bi, .apps, cellAt(at, u, b.apps_n), groups.len - b.apps_n, active)) hovered_any = true;
+    } else dropFold(bi, .apps);
+    return hovered_any;
+}
+
+fn cellAt(at: dvui.Rect, step: f32, i: usize) dvui.Rect {
+    const x = step * @as(f32, @floatFromInt(i));
+    return if (set.vertical()) .{ .x = at.x, .y = at.y + x, .w = at.w, .h = step } else .{ .x = at.x + x, .y = at.y, .w = step, .h = at.h };
+}
+
+const fold_pad = 5;
+const FoldSpot = struct { r: dvui.Rect, cols: usize, pitch: f32 };
+
+fn foldSpot(f: Fold, n: usize) FoldSpot {
+    const b = bars[f.bar].bounds;
+    const pitch: f32 = switch (f.kind) {
+        .apps => @max(24, unit() - 4),
+        .tray => @as(f32, @floatFromInt(set.tray_icon_size)) + 16,
+    };
+    const cols: usize = @intFromFloat(@ceil(@sqrt(@as(f32, @floatFromInt(@max(1, n))))));
+    const rows = (@max(1, n) + cols - 1) / cols;
+    const w = @as(f32, @floatFromInt(cols)) * pitch + 2 * fold_pad;
+    const h = @as(f32, @floatFromInt(rows)) * pitch + 2 * fold_pad;
+    const sw: f32 = @floatFromInt(b.w);
+    const sh: f32 = @floatFromInt(b.h);
+    const away: f32 = @floatFromInt(edge() + gap);
+    const lead = @round(f.y - pitch / 2 - fold_pad);
+    return .{ .cols = cols, .pitch = pitch, .r = switch (set.side) {
+        .right => .{ .x = sw - away - w, .y = @max(4, @min(lead, sh - h - 4)), .w = w, .h = h },
+        .left => .{ .x = away, .y = @max(4, @min(lead, sh - h - 4)), .w = w, .h = h },
+        .top => .{ .x = @max(4, @min(lead, sw - w - 4)), .y = away, .w = w, .h = h },
+        .bottom => .{ .x = @max(4, @min(lead, sw - w - 4)), .y = sh - away - h, .w = w, .h = h },
+    } };
+}
+
+fn dropFold(bi: usize, kind: Kind) void {
+    if (fold) |f| if (f.bar == bi and f.kind == kind) {
+        fold = null;
+    };
+}
+
+fn foldCell(b: *Bar, bi: usize, kind: Kind, r: dvui.Rect, n: usize, active: bool) bool {
+    var bw: dvui.ButtonWidget = undefined;
+    cell(&bw, @src(), @backingInt(kind), r);
+    defer bw.deinit();
+    bw.processEvents();
+    const rs = bw.data().contentRectScale();
+    const y = alongRect(rs.r);
+    if (fold) |*f| if (f.bar == bi and f.kind == kind) {
+        f.n = n;
+        f.y = y;
+    };
+    const mine = if (fold) |f| f.bar == bi and f.kind == kind else false;
+    const plated = active and set.indicator == .diamond;
+    if (active) appMark(rs, 1, true) else opened(&bw, mine);
+    const k = @min(1, @min(r.w, r.h) / 24);
+    const p = hud.Pen.middle(rs).scaled(k);
+    const spots: [3]hud.Spot = switch (set.side) {
+        .right => .{ .{ 2, -5 }, .{ -3, 0 }, .{ 2, 5 } },
+        .left => .{ .{ -2, -5 }, .{ 3, 0 }, .{ -2, 5 } },
+        .bottom => .{ .{ -5, 2 }, .{ 0, -3 }, .{ 5, 2 } },
+        .top => .{ .{ -5, -2 }, .{ 0, 3 }, .{ 5, -2 } },
+    };
+    p.stroke(&spots, 2, if (plated) hud.plate_ink else hud.ink, false);
+    if (bw.clicked()) {
+        const was = mine and fold.?.pinned;
+        closeMenus();
+        if (!was) fold = .{ .bar = bi, .kind = kind, .y = y, .n = n, .pinned = true };
+        return true;
+    }
+    if (!bw.hovered()) {
+        if (mine and !fold.?.pinned and fold.?.left == 0) fold.?.left = nowNs();
+        return false;
+    }
+    if (menu != null or launcher != null or tray_menu != null or history != null or arranging != null or clip_bar != null) return false;
+    if (mine) {
+        fold.?.left = 0;
+        return true;
+    }
+    if (fold) |f| if (f.pinned) return false;
+    const key = if (kind == .apps) "fold:apps" else "fold:tray";
+    const now = dvui.frameTimeNS();
+    if (!b.hover_key.eql(key)) {
+        b.hover_key = .of(key);
+        b.hover_since = now;
+    }
+    const left_ns = @as(i128, set.hover_delay_ms) * std.time.ns_per_ms - (now - b.hover_since);
+    if (left_ns > 0) dvui.timer(bw.data().id, @intCast(@divTrunc(left_ns, std.time.ns_per_us) + 1)) else fold = .{ .bar = bi, .kind = kind, .y = y, .n = n, .pinned = false };
+    return true;
+}
+
+fn foldFrame(wins: *layer.Windows, shape: Fold) bool {
+    const f = fold orelse return false;
+    var buf: [64]Group = undefined;
+    const b = &bars[f.bar];
+    const spot = foldSpot(shape, shape.n);
+    const origin: [2]f32 = if (shape.pinned) .{ 0, 0 } else .{ spot.r.x, spot.r.y };
+    dragEvents(f.bar, origin);
+    var over = dvui.overlay(@src(), .{ .expand = .both });
+    defer over.deinit();
+    var keep = true;
+    var box = dvui.overlay(@src(), .{ .rect = .{ .x = spot.r.x - origin[0], .y = spot.r.y - origin[1], .w = spot.r.w, .h = spot.r.h }, .background = true, .color_fill = .{ .color = hud.bg }, .border = .all(1), .color_border = .{ .color = hud.line }, .corners = .all(@floatFromInt(set.radius)), .padding = .all(fold_pad - 1) });
+    const inside = box.data().borderRectScale().r;
+    switch (f.kind) {
+        .apps => {
+            const groups = buildGroups(wins, f.bar, &buf);
+            if (b.apps_n < groups.len) for (groups[b.apps_n..], 0..) |*g, i| {
+                const at = foldCellRect(spot, i);
+                const r = appCell(g, at, f.bar, origin);
+                if (r.click) {
+                    g.click(wins, f.bar);
+                    keep = false;
+                }
+                if (r.right) {
+                    keep = false;
+                    menu = .{ .bar = f.bar, .key = .of(g.key()), .y = f.y, .at = .{ spot.r.x + at.x + at.w / 2, spot.r.y + at.y + at.h / 2 } };
+                }
+            };
+        },
+        .tray => {
+            var i: usize = 0;
+            for (tray_items[0..tray_n], 0..) |*it, k| {
+                if (it.passive) continue;
+                defer i += 1;
+                if (i < tray_shown) continue;
+                const r = trayCell(it, k, foldCellRect(spot, i - tray_shown), f.bar, f.y);
+                if (r.click or r.right) keep = false;
+            }
+        },
+    }
+    box.deinit();
+    if (f.pinned and leftMenu(inside)) keep = false;
+    return keep;
+}
+
+fn foldCellRect(spot: FoldSpot, i: usize) dvui.Rect {
+    return .{ .x = @as(f32, @floatFromInt(i % spot.cols)) * spot.pitch, .y = @as(f32, @floatFromInt(i / spot.cols)) * spot.pitch, .w = spot.pitch, .h = spot.pitch };
 }
 
 fn hover(b: *Bar, bi: usize, key: []const u8, r: ButtonResult, label: []const u8, g: ?*const Group) bool {
     if (menu != null or launcher != null or tray_menu != null or history != null or arranging != null) return false;
+    if (grab) |x| if (x.active) return false;
+    if (fold) |f| if (f.pinned) return false;
     const now = dvui.frameTimeNS();
     if (!b.hover_key.eql(key)) {
         b.hover_key = .of(key);
@@ -681,68 +1012,28 @@ fn requestShots(w: Want) void {
     pv.request(targets[0..n]);
 }
 
-fn trayButtons(b: *Bar, bi: usize) bool {
+var tray_shown: usize = 0;
+
+fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
+    var n: usize = 0;
+    for (tray_items[0..tray_n]) |it| {
+        if (!it.passive) n += 1;
+    }
+    const step = unit() / 2;
+    const length = if (set.vertical()) at.h else at.w;
+    const room: usize = @intFromFloat(@max(1, length / step + plates.slack));
+    const folded = n > room;
+    tray_shown = if (folded) room - 1 else n;
+    const used = step * @as(f32, @floatFromInt(@min(n, room)));
+    var from = at;
+    if (set.vertical()) from.y += (length - used) / 2 else from.x += (length - used) / 2;
     var hovered_any = false;
-    var col = dvui.box(@src(), .{ .dir = if (set.vertical()) .vertical else .horizontal }, .{ .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 4, .h = 4 } else .{ .x = 4, .w = 4 } });
-    defer col.deinit();
-    for (tray_items[0..tray_n], 0..) |*it, i| {
+    var i: usize = 0;
+    for (tray_items[0..tray_n], 0..) |*it, k| {
         if (it.passive) continue;
-        var bw: dvui.ButtonWidget = undefined;
-        const open = if (tray_menu) |m| m.bar == bi and m.item.eql(&it.address()) else false;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 1, .h = 1 } else .{ .x = 1, .w = 1 }, .padding = .all(tamamo_theme.current.space.part + 2) });
-        var right = false;
-        var middle = false;
-        for (dvui.events()) |*e| {
-            if (!bw.matchEvent(e)) continue;
-            if (e.evt == .mouse and e.evt.mouse.action == .press) {
-                if (e.evt.mouse.button == .right) {
-                    e.handle(@src(), bw.data());
-                    right = true;
-                } else if (e.evt.mouse.button == .middle) {
-                    e.handle(@src(), bw.data());
-                    middle = true;
-                }
-            }
-        }
-        bw.processEvents();
-        bw.drawBackground();
-        const tsz: f32 = @floatFromInt(set.tray_icon_size);
-        const size: dvui.Size = .{ .w = tsz, .h = tsz };
-        if (trayIcon(it)) |ic| {
-            _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
-        } else {
-            dvui.labelNoFmt(@src(), firstChar(it.title.get()), .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .min_size_content = size, .padding = .{} });
-        }
-        const y = alongRect(bw.data().borderRectScale().r);
-        const r: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = y, .id = bw.data().id };
-        bw.deinit();
-        const pt = screenPoint(bi, y);
-        const gx = pt[0];
-        const gy = pt[1];
-        const t = tray orelse continue;
-        const has_menu = it.menu.len > 0;
-        if (r.click) {
-            menu = null;
-            launcher = null;
-            if (it.item_is_menu and has_menu) {
-                tray_menu = .{ .bar = bi, .item = it.address(), .y = y, .after = t.menu_generation };
-                t.openMenu(it.address());
-            } else {
-                tray_menu = null;
-                t.activate(it.address(), gx, gy);
-            }
-        }
-        if (right) {
-            menu = null;
-            launcher = null;
-            if (has_menu) {
-                tray_menu = .{ .bar = bi, .item = it.address(), .y = y, .after = t.menu_generation };
-                t.openMenu(it.address());
-            } else {
-                t.context(it.address(), gx, gy);
-            }
-        }
-        if (middle) t.secondary(it.address(), gx, gy);
+        defer i += 1;
+        if (i >= tray_shown) continue;
+        const r = trayCell(it, k, cellAt(from, step, i), bi, null);
         if (r.hovered) {
             var key_buf: [128]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buf, "tray:{s}", .{it.key()}) catch "tray";
@@ -750,7 +1041,49 @@ fn trayButtons(b: *Bar, bi: usize) bool {
             if (hover(b, bi, key, r, label, null)) hovered_any = true;
         }
     }
+    if (folded) {
+        if (foldCell(b, bi, .tray, cellAt(from, step, tray_shown), n - tray_shown, false)) hovered_any = true;
+    } else dropFold(bi, .tray);
     return hovered_any;
+}
+
+fn trayCell(it: *tray_mod.Item, i: usize, at: dvui.Rect, bi: usize, pos: ?f32) ButtonResult {
+    var bw: dvui.ButtonWidget = undefined;
+    cell(&bw, @src(), i, at);
+    var right = false;
+    var middle = false;
+    for (dvui.events()) |*e| {
+        if (!bw.matchEvent(e)) continue;
+        if (e.evt == .mouse and e.evt.mouse.action == .press) {
+            if (e.evt.mouse.button == .right) {
+                e.handle(@src(), bw.data());
+                right = true;
+            } else if (e.evt.mouse.button == .middle) {
+                e.handle(@src(), bw.data());
+                middle = true;
+            }
+        }
+    }
+    bw.processEvents();
+    opened(&bw, if (tray_menu) |m| m.bar == bi and m.item.eql(&it.address()) else false);
+    if (trayIcon(it)) |ic| picked(ic, @min(@as(f32, @floatFromInt(set.tray_icon_size)), @min(at.w, at.h) - 2)) else {
+        dvui.labelNoFmt(@src(), firstChar(it.title.get()), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{} });
+    }
+    const y = pos orelse alongRect(bw.data().borderRectScale().r);
+    const r: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = y, .id = bw.data().id };
+    bw.deinit();
+    const pt = screenPoint(bi, y);
+    const t = tray orelse return r;
+    const has_menu = it.menu.len > 0;
+    if (r.click or right) {
+        closeMenus();
+        if (has_menu and (right or it.item_is_menu)) {
+            tray_menu = .{ .bar = bi, .item = it.address(), .y = y, .after = t.menu_generation };
+            t.openMenu(it.address());
+        } else if (right) t.context(it.address(), pt[0], pt[1]) else t.activate(it.address(), pt[0], pt[1]);
+    }
+    if (middle) t.secondary(it.address(), pt[0], pt[1]);
+    return r;
 }
 
 fn trayMenuFrame(m: TrayMenu) bool {
@@ -813,6 +1146,7 @@ fn sameWant(a: Want, b: Want) bool {
         .none => b == .none,
         .tooltip => |t| b == .tooltip and t.bar == b.tooltip.bar and t.key.eql(b.tooltip.key.text()) and t.y == b.tooltip.y and std.mem.eql(u8, t.label[0..t.label_len], b.tooltip.label[0..b.tooltip.label_len]) and sameShots(&t, &b.tooltip),
         .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y and m.blank == b.menu.blank and std.meta.eql(m.at, b.menu.at),
+        .fold => |f| b == .fold and f.bar == b.fold.bar and f.kind == b.fold.kind and f.y == b.fold.y and f.n == b.fold.n and f.pinned == b.fold.pinned,
         .launcher => |l| b == .launcher and b.launcher == l,
         .history => |l| b == .history and b.history == l,
         .arranging => |l| b == .arranging and b.arranging == l,
@@ -938,6 +1272,23 @@ fn syncPopup(shell: *layer.Shell) void {
                 .output = m.output orelse bars[m.bar].output,
                 .keyboard = 1,
             }, 101);
+        },
+        .fold => |f| {
+            const o = foldSpot(f, f.n).r;
+            popup_win = openPopup(shell, if (f.pinned) .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-fold",
+                .output = bars[f.bar].output,
+                .keyboard = 1,
+            } else .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-fold",
+                .output = bars[f.bar].output,
+                .anchor = layer.Anchor.top | layer.Anchor.left,
+                .width = @intFromFloat(o.w),
+                .height = @intFromFloat(o.h),
+                .margin = .{ @intFromFloat(o.y), 0, 0, @intFromFloat(o.x) },
+            }, 114);
         },
         .tray_menu => |m| {
             popup_win = openPopup(shell, .{
@@ -1259,25 +1610,23 @@ fn picture(r: dvui.Rect.Physical, spots: []const [4]f32, space: f32, color: dvui
     for (spots) |p| (dvui.Rect.Physical{ .x = r.x + p[0] * (r.w + space), .y = r.y + p[1] * (r.h + space), .w = p[2] * (r.w + space) - space, .h = p[3] * (r.h + space) - space }).fill(.round(space), .{ .color = .{ .color = color } });
 }
 
-fn arrangeButton(bi: usize) void {
+fn arrangeButton(bi: usize, at: dvui.Rect) bool {
     const open = arranging == bi;
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 4 } else .{ .x = 2, .w = 4 }, .padding = .all(tamamo_theme.current.space.part) });
+    cell(&bw, @src(), 0, at);
+    defer bw.deinit();
     bw.processEvents();
-    bw.drawBackground();
-    var spot = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .{ .w = 18, .h = 14 } });
-    const rs = spot.data().contentRectScale();
-    spot.deinit();
-    picture(rs.r, arrange_pictures[1][1], 2 * rs.s, dvui.themeGet().color(if (open) .highlight else .control, .text));
-    arrange_pos = alongRect(bw.data().borderRectScale().r);
+    opened(&bw, open);
+    const rs = bw.data().contentRectScale();
+    const w = 18 * rs.s;
+    const h = 14 * rs.s;
+    picture(.{ .x = rs.r.x + (rs.r.w - w) / 2, .y = rs.r.y + (rs.r.h - h) / 2, .w = w, .h = h }, arrange_pictures[1][1], 2 * rs.s, hud.ink);
+    arrange_pos = alongRect(rs.r);
     if (bw.clicked()) {
-        menu = null;
-        launcher = null;
-        tray_menu = null;
-        history = null;
+        closeMenus();
         arranging = if (open) null else bi;
     }
-    bw.deinit();
+    return false;
 }
 
 fn arrangeFrame(wins: *layer.Windows, bi: usize) bool {
@@ -1363,10 +1712,11 @@ fn openSettings(wins: *layer.Windows, bi: usize) void {
     launchAt(wins, middleOf(bi), .{ .id = "tamamo-settings", .path = "", .exec = exec });
 }
 
-fn launcherButton(wins: *layer.Windows, bi: usize) bool {
+fn launcherButton(wins: *layer.Windows, bi: usize, at: dvui.Rect) bool {
     const open = launcher == bi;
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 8 } else .{ .x = 2, .w = 8 }, .padding = .all(@floatFromInt(set.button_padding)) });
+    cell(&bw, @src(), 0, at);
+    defer bw.deinit();
     for (dvui.events()) |*e| {
         if (!bw.matchEvent(e)) continue;
         if (e.evt == .mouse and e.evt.mouse.button == .right and e.evt.mouse.action == .press) {
@@ -1375,18 +1725,17 @@ fn launcherButton(wins: *layer.Windows, bi: usize) bool {
         }
     }
     bw.processEvents();
-    bw.drawBackground();
-    const size: dvui.Size = .{ .w = @floatFromInt(set.icon_size), .h = @floatFromInt(set.icon_size) };
-    const icon = finder.find("start-here-kde", "") orelse finder.find("start-here", "") orelse finder.find("application-menu", "");
-    if (icon) |ic| {
-        _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
-    } else {
-        dvui.labelNoFmt(@src(), "≡", .{ .align_x = 0.5 }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .padding = .{} });
-    }
-    const click = bw.clicked();
+    opened(&bw, open);
+    if (finder.find("start-here-kde", "") orelse finder.find("start-here", "") orelse finder.find("application-menu", "")) |ic| {
+        picked(ic, @min(@as(f32, @floatFromInt(set.icon_size)), @min(at.w, at.h)));
+    } else dvui.labelNoFmt(@src(), "≡", .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{} });
     launcher_pos = alongRect(bw.data().borderRectScale().r);
-    bw.deinit();
-    return click;
+    if (bw.clicked()) {
+        closeMenus();
+        openPower(false);
+        launcher = if (open) null else bi;
+    }
+    return false;
 }
 
 fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
@@ -1436,12 +1785,14 @@ fn matchOf(app: pins.Pin, q: []const u8) Match {
     return .none;
 }
 
-fn bellButton(cc: *notify.Center, bi: usize) void {
+fn bellButton(bi: usize, at: dvui.Rect) bool {
+    const cc = center orelse return false;
     const open = history == bi;
     var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .style = if (open) .highlight else .control, .background = open, .corners = buttonCorners(), .expand = crossExpand(), .margin = if (set.vertical()) .{ .y = 2, .h = 4 } else .{ .x = 2, .w = 4 }, .padding = .all(tamamo_theme.current.space.part) });
+    cell(&bw, @src(), 0, at);
+    defer bw.deinit();
     bw.processEvents();
-    bw.drawBackground();
+    opened(&bw, open);
     const r = bw.data().borderRectScale().r;
     dvui.icon(@src(), "通知", dvui.entypo.bell, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .all(16) });
     if (cc.unseen > 0) {
@@ -1450,14 +1801,11 @@ fn bellButton(cc: *notify.Center, bi: usize) void {
     }
     history_pos = alongRect(r);
     if (bw.clicked()) {
-        menu = null;
-        launcher = null;
-        tray_menu = null;
-        arranging = null;
+        closeMenus();
         history = if (open) null else bi;
         cc.unseen = 0;
     }
-    bw.deinit();
+    return false;
 }
 
 fn ago(buf: []u8, at: i64) []const u8 {
@@ -2324,25 +2672,44 @@ fn isPinned(id: []const u8) bool {
 }
 
 fn setPinned(d: pins.Pin, pin_it: bool) void {
+    if (pin_it == isPinned(d.id)) return;
     var next: std.ArrayList(pins.Pin) = .empty;
-    for (pinned) |p| {
-        if (!pin_it and std.mem.eql(u8, p.id, d.id)) continue;
-        next.append(gpa, p) catch return;
-    }
+    for (pinned) |p| if (!std.mem.eql(u8, p.id, d.id)) next.append(gpa, p) catch return;
     if (pin_it) next.append(gpa, d) catch return;
     const slice = next.toOwnedSlice(gpa) catch return;
     gpa.free(pinned);
     pinned = slice;
+    for (windows.list.items) |w| {
+        if (w.skipTaskbar() or w.appIdText().len == 0 or !matcher.matches(d, w.appIdText())) continue;
+        if (pin_it) order.rename(w.appIdText(), d.id) else order.rename(d.id, w.appIdText());
+        break;
+    }
+    savePins(if (pin_it) null else d.id);
+    syncOrder();
+    refreshAll();
+}
+
+fn savePins(gone: ?[]const u8) void {
+    std.mem.sort(pins.Pin, pinned, {}, struct {
+        fn before(_: void, a: pins.Pin, b: pins.Pin) bool {
+            return placeInOrder(a.id) < placeInOrder(b.id);
+        }
+    }.before);
     var ids: std.ArrayList([]const u8) = .empty;
     defer ids.deinit(gpa);
-    if (set.pins) |all| {
-        for (all) |id| if (!std.mem.eql(u8, id, d.id)) ids.append(gpa, id) catch return;
-        if (pin_it) ids.append(gpa, d.id) catch return;
-    } else for (pinned) |p| ids.append(gpa, p.id) catch return;
+    for (pinned) |p| ids.append(gpa, p.id) catch return;
+    if (set.pins) |all| for (all) |id| {
+        if (isPinned(id) or (gone != null and std.mem.eql(u8, id, gone.?))) continue;
+        ids.append(gpa, id) catch return;
+    };
+    if (set.pins) |all| if (all.len == ids.items.len) {
+        for (all, ids.items) |a, b| {
+            if (!std.mem.eql(u8, a, b)) break;
+        } else return;
+    };
     var next_set = set;
     next_set.pins = ids.items;
     config.save(gpa, io, next_set) catch {};
-    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
 }
 
 fn menuLook(y: f32, at: ?[2]f32, opts: dvui.Options) dvui.Options {
@@ -2513,6 +2880,18 @@ fn currentWant() Want {
         return .none;
     }
     if (launcher != null or menu != null or history != null or arranging != null or clip_bar != null) held = null;
+    if (fold) |*f| {
+        held = null;
+        const dragging = if (grab) |g| g.active else false;
+        if (f.pinned or dragging or f.left == 0) return .{ .fold = f.* };
+        const now = nowNs();
+        if (shown == .fold and tip_inside) f.left = now;
+        const other = for (bars[0..bar_n]) |b| {
+            if (b.tip != null) break true;
+        } else false;
+        if (!other and now - f.left < tip_grace_ns) return .{ .fold = f.* };
+        fold = null;
+    }
     if (clip_bar) |l| return .{ .clips = l };
     if (history) |l| return .{ .history = l };
     if (arranging) |l| return .{ .arranging = l };
@@ -2550,7 +2929,6 @@ fn createBars(shell: *layer.Shell) void {
         .bottom => A.left | A.right | A.bottom,
     };
     const f: i32 = set.float;
-    const transparent = set.float > 0 or set.radius > 0 or set.opacity < 1 or (if (config.color(set.background)) |v| v[3] < 255 else false);
     for (ids[0..@intCast(count)]) |id| {
         if (bar_n == max_bars) break;
         if (set.screens == .primary and id != primary) continue;
@@ -2566,7 +2944,7 @@ fn createBars(shell: *layer.Shell) void {
             .width = if (set.vertical()) set.size else 0,
             .height = if (set.vertical()) 0 else set.size,
             .margin = .{ f, f, f, f },
-        }, &wakeLoop, transparent, bar_n) orelse continue;
+        }, &wakeLoop, true, bar_n) orelse continue;
         bars[bar_n] = .{ .p = p, .display = id, .bounds = r, .output = output };
         bar_n += 1;
     }
@@ -2590,12 +2968,8 @@ fn destroyAll() void {
     popup_win = null;
     shown = .none;
     want = .none;
-    menu = null;
-    history = null;
-    arranging = null;
-    launcher = null;
-    clip_bar = null;
-    tray_menu = null;
+    closeMenus();
+    grab = null;
     ring_now = null;
     switch_bar = null;
     switch_since = 0;
@@ -2635,6 +3009,8 @@ pub fn main(init: std.process.Init) !void {
     var wins: layer.Windows = .{ .gpa = gpa };
     wins.wake = &wakeLoop;
     _ = wins.connect(&shell);
+    windows = &wins;
+    order = .{ .gpa = gpa };
 
     finder = icons.Finder.init(gpa, init.io);
     home = finder.home;
@@ -2841,6 +3217,11 @@ pub fn main(init: std.process.Init) !void {
             wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(rest, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32)))));
         }
 
+        if (fold) |f| if (!f.pinned and f.left != 0 and !tip_inside) {
+            const rest = tip_grace_ns - (nowNs() - f.left);
+            wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(rest, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32)))));
+        };
+
         if (pw != null and pw == popup_win) {
             const p = pw.?;
             if (p.surf.ack()) |size| _ = c.SDL_SetWindowSize(p.window, @intCast(size[0]), @intCast(size[1]));
@@ -2857,6 +3238,10 @@ pub fn main(init: std.process.Init) !void {
                 .menu => |*m| if (!menuFrame(&wins, m)) {
                     menu = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+                },
+                .fold => |f| if (!foldFrame(&wins, f)) {
+                    fold = null;
+                    refreshAll();
                 },
                 .tray_menu => |m| if (!trayMenuFrame(m)) {
                     tray_menu = null;
@@ -2888,12 +3273,7 @@ pub fn main(init: std.process.Init) !void {
             const pend = try p.win.end(.{});
             wait = @min(wait, p.win.waitTime(pend));
             if (p.surf.closed) {
-                menu = null;
-                launcher = null;
-                history = null;
-                arranging = null;
-                clip_bar = null;
-                tray_menu = null;
+                closeMenus();
                 for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
             }
         } else if (popup_win != null) {

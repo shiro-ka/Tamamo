@@ -1,9 +1,10 @@
 const std = @import("std");
 const shared = @import("tamamo_config");
+pub const plates = @import("plates.zig");
 
 pub const Side = enum { left, right, top, bottom };
 pub const Screens = enum { all, primary };
-pub const Indicator = enum { background, dot, line, none };
+pub const Indicator = enum { diamond, background, dot, line, none };
 pub const ClockForm = enum { h24, h12, h12_ampm };
 pub const ClockWay = enum { line, stack };
 pub const ClockMark = enum { below, above };
@@ -17,12 +18,13 @@ pub const Settings = struct {
     button_padding: u16 = 8,
     button_spacing: u16 = 4,
     button_radius: ?u16 = null,
-    float: u16 = 0,
-    radius: u16 = 0,
+    float: u16 = 8,
+    radius: u16 = 10,
+    plate_gap: u16 = 8,
     background: ?[]const u8 = null,
-    opacity: f32 = 1,
+    opacity: f32 = 0.45,
     accent: ?[]const u8 = null,
-    indicator: Indicator = .background,
+    indicator: Indicator = .diamond,
     launcher: bool = true,
     tray: bool = true,
     clock: bool = true,
@@ -38,9 +40,58 @@ pub const Settings = struct {
     preview: bool = true,
     preview_size: u16 = 240,
     pins: ?[]const []const u8 = null,
+    panels: ?[]const plates.Plate = null,
 
     pub fn vertical(self: Settings) bool {
         return self.side == .left or self.side == .right;
+    }
+
+    pub fn arrangement(self: Settings, out: *plates.Set) void {
+        out.n = 0;
+        if (self.panels) |all| {
+            for (all) |p| out.add(p);
+            return;
+        }
+        if (self.launcher) out.add(.{ .parts = &.{.{ .part = .launcher }} });
+        out.add(.{ .parts = &.{.{ .part = .apps, .fill = true }}, .fill = true });
+        if (self.tray) out.add(.{ .parts = &.{.{ .part = .tray }} });
+        if (self.arrange) out.add(.{ .parts = &.{ .{ .part = .arrange, .length = 0.5 }, .{ .part = .notes, .length = 0.5 } } }) else out.add(.{ .parts = &.{.{ .part = .notes, .length = 0.5 }}, .length = 0.5 });
+        const clock = self.least().get(.clock);
+        if (self.clock) out.add(.{ .parts = &.{.{ .part = .clock, .length = clock }}, .length = plates.fits(@max(1, clock)) });
+    }
+
+    pub fn least(self: Settings) plates.Least {
+        var out: plates.Least = .{};
+        const em = @as(f32, @floatFromInt(self.clock_size)) / 0.783;
+        const upright = self.vertical();
+        const half = self.clock_form == .h12_ampm;
+        const small: f32 = switch (self.clock_date) {
+            .none => 0,
+            .day => 1,
+            .weekday => 2,
+        };
+        if (upright) {
+            const lines = (if (self.clock_way == .stack) @as(f32, 2) else 1) + 0.7 * (small + @as(f32, if (half) 1 else 0));
+            out.of.set(.clock, self.halves(em * 1.25 * lines));
+            out.of.set(.date, self.halves(em * 0.85));
+        } else {
+            const wide = 5 + @as(f32, if (half) 2 else 0) + small * 3;
+            out.of.set(.clock, self.halves(em * 0.58 * wide + 12));
+            out.of.set(.date, self.halves(em * 0.58 * 5 + 12));
+        }
+        return out;
+    }
+
+    fn halves(self: Settings, px: f32) f32 {
+        return @max(0.5, @ceil(px / @as(f32, @floatFromInt(@max(1, self.size))) * 2 - 0.1) / 2);
+    }
+
+    pub fn units(self: Settings, px: i32) f32 {
+        return @as(f32, @floatFromInt(@max(1, px - 2 * @as(i32, self.float)))) / @as(f32, @floatFromInt(@max(1, self.size)));
+    }
+
+    pub fn gap(self: Settings) f32 {
+        return @as(f32, @floatFromInt(self.plate_gap)) / @as(f32, @floatFromInt(@max(1, self.size)));
     }
 };
 
@@ -117,4 +168,45 @@ test "render skips defaults" {
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.indexOf(u8, text, ".side = .left") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "icon_size") == null);
+}
+
+test "an older file keeps its parts" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const got = shared.parse(Settings, arena.allocator(), ".{ .side = .left, .tray = false, .arrange = false, .float = 4, .pins = .{ \"a\" } }", .{});
+    try std.testing.expectEqual(shared.State.ok, got.state);
+    var out: plates.Set = .{};
+    got.value.arrangement(&out);
+    try std.testing.expectEqual(4, out.n);
+    try std.testing.expectEqual(plates.Part.launcher, out.all()[0].parts[0].part);
+    try std.testing.expect(out.all()[1].fill and out.all()[1].parts[0].part == .apps);
+    try std.testing.expectEqual(plates.Part.notes, out.all()[2].parts[0].part);
+    try std.testing.expectEqual(plates.Part.clock, out.all()[3].parts[0].part);
+    try std.testing.expectEqual(4, got.value.float);
+}
+
+test "panels survive writing and reading" {
+    const a = std.testing.allocator;
+    const want: Settings = .{ .panels = &.{ .{ .parts = &.{ .{ .part = .apps, .length = 4 }, .{ .part = .space, .fill = true } }, .length = 6 }, .{ .fill = true } } };
+    const text = render(a, want).?;
+    defer a.free(text);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const got = shared.parse(Settings, arena.allocator(), try arena.allocator().dupeSentinel(u8, text, 0), .{});
+    try std.testing.expectEqual(shared.State.ok, got.state);
+    const p = got.value.panels.?;
+    try std.testing.expectEqual(2, p.len);
+    try std.testing.expectEqual(0, p[1].parts.len);
+    try std.testing.expect(p[1].fill and p[0].parts[1].fill and p[0].parts[0].length == 4);
+    try std.testing.expect(sameLook(a, want, got.value));
+}
+
+test "what the clock needs" {
+    try std.testing.expectEqual(0.5, (Settings{}).least().get(.clock));
+    try std.testing.expectEqual(1, (Settings{ .clock_way = .stack }).least().get(.clock));
+    try std.testing.expect((Settings{ .side = .bottom }).least().get(.clock) > 1);
+}
+
+test {
+    _ = plates;
 }
