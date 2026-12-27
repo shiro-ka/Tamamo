@@ -1,7 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
-const look = @import("look.zig");
+const look = @import("tamamo_look");
 const theme = &tamamo_theme.current;
 
 pub var page_name: []const u8 = "";

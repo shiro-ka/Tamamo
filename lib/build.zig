@@ -16,6 +16,7 @@ const parts = [_]Part{
     .{ .name = "tamamo_wl", .file = "wl/src/layer.zig", .uses = &.{"tamamo_link"} },
     .{ .name = "tamamo_patch", .file = "wl/src/patch.zig" },
     .{ .name = "tamamo_theme", .file = "theme/src/theme.zig", .uses = &.{ "dvui", "tamamo_config" } },
+    .{ .name = "tamamo_look", .file = "look/src/look.zig", .uses = &.{ "dvui", "tamamo_theme" } },
     .{ .name = "tamamo_popup", .file = "popup/src/popup.zig", .uses = &.{ "dvui", "tamamo_theme", "tamamo_wl" } },
 };
 

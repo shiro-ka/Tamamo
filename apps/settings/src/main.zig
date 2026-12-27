@@ -9,7 +9,7 @@ const bluetooth = @import("bluetooth.zig");
 const ring = @import("ring.zig");
 const desk = @import("desk.zig");
 const panel = @import("panel.zig");
-const look = @import("look.zig");
+const look = @import("tamamo_look");
 const ui = @import("ui.zig");
 const orbit = @import("orbit.zig");
 
@@ -233,8 +233,16 @@ fn side(now: i128, time: i128) void {
     }
     const clip = area.data().contentRectScale().r;
     const at = pens[here];
-    const steady = (since == 0 or part(now, 0, 380) >= 1) and at.y - 30 * at.s >= clip.y and at.y + 30 * at.s <= clip.y + clip.h;
-    const own_ring = !orbit.ring(at, steady);
+    const settled = since == 0 or part(now, 0, 380) >= 1;
+    const view = area.si.viewport;
+    const above = view.y <= 0 or at.y - 30 * at.s >= clip.y;
+    const under = view.y + view.h >= area.si.virtual_size.h or at.y + 30 * at.s <= clip.y + clip.h;
+    const inside = above and under;
+    const own_ring = !orbit.ring(at, settled and inside);
+    if (settled and !inside and turning() and orbit.apart()) {
+        const id = column.data().id;
+        if (dvui.timerDoneOrNone(id)) dvui.timer(id, orbit.wait_ms * 1000);
+    }
     for (pens, lit, on, 0..) |p, l, o, i| {
         look.resting(p, 1 - o, l);
         if (own_ring or i != here) look.orbits(p, o, time);

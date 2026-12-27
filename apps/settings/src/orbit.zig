@@ -1,7 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const patch = @import("tamamo_patch");
-const look = @import("look.zig");
+const look = @import("tamamo_look");
 
 const sdl = dvui.backend.c;
 
