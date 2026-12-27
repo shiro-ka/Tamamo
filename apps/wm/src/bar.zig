@@ -30,7 +30,7 @@ pub const Look = struct {
     hover: ?Button = null,
     down: bool = false,
     ground: ?tokens.Rgba = null,
-    orbit: ?usize = null,
+    orbit: ?u32 = null,
     size: f32,
     generation: u32,
 
@@ -168,7 +168,7 @@ fn part(v: u8) f64 {
 const orbit_fade = 80;
 const orbit_least = 200;
 
-fn orbit(l: *const Lib, c: *anyopaque, index: usize, from: f64, w: f64, part_of: f64) void {
+fn orbit(l: *const Lib, c: *anyopaque, index: u32, from: f64, w: f64, part_of: f64) void {
     if (w - from < orbit_least) return;
     const o = orbits.all[index % orbits.all.len];
     l.line_width(c, 1);
