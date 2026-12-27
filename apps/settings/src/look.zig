@@ -293,7 +293,7 @@ pub fn ornament(p: Pen) void {
     const k = wide;
     p.arc(0, 0, 198 * k, 0, std.math.tau, 1, thin);
     p.arc(0, 0, 146 * k, 0, std.math.tau, 1, thin);
-    p.arc(0, 0, 96 * k, 0, std.math.tau, 1, thin);
+    p.arc(0, 0, 84 * k, 0, std.math.tau, 1, thin);
 }
 
 pub fn drift(p: Pen, now: i128) void {
