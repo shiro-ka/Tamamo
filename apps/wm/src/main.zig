@@ -1174,20 +1174,22 @@ fn lookAt(w: *Window, now: i128) bool {
         const found = p.color();
         const good = p.state == .ready;
         stopLooking(w);
+        if (!good) {
+            w.probe_for = null;
+            return false;
+        }
         const on = @intFromBool(w.probe_for.?);
         const same = w.skins_known[on] and skin.same(found, w.skins[on]);
-        if (good) {
-            w.probe_agreed = if (same) w.probe_agreed + 1 else 1;
-            w.skins_known[on] = true;
-            if (!same) w.skins[on] = found;
-        }
+        w.probe_agreed = if (same) w.probe_agreed + 1 else 1;
+        w.skins_known[on] = true;
+        if (!same) w.skins[on] = found;
         const done = w.probe_agreed >= 2 or w.probe_step >= 6;
         w.probe_at = now + if (done) probe_rest else probe_waits[@min(w.probe_step, probe_waits.len - 1)] * std.time.ns_per_ms;
         if (done) {
             w.probe_step = 0;
             w.probe_agreed = 2;
         }
-        return good and !same;
+        return !same;
     }
     if (!takeDue(&w.probe_at, now)) return false;
     w.probe_step += 1;
