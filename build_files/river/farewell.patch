@@ -1,0 +1,253 @@
+diff -ruN a/build.zig b/build.zig
+--- a/build.zig	2026-11-10 20:25:29.000000000 +0900
++++ b/build.zig	2026-12-29 08:17:09.327406998 +0900
+@@ -97,6 +97,7 @@
+     scanner.addCustomProtocol(b.path("protocol/river-libinput-config-v1.xml"));
+     scanner.addCustomProtocol(b.path("protocol/river-xkb-config-v1.xml"));
+     scanner.addCustomProtocol(b.path("protocol/river-virtual-keyboard-v1.xml"));
++    scanner.addCustomProtocol(b.path("protocol/tamamo-farewell-v1.xml"));
+ 
+     scanner.addCustomProtocol(b.path("protocol/upstream/wlr-layer-shell-unstable-v1.xml"));
+     scanner.addCustomProtocol(b.path("protocol/upstream/wlr-output-power-management-unstable-v1.xml"));
+@@ -137,6 +138,7 @@
+     scanner.generate("river_libinput_config_v1", 2);
+     scanner.generate("river_xkb_config_v1", 3);
+     scanner.generate("river_virtual_keyboard_manager_v1", 1);
++    scanner.generate("tamamo_farewell_v1", 1);
+ 
+     scanner.generate("zwlr_output_power_manager_v1", 1);
+     scanner.generate("zwlr_layer_shell_v1", 4);
+diff -ruN a/protocol/tamamo-farewell-v1.xml b/protocol/tamamo-farewell-v1.xml
+--- a/protocol/tamamo-farewell-v1.xml	1970-01-01 09:00:00.000000000 +0900
++++ b/protocol/tamamo-farewell-v1.xml	2026-12-29 08:17:08.747402834 +0900
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="tamamo_farewell_v1">
++  <interface name="tamamo_farewell_v1" version="1">
++    <request name="destroy" type="destructor"/>
++    <request name="set_motion">
++      <arg name="x" type="int"/>
++      <arg name="y" type="int"/>
++      <arg name="ms" type="uint"/>
++    </request>
++    <request name="leave">
++      <arg name="window" type="object" interface="river_window_v1"/>
++    </request>
++  </interface>
++</protocol>
+diff -ruN a/river/Farewell.zig b/river/Farewell.zig
+--- a/river/Farewell.zig	1970-01-01 09:00:00.000000000 +0900
++++ b/river/Farewell.zig	2026-12-29 08:20:25.920818016 +0900
+@@ -0,0 +1,150 @@
++// SPDX-FileCopyrightText: © 2026 The Tamamo Developers
++// SPDX-License-Identifier: GPL-3.0-only
++
++const Farewell = @This();
++
++const std = @import("std");
++const wlr = @import("wlroots");
++const wl = @import("wayland").server.wl;
++const tamamo = @import("wayland").server.tamamo;
++
++const server = &@import("main.zig").server;
++
++const Window = @import("Window.zig");
++
++const log = std.log.scoped(.wm);
++
++const Ghost = struct { tree: *wlr.SceneTree, began: i64 };
++
++const step_ms = 6;
++
++global: *wl.Global,
++timer: *wl.EventSource,
++x: i32 = 0,
++y: i32 = 0,
++ms: u32 = 0,
++ghosts: [16]?Ghost = @splat(null),
++
++pub fn init(farewell: *Farewell) !void {
++    const loop = server.wl_server.getEventLoop();
++    farewell.* = .{
++        .global = try wl.Global.create(server.wl_server, tamamo.FarewellV1, 1, *Farewell, farewell, bind),
++        .timer = try loop.addTimer(*Farewell, handleTimer, farewell),
++    };
++}
++
++pub fn deinit(farewell: *Farewell) void {
++    farewell.ms = 0;
++    farewell.timer.remove();
++}
++
++fn bind(client: *wl.Client, farewell: *Farewell, version: u32, id: u32) void {
++    const object = tamamo.FarewellV1.create(client, version, id) catch {
++        client.postNoMemory();
++        log.err("out of memory", .{});
++        return;
++    };
++    object.setHandler(*Farewell, handleRequest, handleDestroy, farewell);
++}
++
++fn handleDestroy(_: *tamamo.FarewellV1, farewell: *Farewell) void {
++    farewell.ms = 0;
++}
++
++fn handleRequest(object: *tamamo.FarewellV1, request: tamamo.FarewellV1.Request, farewell: *Farewell) void {
++    switch (request) {
++        .destroy => object.destroy(),
++        .set_motion => |args| {
++            farewell.x = args.x;
++            farewell.y = args.y;
++            farewell.ms = @min(args.ms, 1000);
++        },
++        .leave => |args| {
++            const data = args.window.getUserData() orelse return;
++            farewell.depart(@ptrCast(@alignCast(data)));
++        },
++    }
++}
++
++fn now() i64 {
++    var ts: std.c.timespec = undefined;
++    _ = std.c.clock_gettime(.MONOTONIC, &ts);
++    return @as(i64, ts.sec) * std.time.ns_per_s + ts.nsec;
++}
++
++/// Leave a fading copy of what the window shows right now in its place.
++pub fn depart(farewell: *Farewell, window: *Window) void {
++    if (farewell.ms == 0) return;
++    if (server.lock_manager.state != .unlocked) return;
++    if (window.wm_requested.fullscreen != null) return;
++    if (!window.tree.node.enabled) return;
++
++    const slot = for (&farewell.ghosts) |*g| {
++        if (g.* == null) break g;
++    } else return;
++
++    const tree = server.scene.layers.wm.createSceneTree() catch {
++        log.err("out of memory", .{});
++        return;
++    };
++    window.tree.node.forEachBuffer(*wlr.SceneTree, copy, tree);
++    if (tree.children.empty()) {
++        tree.node.destroy();
++        return;
++    }
++    slot.* = .{ .tree = tree, .began = now() };
++    farewell.timer.timerUpdate(step_ms) catch {
++        log.err("failed to update timer", .{});
++        tree.node.destroy();
++        slot.* = null;
++    };
++}
++
++fn copy(buffer: *wlr.SceneBuffer, sx: c_int, sy: c_int, tree: *wlr.SceneTree) void {
++    if (buffer.buffer == null) return;
++    const scene_buffer = tree.createSceneBuffer(buffer.buffer) catch {
++        log.err("out of memory", .{});
++        return;
++    };
++    scene_buffer.node.setPosition(sx, sy);
++    scene_buffer.setDestSize(buffer.dst_width, buffer.dst_height);
++    scene_buffer.setSourceBox(&buffer.src_box);
++    scene_buffer.setTransform(buffer.transform);
++    scene_buffer.setFilterMode(buffer.filter_mode);
++    scene_buffer.point_accepts_input = ignoreInput;
++}
++
++fn ignoreInput(_: *wlr.SceneBuffer, _: *f64, _: *f64) callconv(.c) bool {
++    return false;
++}
++
++fn fade(buffer: *wlr.SceneBuffer, _: c_int, _: c_int, opacity: *f32) void {
++    buffer.setOpacity(opacity.*);
++}
++
++fn handleTimer(farewell: *Farewell) c_int {
++    const time = now();
++    const locked = server.lock_manager.state != .unlocked;
++    var busy = false;
++    for (&farewell.ghosts) |*slot| {
++        const ghost = slot.* orelse continue;
++        const whole: f32 = @floatFromInt(@max(1, farewell.ms));
++        const part = @as(f32, @floatFromInt(time - ghost.began)) / (whole * std.time.ns_per_ms);
++        if (part >= 1 or locked) {
++            ghost.tree.node.destroy();
++            slot.* = null;
++            continue;
++        }
++        const gone = part * part;
++        var opacity: f32 = 1 - gone;
++        ghost.tree.node.raiseToTop();
++        ghost.tree.node.setPosition(
++            @intFromFloat(@round(@as(f32, @floatFromInt(farewell.x)) * gone)),
++            @intFromFloat(@round(@as(f32, @floatFromInt(farewell.y)) * gone)),
++        );
++        ghost.tree.node.forEachBuffer(*f32, fade, &opacity);
++        busy = true;
++    }
++    if (busy) farewell.timer.timerUpdate(step_ms) catch log.err("failed to update timer", .{});
++    return 0;
++}
+diff -ruN a/river/Server.zig b/river/Server.zig
+--- a/river/Server.zig	2026-11-10 20:25:29.000000000 +0900
++++ b/river/Server.zig	2026-12-29 08:17:28.675545896 +0900
+@@ -27,6 +27,7 @@
+ const Seat = @import("Seat.zig");
+ const TabletTool = @import("TabletTool.zig");
+ const TouchGestures = @import("TouchGestures.zig");
++const Farewell = @import("Farewell.zig");
+ const Window = @import("Window.zig");
+ const WindowManager = @import("WindowManager.zig");
+ const XdgDecoration = @import("XdgDecoration.zig");
+@@ -102,6 +103,7 @@
+ wm: WindowManager,
+ xkb_bindings: XkbBindings,
+ touch_gestures: TouchGestures,
++farewell: Farewell,
+ layer_shell: LayerShell,
+ 
+ xwayland: if (build_options.xwayland) ?*wlr.Xwayland else void = if (build_options.xwayland) null,
+@@ -198,6 +200,7 @@
+         .wm = undefined,
+         .xkb_bindings = undefined,
+         .touch_gestures = undefined,
++        .farewell = undefined,
+         .layer_shell = undefined,
+     };
+ 
+@@ -236,6 +239,7 @@
+     try server.wm.init();
+     try server.xkb_bindings.init();
+     try server.touch_gestures.init();
++    try server.farewell.init();
+     try server.layer_shell.init();
+     try server.scene.init();
+     try server.om.init();
+@@ -279,6 +283,7 @@
+         }
+     }
+ 
++    server.farewell.deinit();
+     server.wl_server.destroyClients();
+ 
+     server.backend.destroy();
+@@ -387,6 +392,7 @@
+         global == server.layer_shell.wlr_shell.global or
+         global == server.xkb_bindings.global or
+         global == server.touch_gestures.global or
++        global == server.farewell.global or
+         global == server.screencopy_manager.global or
+         global == server.image_copy_capture_manager.global or
+         global == server.output_image_capture_source_manager.global or
+diff -ruN a/river/Window.zig b/river/Window.zig
+--- a/river/Window.zig	2026-12-29 08:16:44.891231563 +0900
++++ b/river/Window.zig	2026-12-29 08:17:09.327406998 +0900
+@@ -1235,6 +1235,7 @@
+     log.debug("window '{?s}' unmapped", .{window.getTitle()});
+ 
+     window.surfaces.save();
++    server.farewell.depart(window);
+ 
+     assert(window.impl != .destroying);
+     assert(window.state == .mapped);

@@ -11,6 +11,7 @@ pub fn build(b: *std.Build) void {
     scanner.addCustomProtocol(b.path("protocol/river-window-management-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/river-xkb-bindings-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/river-layer-shell-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/tamamo-farewell-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/wlr-screencopy-unstable-v1.xml"));
     scanner.addCustomProtocol(b.path("protocol/virtual-keyboard-unstable-v1.xml"));
@@ -37,8 +38,9 @@ pub fn build(b: *std.Build) void {
     scanner.generate("river_window_manager_v1", 4);
     scanner.generate("river_xkb_bindings_v1", 3);
     scanner.generate("river_layer_shell_v1", 1);
+    scanner.generate("tamamo_farewell_v1", 1);
 
-    const uses = &.{ "tamamo_link", "tamamo_desktop", "tamamo_ring", "tamamo_tokens" };
+    const uses = &.{ "tamamo_link", "tamamo_desktop", "tamamo_panel", "tamamo_ring", "tamamo_tokens" };
     const mod = kit.program("tamamo-wm", "src/main.zig", uses);
     mod.addImport("wayland", kit.module(scanner.result, &.{}));
     mod.linkSystemLibrary("wayland-client", .{});

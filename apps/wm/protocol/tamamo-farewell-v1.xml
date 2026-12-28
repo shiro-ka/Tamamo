@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tamamo_farewell_v1">
+  <interface name="tamamo_farewell_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <request name="set_motion">
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="ms" type="uint"/>
+    </request>
+    <request name="leave">
+      <arg name="window" type="object" interface="river_window_v1"/>
+    </request>
+  </interface>
+</protocol>

@@ -3039,7 +3039,9 @@ pub fn main(init: std.process.Init) !void {
             }
             if (loaded) |*old| old.deinit();
             loaded = next;
+            const turned = set.side != next.settings.side;
             set = next.settings;
+            if (turned) wins.send(.@"reload-windows");
             const dressed = tamamo_theme.reread(gpa, io) catch false;
             if (dressed) {
                 wins.send(.@"reload-windows");

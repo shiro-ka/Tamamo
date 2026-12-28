@@ -838,7 +838,9 @@ fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
                 if (m.button != .left) continue;
                 const h = held orelse continue;
                 held = null;
-                if (h.moving and overFolder(l, h.now)) {} else if (h.moving and !stayed(l, h)) drop(l, h) else on = activate(wins, bi, hit(l, h.from)) and on;
+                if (h.moving) {
+                    if (!overFolder(l, h.now) and !stayed(l, h)) drop(l, h);
+                } else on = activate(wins, bi, hit(l, h.from)) and on;
                 dvui.refresh(null, @src(), null);
             },
             else => continue,

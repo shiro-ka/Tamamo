@@ -9,6 +9,7 @@ const devices = @import("devices.zig");
 const frames = @import("frame.zig");
 const bars = @import("bar.zig");
 const desktop = @import("tamamo_desktop");
+const panel = @import("tamamo_panel");
 const game = @import("game.zig");
 const skin = @import("skin.zig");
 const wp = wayland.client.wp;
@@ -16,6 +17,7 @@ const wl = wayland.client.wl;
 const zwlr = wayland.client.zwlr;
 const zwp = wayland.client.zwp;
 const river = wayland.client.river;
+const tamamo = wayland.client.tamamo;
 const Rect = tree.Rect;
 const Dir = tree.Dir;
 
@@ -499,6 +501,8 @@ var drop_center: desktop.Windows.DropCenter = .tabs;
 var drag_gaps = true;
 var when_small: desktop.Windows.WhenSmall = .auto;
 var glide_ms: u16 = 0;
+var farewell: ?*tamamo.FarewellV1 = null;
+var away: [2]i32 = .{ rise, 0 };
 var glide_at: i128 = 0;
 var screens_eye: ?*zwlr.ScreencopyManagerV1 = null;
 var shapes: ?*wp.CursorShapeManagerV1 = null;
@@ -646,6 +650,7 @@ fn rearrange(o: *Output, shape: tree.Shape) !void {
 
 fn setMinimized(w: *Window, on: bool) void {
     if (w.minimized == on) return;
+    if (on and w.visible) if (farewell) |f| f.leave(w.obj);
     w.minimized = on;
     if (!w.fresh) w.space.settle(w) catch |err| std.log.err("minimize: {}", .{err});
 }
@@ -749,6 +754,8 @@ fn onGlobal(registry: *wl.Registry, event: wl.Registry.Event, _: ?*anyopaque) vo
                 inputs_name = g.name;
             } else if (std.mem.eql(u8, name, "river_libinput_config_v1")) {
                 config_name = g.name;
+            } else if (std.mem.eql(u8, name, "tamamo_farewell_v1")) {
+                farewell = registry.bind(g.name, tamamo.FarewellV1, 1) catch return;
             } else if (std.mem.eql(u8, name, "river_layer_shell_v1")) {
                 layers = registry.bind(g.name, river.LayerShellV1, 1) catch return;
             }
@@ -2001,6 +2008,15 @@ fn loadLook() void {
         .off => false,
     };
     glide_ms = if (moves) @min(look.glide_ms, 1000) else 0;
+    var bar = panel.load(gpa, io);
+    defer bar.deinit();
+    away = switch (bar.settings.side) {
+        .right => .{ rise, 0 },
+        .left => .{ -rise, 0 },
+        .top => .{ 0, -rise },
+        .bottom => .{ 0, rise },
+    };
+    if (farewell) |f| f.setMotion(away[0], away[1], glide_ms);
 }
 
 fn lockerRuns() bool {
@@ -2995,7 +3011,8 @@ fn glide(o: *Output, w: *Window) Rect {
         w.rising = glide_ms > 0 and w.at == null and !w.fullscreen and !tabbed;
         if (w.rising) {
             w.at = r;
-            w.at.?.y += rise;
+            w.at.?.x += away[0];
+            w.at.?.y += away[1];
             w.goal = .{};
             w.at_on = o;
         }
