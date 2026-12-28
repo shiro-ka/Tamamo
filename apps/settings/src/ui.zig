@@ -179,10 +179,11 @@ pub fn slide(label: []const u8, idx: usize, comptime fmt: []const u8, value: *f3
     var part = std.math.clamp((value.* - min) / (max - min), 0, 1);
     const width = r.data().contentRect().w;
     const moved = track(@src(), &part, step / (max - min), .{ .gravity_y = 0.5, .min_size_content = .{ .w = std.math.clamp(width * 0.36, 90, 220), .h = 24 } });
+    const old = value.*;
     if (moved) value.* = std.math.clamp(@round((min + part * (max - min)) / step) * step, min, max);
     var buf: [48]u8 = undefined;
     dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, fmt, .{value.*}) catch "", .{ .align_x = 1 }, .{ .gravity_y = 0.5, .padding = .{ .x = 14 }, .min_size_content = .{ .w = 74 } });
-    return moved;
+    return value.* != old;
 }
 
 pub fn notches(label: []const u8, idx: usize, stops: []const f32, value: f32, range: [2]f32, on: bool) ?f32 {

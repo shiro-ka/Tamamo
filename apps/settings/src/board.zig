@@ -48,10 +48,10 @@ pub fn store(out: *config.Settings) void {
     if (!changed_once) return;
     board.write(&kept);
     out.panels = kept.all();
-    out.launcher = true;
-    out.tray = true;
-    out.arrange = true;
-    out.clock = true;
+    out.launcher = board.has(.launcher);
+    out.tray = board.has(.tray);
+    out.arrange = board.has(.arrange);
+    out.clock = board.has(.clock);
 }
 
 fn name(part: Part) []const u8 {
@@ -94,6 +94,7 @@ var hand: ?struct { from: arrange.From, tap: [2]?usize, start: dvui.Point.Physic
 fn plan(room: arrange.Room) plates.Layout {
     var set: plates.Set = .{};
     board.write(&set);
+    set.shorten(room.total, room.gap, room.least);
     return plates.lay(set.all(), room.total, room.gap, room.least);
 }
 
@@ -231,6 +232,11 @@ fn dashes(r: Rect, s: f32, color: dvui.Color) void {
     }
 }
 
+fn firstChar(text: []const u8) []const u8 {
+    if (text.len == 0) return text;
+    return text[0..@min(text.len, std.unicode.utf8ByteSequenceLength(text[0]) catch 1)];
+}
+
 fn appsIn(length: f32, u: f32, up: bool) void {
     const room: usize = @intFromFloat(@max(1, length + plates.slack));
     const all = apps.len <= room;
@@ -240,7 +246,7 @@ fn appsIn(length: f32, u: f32, up: bool) void {
         var box = dvui.overlay(@src(), .{ .id_extra = i, .rect = if (up) .{ .y = x, .w = u, .h = u } else .{ .x = x, .w = u, .h = u } });
         defer box.deinit();
         if (i < n) {
-            if (!image(apps[i].icon, apps[i].id, u / 2)) words(apps[i].name[0..@min(1, apps[i].name.len)], u, look.ink);
+            if (!image(apps[i].icon, apps[i].id, u / 2)) words(firstChar(apps[i].name), u, look.ink);
         } else look.Pen.middle(box.data().contentRectScale()).scaled(u / 48).stroke(if (up) &.{ .{ 2, -5 }, .{ -3, 0 }, .{ 2, 5 } } else &.{ .{ -5, 2 }, .{ 0, -3 }, .{ 5, 2 } }, 2, look.ink, false);
     }
 }
@@ -271,8 +277,10 @@ fn drawStage(s: config.Settings, room: arrange.Room) void {
         var plate = dvui.overlay(@src(), .{ .id_extra = i, .rect = r, .background = !p.blank(), .color_fill = .{ .color = if (into) .{ .r = 0x1d, .g = 0x35, .b = 0x50 } else look.bg }, .corners = .all(@min(u * 0.21, @min(r.w, r.h) / 2)) });
         defer plate.deinit();
         const pr = plate.data().contentRectScale();
-        seen[seen_n] = .{ .r = pr.r, .plate = i, .item = null };
-        seen_n += 1;
+        if (seen_n < seen.len) {
+            seen[seen_n] = .{ .r = pr.r, .plate = i, .item = null };
+            seen_n += 1;
+        }
         if (p.blank()) dashes(pr.r, scale, look.off);
         for (p.parts[0..p.n], spot.parts[0..p.n], 0..) |it, in, j| {
             const x = in.at * u;
@@ -363,9 +371,18 @@ fn drawChips(s: config.Settings) void {
     }
 }
 
+fn follows(s: config.Settings) void {
+    const at = .{ board.plate, board.item };
+    s.arrangement(&kept);
+    board.read(&kept);
+    board.plate = at[0];
+    board.item = at[1];
+}
+
 pub fn frame(s: config.Settings) bool {
     const room: arrange.Room = .{ .total = s.units(screenLength(s)), .gap = s.gap(), .least = s.least() };
     var changed = false;
+    if (changed_once) board.fit(room) else follows(s);
     const up = s.vertical();
     var all = dvui.box(@src(), .{ .dir = if (up) .horizontal else .vertical }, .{ .expand = .horizontal });
     defer all.deinit();

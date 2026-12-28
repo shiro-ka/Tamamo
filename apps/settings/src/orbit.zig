@@ -107,7 +107,8 @@ pub fn end() void {
     place.w = @min(place.w, @as(i32, @intFromFloat((whole.x + whole.w) / density)) - place.x);
     place.shown = moving;
     for (hidden[0..hidden_n]) |r| place.cover(r.x, r.y, r.x + r.w, r.y + r.h);
-    _ = wide_step.step(s, place);
+    const was = wide_step.frames;
+    if (wide_step.step(s, place) and was < 3) dvui.refresh(null, @src(), null);
 }
 
 const Arc = struct { from: f32, len: f32 };

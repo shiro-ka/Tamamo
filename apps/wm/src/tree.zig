@@ -453,12 +453,12 @@ pub fn Tree(comptime T: type) type {
         pub fn layout(self: *Self, whole: Rect, gap: i32) void {
             self.whole = whole;
             const r = self.root orelse return;
-            self.place(r, if (r.kind == .leaf) if (self.half) |side| part(whole, side, gap) else whole else whole, gap);
+            self.place(r, if (r.kind == .leaf) if (self.half) |side| part(whole, side, gap, self.need(r, gap)) else whole else whole, gap);
         }
 
-        fn part(r: Rect, side: Dir, gap: i32) Rect {
-            const w = @max(1, @divTrunc(r.w - gap, 2));
-            const h = @max(1, @divTrunc(r.h - gap, 2));
+        fn part(r: Rect, side: Dir, gap: i32, needs: [2]i32) Rect {
+            const w = @min(r.w, @max(1, @divTrunc(r.w - gap, 2), needs[0]));
+            const h = @min(r.h, @max(1, @divTrunc(r.h - gap, 2), needs[1]));
             return switch (side) {
                 .left => .{ .x = r.x, .y = r.y, .w = w, .h = r.h },
                 .right => .{ .x = r.x + r.w - w, .y = r.y, .w = w, .h = r.h },
@@ -1148,4 +1148,16 @@ test "それより細くならないものがあるときは、隣が縮む" {
     t.layout(.{ .w = 610, .h = 600 }, 10);
     try testing.expectEqual(@as(i32, 610), rectOf(&t, 2).x + rectOf(&t, 2).w);
     try testing.expect(rectOf(&t, 1).w < 640);
+}
+
+test "半分でも、アプリの最小サイズより細くならない" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator, .needs = &testNeeds };
+    defer t.deinit();
+    try t.insertEdge(1, .right);
+    t.layout(area, 10);
+    try testing.expectEqual(Rect{ .x = 370, .w = 640, .h = 600 }, rectOf(&t, 1));
+    t.layout(.{ .w = 2010, .h = 600 }, 10);
+    try testing.expectEqual(Rect{ .x = 1010, .w = 1000, .h = 600 }, rectOf(&t, 1));
+    t.layout(.{ .w = 500, .h = 600 }, 10);
+    try testing.expectEqual(Rect{ .w = 500, .h = 600 }, rectOf(&t, 1));
 }

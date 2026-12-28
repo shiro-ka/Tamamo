@@ -117,6 +117,10 @@ pub fn lay(plates: []const Plate, total: f32, gap: f32, least: Least) Layout {
     return out;
 }
 
+fn sane(length: f32) f32 {
+    return if (length >= 0) @min(length, 100) else 1;
+}
+
 pub const Set = struct {
     items: [most_plates][most_parts]Item = undefined,
     plates: [most_plates]Plate = undefined,
@@ -125,13 +129,22 @@ pub const Set = struct {
     pub fn add(self: *Set, plate: Plate) void {
         if (self.n == most_plates) return;
         const n = @min(plate.parts.len, most_parts);
-        @memcpy(self.items[self.n][0..n], plate.parts[0..n]);
-        self.plates[self.n] = .{ .parts = self.items[self.n][0..n], .length = plate.length, .fill = plate.fill };
+        for (self.items[self.n][0..n], plate.parts[0..n]) |*to, from| to.* = .{ .part = from.part, .length = sane(from.length), .fill = from.fill };
+        self.plates[self.n] = .{ .parts = self.items[self.n][0..n], .length = sane(plate.length), .fill = plate.fill };
         self.n += 1;
     }
 
     pub fn all(self: *const Set) []const Plate {
         return self.plates[0..self.n];
+    }
+
+    pub fn widen(self: *Set, part: Part, length: f32) void {
+        for (0..self.n) |i| for (0..self.plates[i].parts.len) |j| {
+            const it = &self.items[i][j];
+            if (it.part != part or it.fill or it.length >= length) continue;
+            self.plates[i].length += length - it.length;
+            it.length = length;
+        };
     }
 
     pub fn without(self: *Set, part: Part) void {

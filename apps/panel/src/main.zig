@@ -682,6 +682,7 @@ fn frame(wins: *layer.Windows, bi: usize) void {
     var spread: plates.Set = .{};
     set.arrangement(&spread);
     if (center == null or center.?.past_n == 0) spread.without(.notes);
+    if (set.panels == null) spread.widen(.tray, plates.fits(@as(f32, @floatFromInt(trayCount())) / 2));
     spread.shorten(total, set.gap(), least);
     const plan = plates.lay(spread.all(), total, set.gap(), least);
     const fill = (rgba(set.background) orelse hud.bg).opacity(std.math.clamp(set.opacity, 0, 1));
@@ -1019,6 +1020,14 @@ fn requestShots(w: Want) void {
         }
     }
     pv.request(targets[0..n]);
+}
+
+fn trayCount() usize {
+    var n: usize = 0;
+    for (tray_items[0..tray_n]) |it| {
+        if (!it.passive) n += 1;
+    }
+    return n;
 }
 
 fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
@@ -2687,6 +2696,13 @@ fn setPinned(d: pins.Pin, pin_it: bool) void {
     refreshAll();
 }
 
+fn samePins(a: ?[]const []const u8, b: ?[]const []const u8) bool {
+    if (a == null or b == null) return a == null and b == null;
+    if (a.?.len != b.?.len) return false;
+    for (a.?, b.?) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+    return true;
+}
+
 fn savePins(gone: ?[]const u8) void {
     std.mem.sort(pins.Pin, pinned, {}, struct {
         fn before(_: void, a: pins.Pin, b: pins.Pin) bool {
@@ -3097,8 +3113,10 @@ pub fn main(init: std.process.Init) !void {
             const next = config.load(gpa, io);
             const same = config.sameLook(gpa, set, next.settings);
             const moved = next.settings.screens != set.screens;
-            gpa.free(pinned);
-            pinned = pins.load(gpa, io, home, next.settings.pins);
+            if (!samePins(set.pins, next.settings.pins)) {
+                gpa.free(pinned);
+                pinned = pins.load(gpa, io, home, next.settings.pins);
+            }
             if (loaded) |*old| old.deinit();
             loaded = next;
             set = next.settings;
@@ -3319,6 +3337,7 @@ pub fn main(init: std.process.Init) !void {
         if (tab_n != had) wins.changed = true;
         const changed = wins.changed;
         wins.changed = false;
+        if (changed) matcher.due = true;
         for (bars[0..bar_n]) |*b| {
             if (b.p.surf.closed) rebuild = true;
             if (b.p.surf.ack()) |size| {
