@@ -190,6 +190,7 @@ pub fn Tree(comptime T: type) type {
         root: ?*Node = null,
         whole: Rect = .{ .w = 1600, .h = 900 },
         needs: ?*const fn (*const Group) [2]i32 = null,
+        half: ?Dir = null,
 
         pub fn deinit(self: *Self) void {
             if (self.root) |r| self.free(r);
@@ -221,7 +222,7 @@ pub fn Tree(comptime T: type) type {
         }
 
         pub fn copy(self: *const Self) !Self {
-            var out: Self = .{ .gpa = self.gpa, .whole = self.whole, .needs = self.needs };
+            var out: Self = .{ .gpa = self.gpa, .whole = self.whole, .needs = self.needs, .half = self.half };
             if (self.root) |r| out.root = try out.copyNode(r, null);
             return out;
         }
@@ -273,7 +274,11 @@ pub fn Tree(comptime T: type) type {
         }
 
         fn insertEdge(self: *Self, item: T, side: Dir) !void {
-            const r = self.root orelse return self.insert(item, null);
+            const r = self.root orelse {
+                try self.insert(item, null);
+                self.half = side;
+                return;
+            };
             if (r.kind == .leaf or r.kind.split.axis != side.axis()) return self.wrap(r, item, side);
             const s = &r.kind.split;
             try self.addKid(r, if (side.after()) s.kids.items.len else 0, item, s.sum() / @as(f32, @floatFromInt(s.kids.items.len)));
@@ -300,9 +305,11 @@ pub fn Tree(comptime T: type) type {
             const at = if (near) |t| self.find(t) else null;
             const n = at orelse self.root orelse {
                 self.root = try self.newLeaf(null, item);
+                self.half = null;
                 return;
             };
             if (n.kind == .leaf and n.kind.leaf.tabs) return self.joinNode(n, item);
+            if (self.half) |side| return self.splitNode(n, item, side.opposite());
             try self.splitNode(n, item, if (n.rect.h > n.rect.w) .down else .right);
         }
 
@@ -373,6 +380,10 @@ pub fn Tree(comptime T: type) type {
             self.replace(n, split);
             n.parent = split;
             n.share = 1;
+            if (split.parent == null) {
+                split.rect = self.whole;
+                self.half = null;
+            }
             self.place(split, split.rect, 0);
         }
 
@@ -398,6 +409,7 @@ pub fn Tree(comptime T: type) type {
             defer g.items.deinit(self.gpa);
             const p = n.parent orelse {
                 self.root = null;
+                self.half = null;
                 return;
             };
             const s = &p.kind.split;
@@ -440,7 +452,23 @@ pub fn Tree(comptime T: type) type {
 
         pub fn layout(self: *Self, whole: Rect, gap: i32) void {
             self.whole = whole;
-            if (self.root) |r| self.place(r, whole, gap);
+            const r = self.root orelse return;
+            self.place(r, if (r.kind == .leaf) if (self.half) |side| part(whole, side, gap) else whole else whole, gap);
+        }
+
+        fn part(r: Rect, side: Dir, gap: i32) Rect {
+            const w = @max(1, @divTrunc(r.w - gap, 2));
+            const h = @max(1, @divTrunc(r.h - gap, 2));
+            return switch (side) {
+                .left => .{ .x = r.x, .y = r.y, .w = w, .h = r.h },
+                .right => .{ .x = r.x + r.w - w, .y = r.y, .w = w, .h = r.h },
+                .up => .{ .x = r.x, .y = r.y, .w = r.w, .h = h },
+                .down => .{ .x = r.x, .y = r.y + r.h - h, .w = r.w, .h = h },
+            };
+        }
+
+        pub fn alone(self: *const Self, item: T) bool {
+            return someBut(self.root orelse return true, item) == null;
         }
 
         fn need(self: *const Self, n: *const Node, gap: i32) [2]i32 {
@@ -527,13 +555,13 @@ pub fn Tree(comptime T: type) type {
         }
 
         pub fn edgeAt(self: *const Self, x: i32, y: i32, reach: i32, item: T) ?Dir {
-            const root = self.root orelse return null;
-            if (someBut(root, item) == null) return null;
             const r = self.whole;
             const far = [_]i32{ x - r.x, r.x + r.w - 1 - x, y - r.y, r.y + r.h - 1 - y };
             const at = std.mem.findMin(i32, &far);
             if (far[at] >= reach) return null;
             const side = ([_]Dir{ .left, .right, .up, .down })[at];
+            if (self.alone(item)) return if (side == .up and far[at] > 1) null else side;
+            const root = self.root.?;
             if (root.kind == .split and root.kind.split.axis == side.axis()) {
                 const kids = root.kind.split.kids.items;
                 if (someBut(if (side.after()) kids[kids.len - 1] else kids[0], item) == null) return null;
@@ -655,6 +683,7 @@ pub fn Tree(comptime T: type) type {
             }
             self.deinit();
             self.root = out.root;
+            self.half = null;
         }
 
         pub fn biggest(self: *const Self) ?*Node {
@@ -714,6 +743,41 @@ const area: Rect = .{ .w = 1010, .h = 600 };
 
 fn rectOf(t: anytype, item: u32) Rect {
     return t.find(item).?.rect;
+}
+
+test "1枚だけのとき、端に落とすと半分になり、次の1枚は空いたほうに入る" {
+    var t: Tree(u32) = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    t.layout(area, 10);
+    for ([_]struct { [2]i32, Dir, Rect, Rect }{
+        .{ .{ 3, 300 }, .left, .{ .w = 500, .h = 600 }, .{ .x = 510, .w = 500, .h = 600 } },
+        .{ .{ 1050, 300 }, .right, .{ .x = 510, .w = 500, .h = 600 }, .{ .w = 500, .h = 600 } },
+        .{ .{ 500, -5 }, .up, .{ .w = 1010, .h = 295 }, .{ .y = 305, .w = 1010, .h = 295 } },
+        .{ .{ 500, 598 }, .down, .{ .y = 305, .w = 1010, .h = 295 }, .{ .w = 1010, .h = 295 } },
+    }) |c| {
+        try t.insert(1, null);
+        t.layout(area, 10);
+        try testing.expectEqual(area, rectOf(&t, 1));
+        try testing.expectEqual(c[1], t.edgeAt(c[0][0], c[0][1], 16, 1).?);
+        try t.land(1, .{ .edge = c[1] });
+        t.layout(area, 10);
+        try testing.expectEqual(c[2], rectOf(&t, 1));
+        var seen = try t.copy();
+        defer seen.deinit();
+        try seen.land(1, .{ .near = null });
+        seen.layout(area, 10);
+        try testing.expectEqual(area, rectOf(&seen, 1));
+        try t.insert(2, 1);
+        t.layout(area, 10);
+        try testing.expectEqual(c[2], rectOf(&t, 1));
+        try testing.expectEqual(c[3], rectOf(&t, 2));
+        t.remove(2);
+        t.layout(area, 10);
+        try testing.expectEqual(area, rectOf(&t, 1));
+        t.remove(1);
+    }
+    try testing.expectEqual(null, t.edgeAt(500, 12, 16, 1));
+    try testing.expectEqual(null, t.edgeAt(500, 300, 16, 1));
 }
 
 test "長い辺を割って並べる" {
@@ -839,7 +903,6 @@ test "画面の端に落とす" {
     var t: Tree(u32) = .{ .gpa = testing.allocator };
     defer t.deinit();
     try t.insert(1, null);
-    try testing.expectEqual(@as(?Dir, null), t.edgeAt(3, 300, 16, 1));
     try t.insertBeside(2, 1, .right);
     try t.insertBeside(3, 2, .down);
     t.layout(.{ .w = 1010, .h = 610 }, 10);

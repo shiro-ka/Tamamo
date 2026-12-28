@@ -2240,7 +2240,7 @@ fn runOp(s: *Seat) !void {
         const y = op.from[1] + op.dy;
         const over = outputAt(x, y);
         const near = op.bar and @max(@abs(op.dx), @abs(op.dy)) < carry_least;
-        const how = if (near) null else if (over) |o| landing(w, o, x, y) else null;
+        const how = if (near and !(w.space.tiles.alone(w) and y <= w.space.tiles.whole.y + 1)) null else if (over) |o| landing(w, o, x, y) else null;
         if (!op.released) {
             if (how) |h| ahead = foresee(w, over.?, h) catch null;
         } else {
@@ -2326,7 +2326,7 @@ fn landing(w: *Window, o: *Output, x: i32, y: i32) ?Landing {
         if (s.tiles.edgeAt(x, y, edge_reach, w)) |d| return .{ .edge = d };
         if (s.tiles.gapAt(x, y, gap, edge_reach)) |e| return e.landing(w);
     }
-    const near = target orelse return if (s == w.space) null else .{ .near = s.lastTile() };
+    const near = target orelse return if (s == w.space and s.tiles.half == null) null else .{ .near = s.lastTile() };
     if (near == w) return null;
     if (!on_tabs) if (dropSide(near.rect, x, y)) |d| return .{ .beside = .{ .target = near, .side = d } };
     if (n == s.tiles.find(w)) return null;
@@ -2704,7 +2704,7 @@ fn openIn(s: *Space, w: *Window) !void {
     const near = s.lastTile() orelse return s.add(w);
     try s.stack.ensureUnusedCapacity(gpa, 1);
     const n = s.tiles.find(near).?;
-    if (n.kind.leaf.tabs) try s.tiles.land(w, .{ .near = near }) else {
+    if (n.kind.leaf.tabs or s.tiles.half != null) try s.tiles.land(w, .{ .near = near }) else {
         const at = if (halves(n, w)) |side| .{ n, side } else at: {
             if (when_small == .tabs) break :at null;
             const big = s.tiles.biggest().?;
