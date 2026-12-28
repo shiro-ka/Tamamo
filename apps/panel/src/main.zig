@@ -1390,7 +1390,7 @@ fn syncPopup(shell: *layer.Shell, launch_windows: *layer.Windows) void {
                 .output = bars[bi].output,
                 .keyboard = 1,
             }, 102);
-            launcher_view.open(launch_windows);
+            if (popup_win) |p| launcher_view.open(launch_windows, p.window);
         },
     }
     if (popup_win != null or want == .none) return;
@@ -2611,8 +2611,15 @@ fn powerFrame(wins: *layer.Windows) bool {
 }
 
 fn launcherFrame(wins: *layer.Windows) bool {
-    if (power_view) return powerFrame(wins);
+    if (power_view) {
+        launcher_view.rest();
+        return powerFrame(wins);
+    }
     return launcher_view.frame(wins, launcher orelse 0);
+}
+
+pub fn settled() bool {
+    return if (popup_win) |p| p.since == 0 else false;
 }
 
 pub fn moving() bool {

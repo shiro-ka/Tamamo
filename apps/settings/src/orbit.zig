@@ -2,6 +2,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const patch = @import("tamamo_patch");
 const look = @import("tamamo_look");
+const art = @import("tamamo_orbit");
 
 const sdl = dvui.backend.c;
 
@@ -22,8 +23,8 @@ pub fn open(win: *sdl.SDL_Window) void {
     const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;
     const surface = sdl.SDL_GetPointerProperty(sdl.SDL_GetWindowProperties(win), sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null) orelse return;
     const a = std.heap.c_allocator;
-    wide = patch.Patch.start(a, display, surface, wait_ms, &paintWide) orelse return;
-    near = patch.Patch.start(a, display, surface, wait_ms, &paintNear);
+    wide = patch.Patch.start(a, display, surface, wait_ms, &art.wide) orelse return;
+    near = patch.Patch.start(a, display, surface, wait_ms, &art.near);
 }
 
 pub fn apart() bool {
@@ -73,7 +74,7 @@ pub fn ring(p: look.Pen, steady: bool) bool {
     return near_step.step(s, place);
 }
 
-const reach = 219;
+const reach = art.reach;
 
 var due: ?struct { p: look.Pen, whole: dvui.Rect.Physical } = null;
 var hidden: [patch.most_covers]dvui.Rect.Physical = undefined;
@@ -108,103 +109,4 @@ pub fn end() void {
     place.shown = moving;
     for (hidden[0..hidden_n]) |r| place.cover(r.x, r.y, r.x + r.w, r.y + r.h);
     _ = wide_step.step(s, place);
-}
-
-const Arc = struct { from: f32, len: f32 };
-
-fn half(v: f32) f32 {
-    return std.math.clamp(v + 0.5, 0, 1);
-}
-
-fn onRing(d: f32, r: f32, w: f32) f32 {
-    return half(w / 2 - @abs(d - r));
-}
-
-fn onArcs(a: f32, r: f32, arcs: []const Arc) f32 {
-    var most: f32 = 0;
-    for (arcs) |x| {
-        const at = @mod(a - x.from, std.math.tau);
-        const inside = if (at <= x.len) @min(at, x.len - at) else -@min(at - x.len, std.math.tau - at);
-        most = @max(most, half(inside * r));
-    }
-    return most;
-}
-
-fn mix(comptime rgb: u24, a: f32) u32 {
-    const c = [3]f32{ rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff };
-    var out: u32 = @as(u32, @round(a * 255)) << 24;
-    for (c, 0..) |v, i| out |= @as(u32, @round(v * a)) << @intCast(16 - 8 * i);
-    return out;
-}
-
-fn segment(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) f32 {
-    const dx = bx - ax;
-    const dy = by - ay;
-    const t = std.math.clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1);
-    return std.math.hypot(x - ax - dx * t, y - ay - dy * t);
-}
-
-fn open_part(x: f32, y: f32, s: f32) f32 {
-    const sum = @abs(x) + @abs(y);
-    const root2 = std.math.sqrt2;
-    var free = half((sum - 25.46) * s / root2);
-    free = @max(free, half((-15.5 - x - @abs(y)) * s / root2));
-    if (x > -14) return free;
-    free = @min(free, 1 - half(0.85 * s - segment(x, @abs(y), -24.5, 9, -15.5, 0) * s));
-    free = @min(free, 1 - half((5 - @abs(x + 27.5) - @abs(y)) * s / root2));
-    return free;
-}
-
-fn paintNear(p: patch.Paint) void {
-    const turn = look.angle(p.now, look.lap);
-    const s = p.scale;
-    const inner = [2]Arc{ .{ .from = -turn, .len = 24.263 / 22.3 }, .{ .from = -turn + 35.029 / 22.3, .len = 94.321 / 22.3 } };
-    const outer = [2]Arc{ .{ .from = turn, .len = 59.547 / 26.5 }, .{ .from = turn + 74.002 / 26.5, .len = 78.048 / 26.5 } };
-    const dot = std.math.degreesToRadians(250) - turn;
-    const dx = 26.5 * @cos(dot);
-    const dy = 26.5 * @sin(dot);
-    for (0..p.h) |j| {
-        const y = (@as(f32, @floatFromInt(j)) + 0.5 - p.cy) / s;
-        for (p.pixels[j * p.w ..][0..p.w], 0..) |*out, i| {
-            const x = (@as(f32, @floatFromInt(i)) + 0.5 - p.cx) / s;
-            const d = std.math.hypot(x, y);
-            if (d < 21 or d > 29.5) continue;
-            const a = std.math.atan2(y, x);
-            var v = @max(onRing(d * s, 22.3 * s, s) * onArcs(a, 22.3 * s, &inner), onRing(d * s, 26.5 * s, s) * onArcs(a, 26.5 * s, &outer));
-            v = @max(v, half((1.9 - std.math.hypot(x - dx, y - dy)) * s));
-            if (v > 0) v *= open_part(x, y, s);
-            if (v > 0) out.* = mix(0x5f6165, v);
-        }
-    }
-}
-
-fn paintWide(p: patch.Paint) void {
-    const turn = look.angle(p.now, look.wide_lap);
-    const s = p.scale;
-    const k = look.wide;
-    const far = 152 * k;
-    const small = 60 * k;
-    const arcs = [2]Arc{ .{ .from = turn - 143.0 / 152.0, .len = 403.0 / 152.0 }, .{ .from = turn + 300.0 / 152.0, .len = 500.0 / 152.0 } };
-    const step = std.math.tau / 38.0;
-    var dots: [3][3]f32 = undefined;
-    for (look.stars, &dots) |d, *o| o.* = .{ k * (d[0] * @cos(turn) - d[1] * @sin(turn)), k * (d[0] * @sin(turn) + d[1] * @cos(turn)), d[2] * k };
-    for (0..p.h) |j| {
-        const y = (@as(f32, @floatFromInt(j)) + 0.5 - p.cy) / s;
-        for (p.pixels[j * p.w ..][0..p.w], 0..) |*out, i| {
-            const x = (@as(f32, @floatFromInt(i)) + 0.5 - p.cx) / s;
-            const d2 = x * x + y * y;
-            var v: f32 = 0;
-            if (d2 > (far - 1.5) * (far - 1.5) and d2 < (far + 1.5) * (far + 1.5)) {
-                v = onRing(@sqrt(d2) * s, far * s, s) * onArcs(std.math.atan2(y, x), far * s, &arcs);
-            } else if (d2 > (small - 1.5) * (small - 1.5) and d2 < (small + 1.5) * (small + 1.5)) {
-                const at = @mod(std.math.atan2(y, x) - turn, step);
-                v = onRing(@sqrt(d2) * s, small * s, s) * half(@min(at, 0.05 - at) * small * s);
-            }
-            if (v > 0) out.* = mix(0xf3f2ee, v * 33.0 / 255.0);
-            for (dots) |d| {
-                const near_dot = half((d[2] - std.math.hypot(x - d[0], y - d[1])) * s);
-                if (near_dot > 0) out.* = mix(0xf3f2ee, near_dot * 33.0 / 255.0);
-            }
-        }
-    }
 }

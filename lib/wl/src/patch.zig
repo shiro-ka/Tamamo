@@ -21,6 +21,7 @@ const Lib = struct {
     wl_proxy_destroy: *const fn (*Proxy) callconv(.c) void,
     wl_proxy_get_version: *const fn (*Proxy) callconv(.c) u32,
     wl_proxy_create_wrapper: *const fn (*anyopaque) callconv(.c) ?*Proxy,
+    wl_event_queue_destroy: *const fn (*Queue) callconv(.c) void,
     wl_proxy_wrapper_destroy: *const fn (*Proxy) callconv(.c) void,
     wl_proxy_set_queue: *const fn (*Proxy, *Queue) callconv(.c) void,
     wl_display_create_queue: *const fn (*Display) callconv(.c) ?*Queue,
@@ -117,6 +118,7 @@ pub const most_covers = 48;
 const count = 3;
 
 pub const Patch = struct {
+    gpa: std.mem.Allocator,
     display: *Display,
     queue: *Queue,
     parent: *Proxy,
@@ -139,22 +141,28 @@ pub const Patch = struct {
     next: usize = 0,
     waiting: bool = false,
     drawn: bool = false,
+    ending: bool = false,
+    frame: ?*Proxy = null,
+    registry: ?*Proxy = null,
+    alarm: ?*Proxy = null,
 
     const registry_listener = [_]*const anyopaque{ @ptrCast(&global), @ptrCast(&gone) };
     const frame_listener = [_]*const anyopaque{@ptrCast(&done)};
+    const alarm_listener = [_]*const anyopaque{@ptrCast(&rang)};
 
     pub fn start(gpa: std.mem.Allocator, display: *anyopaque, parent: *anyopaque, wait_ms: u32, draw: *const fn (Paint) void) ?*Patch {
         if (!load()) return null;
         const d: *Display = @ptrCast(display);
         const queue = lib.wl_display_create_queue(d) orelse return null;
         const self = gpa.create(Patch) catch return null;
-        self.* = .{ .display = d, .queue = queue, .parent = @ptrCast(parent), .draw = draw, .wait_ns = @as(u64, wait_ms) * std.time.ns_per_ms };
+        self.* = .{ .gpa = gpa, .display = d, .queue = queue, .parent = @ptrCast(parent), .draw = draw, .wait_ns = @as(u64, wait_ms) * std.time.ns_per_ms };
         const door = lib.wl_proxy_create_wrapper(display) orelse return null;
         defer lib.wl_proxy_wrapper_destroy(door);
         lib.wl_proxy_set_queue(door, queue);
         const registry = call(door, 1, lib.wl_registry_interface, &.{.{ .n = 0 }}) orelse return null;
         _ = lib.wl_proxy_add_listener(registry, &registry_listener, self);
         if (lib.wl_display_roundtrip_queue(d, queue) < 0) return null;
+        self.registry = registry;
         const sub = self.subcompositor orelse return null;
         const comp = self.compositor orelse return null;
         if (self.shm == null) return null;
@@ -183,15 +191,59 @@ pub const Patch = struct {
         return true;
     }
 
+    pub fn stop(self: *Patch) void {
+        _ = std.c.pthread_mutex_lock(&self.lock);
+        defer _ = std.c.pthread_mutex_unlock(&self.lock);
+        @atomicStore(bool, &self.ending, true, .release);
+        self.turn +%= 1;
+        if (lib.wl_proxy_create_wrapper(self.display)) |door| {
+            lib.wl_proxy_set_queue(door, self.queue);
+            self.alarm = call(door, 0, lib.wl_callback_interface, &.{.{ .n = 0 }});
+            if (self.alarm) |a| _ = lib.wl_proxy_add_listener(a, &alarm_listener, self);
+            lib.wl_proxy_wrapper_destroy(door);
+            _ = lib.wl_display_flush(self.display);
+        }
+        _ = std.c.pthread_cond_signal(&self.bell);
+    }
+
+    fn away(p: ?*Proxy, op: ?u32) void {
+        const x = p orelse return;
+        const o = op orelse return lib.wl_proxy_destroy(x);
+        var args = [_]Arg{.{ .u = 0 }};
+        _ = lib.wl_proxy_marshal_array_flags(x, o, null, lib.wl_proxy_get_version(x), 1, &args);
+    }
+
+    fn finish(self: *Patch) void {
+        if (self.alarm) |a| lib.wl_proxy_destroy(a);
+        away(self.frame, null);
+        for (self.buffers) |b| away(b, 0);
+        away(self.viewport, 0);
+        away(self.subsurface, 0);
+        away(self.surface, 0);
+        away(self.viewporter, 0);
+        away(self.subcompositor, 0);
+        away(self.shm, null);
+        away(self.compositor, null);
+        away(self.registry, null);
+        if (self.memory.len > 0) std.posix.munmap(self.memory);
+        _ = lib.wl_display_flush(self.display);
+        lib.wl_event_queue_destroy(self.queue);
+        self.gpa.destroy(self);
+    }
+
     fn run(self: *Patch) void {
         while (true) {
             _ = std.c.pthread_mutex_lock(&self.lock);
-            while (!self.place.shown and !self.drawn) _ = std.c.pthread_cond_wait(&self.bell, &self.lock);
+            while (!self.place.shown and !self.drawn and !self.ending) _ = std.c.pthread_cond_wait(&self.bell, &self.lock);
+            if (self.ending) {
+                _ = std.c.pthread_mutex_unlock(&self.lock);
+                return self.finish();
+            }
             self.paint();
             const turn = self.turn;
             _ = std.c.pthread_mutex_unlock(&self.lock);
             _ = lib.wl_display_flush(self.display);
-            while (self.waiting) if (lib.wl_display_dispatch_queue(self.display, self.queue) < 0) return;
+            while (self.waiting and !@atomicLoad(bool, &self.ending, .acquire)) if (lib.wl_display_dispatch_queue(self.display, self.queue) < 0) return;
             const rest = self.wait_ns - @as(u64, @intCast(@mod(clock(.MONOTONIC), self.wait_ns)));
             var until: std.c.timespec = undefined;
             _ = std.c.clock_gettime(.REALTIME, &until);
@@ -225,6 +277,7 @@ pub const Patch = struct {
         _ = call(self.surface, 9, null, &.{ .{ .i = 0 }, .{ .i = 0 }, .{ .i = @intCast(w) }, .{ .i = @intCast(h) } });
         if (call(self.surface, 3, lib.wl_callback_interface, &.{.{ .n = 0 }})) |f| {
             self.waiting = true;
+            self.frame = f;
             _ = lib.wl_proxy_add_listener(f, &frame_listener, self);
         }
         _ = call(self.surface, 6, null, &.{});
@@ -267,9 +320,16 @@ pub const Patch = struct {
 
     fn gone(_: ?*anyopaque, _: *Proxy, _: u32) callconv(.c) void {}
 
+    fn rang(data: ?*anyopaque, callback: *Proxy, _: u32) callconv(.c) void {
+        const self: *Patch = @ptrCast(@alignCast(data.?));
+        self.alarm = null;
+        lib.wl_proxy_destroy(callback);
+    }
+
     fn done(data: ?*anyopaque, callback: *Proxy, _: u32) callconv(.c) void {
         const self: *Patch = @ptrCast(@alignCast(data.?));
         self.waiting = false;
+        self.frame = null;
         lib.wl_proxy_destroy(callback);
     }
 };
