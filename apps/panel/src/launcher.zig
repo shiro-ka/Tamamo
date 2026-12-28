@@ -100,8 +100,8 @@ pub fn open(wins: *layer.Windows, window: *sdl.SDL_Window) void {
     if (!main.moving()) return;
     const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;
     const surface = sdl.SDL_GetPointerProperty(sdl.SDL_GetWindowProperties(window), sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null) orelse return;
-    water = .{ .patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, &art.water) };
-    orbit = .{ .patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, &art.wide) };
+    water.patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, water.draw);
+    orbit.patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, orbit.draw);
 }
 
 fn userName(a: std.mem.Allocator) ?[]const u8 {
@@ -115,27 +115,53 @@ fn userName(a: std.mem.Allocator) ?[]const u8 {
 
 const wait_ms = 80;
 var density: f32 = 1;
-var water: Moving = .{};
-var orbit: Moving = .{};
+var water: Moving = .{ .draw = &art.water };
+var orbit: Moving = .{ .draw = &art.wide };
 
 const Moving = struct {
+    draw: *const fn (patch.Paint) void,
     patch: ?*patch.Patch = null,
-    frames: u8 = 0,
+    live: bool = false,
+    pixels: []u32 = &.{},
+    drawn: ?patch.Paint = null,
 
-    fn set(self: *Moving, place: patch.Place) void {
-        const p = self.patch orelse return;
-        const changed = p.set(place);
-        if (!place.shown) self.frames = 0 else if (self.frames < 3) self.frames += 1;
-        if (changed or (place.shown and self.frames < 3)) dvui.refresh(null, @src(), null);
+    fn show(self: *Moving, place: patch.Place, now: i128) void {
+        self.live = place.shown and self.patch != null;
+        if (self.patch) |p| if (p.swap(place)) dvui.refresh(null, @src(), null);
+        if (!self.live) self.byHand(place, now - @mod(now, wait_ms * std.time.ns_per_ms));
     }
 
-    fn on(self: *const Moving) bool {
-        return self.frames >= 3;
+    fn byHand(self: *Moving, place: patch.Place, now: i128) void {
+        const w: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(place.w)) * place.density));
+        const h: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(place.h)) * place.density));
+        const a = std.heap.c_allocator;
+        const n = @as(usize, w) * h;
+        if (self.pixels.len != n) {
+            a.free(self.pixels);
+            self.pixels = &.{};
+            self.drawn = null;
+            self.pixels = a.alloc(u32, n) catch return;
+        }
+        const want: patch.Paint = .{ .pixels = self.pixels, .w = w, .h = h, .cx = place.cx, .cy = place.cy, .scale = place.scale, .now = now };
+        if (self.drawn == null or !std.meta.eql(self.drawn.?, want)) {
+            @memset(self.pixels, 0);
+            self.draw(want);
+            for (self.pixels) |*p| p.* = (p.* & 0xff00ff00) | ((p.* & 0xff) << 16) | ((p.* >> 16) & 0xff);
+            self.drawn = want;
+        }
+        const r: Rect.Physical = .{ .x = @as(f32, @floatFromInt(place.x)) * place.density, .y = @as(f32, @floatFromInt(place.y)) * place.density, .w = @floatFromInt(w), .h = @floatFromInt(h) };
+        dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(self.pixels), .width = w, .height = h, .interpolation = .nearest, .invalidation = .bytes } }, .{ .r = r, .s = place.scale }, .{}) catch {};
+    }
+
+    fn rest(self: *Moving) void {
+        self.live = false;
+        if (self.patch) |p| _ = p.set(.{});
     }
 
     fn stop(self: *Moving) void {
         if (self.patch) |p| p.stop();
-        self.* = .{};
+        std.heap.c_allocator.free(self.pixels);
+        self.* = .{ .draw = self.draw };
     }
 };
 
@@ -161,13 +187,19 @@ fn orbitAt(l: Layout) dvui.Point {
     return .{ .x = l.x + l.w - 206, .y = l.body + body_h + 52 };
 }
 
-fn move(l: Layout) void {
-    const quiet = main.settled() and held == null and main.app_menu == null and scroll == @as(f32, @floatFromInt(goal)) * row_h;
-    water.set(placed(l, .{ .x = l.x + bend, .y = l.line + 2, .w = l.w - 2 * bend, .h = 23 }, l.x + bend, l.line + 13.5, quiet));
+fn quiet() bool {
+    return main.settled() and held == null and main.app_menu == null and scroll == @as(f32, @floatFromInt(goal)) * row_h;
+}
+
+fn waterPlace(l: Layout) patch.Place {
+    return placed(l, .{ .x = l.x + bend, .y = l.line + 2, .w = l.w - 2 * bend, .h = 23 }, l.x + bend, l.line + 13.5, quiet());
+}
+
+fn orbitPlace(l: Layout) patch.Place {
     const o = orbitAt(l);
     const top = l.line + 26;
     const right = @min(o.x + art.reach, l.x + l.w + 20);
-    var place = placed(l, .{ .x = o.x - art.reach, .y = top, .w = right - o.x + art.reach, .h = l.body + body_h + 18 - top }, o.x, o.y, quiet and folder == null);
+    var place = placed(l, .{ .x = o.x - art.reach, .y = top, .w = right - o.x + art.reach, .h = l.body + body_h + 18 - top }, o.x, o.y, quiet() and folder == null);
     for (0..cells().len) |i| {
         const r = l.cellRect(i);
         if (r.y + r.h <= l.grid.y or r.y >= l.grid.y + l.grid.h or r.x + r.w < o.x - art.reach) continue;
@@ -180,13 +212,16 @@ fn move(l: Layout) void {
         const t = l.phys(.{ .x = r.x + (r.w - w) / 2, .y = r.y + label_y, .w = w, .h = 16 });
         place.cover(t.x, t.y, t.x + t.w, t.y + t.h);
     }
-    orbit.set(place);
-    if (main.moving() and !(water.on() and (orbit.on() or folder != null))) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
+    return place;
+}
+
+fn ticking() void {
+    if (main.moving() and !(water.live and (orbit.live or folder != null))) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
 }
 
 pub fn rest() void {
-    water.set(.{});
-    orbit.set(.{});
+    water.rest();
+    orbit.rest();
 }
 
 pub fn close() void {
@@ -913,18 +948,8 @@ fn background(l: Layout, holes: []const Rect) void {
     shade(l, holes, y, l.rs.r.y + l.rs.r.h, 0.9);
 }
 
-fn wave(l: Layout, t: f32, w: art.Wave) void {
-    var spots: [96]Spot = undefined;
-    const length = l.w - 2 * bend;
-    for (&spots, 0..) |*p, i| {
-        const x = length * @as(f32, @floatFromInt(i)) / (spots.len - 1);
-        p.* = .{ bend + x, art.waveAt(w, x, length, t) };
-    }
-    l.pen(l.x, l.line + 13.5).stroke(&spots, 1, hud.ink.opacity(w.alpha), false);
-}
-
-fn line(l: Layout, t: f32) void {
-    if (!water.on()) for (art.waves) |w| wave(l, t, w);
+fn line(l: Layout, now: i128) void {
+    water.show(waterPlace(l), now);
     const ink = Color{ .r = 243, .g = 242, .b = 238, .a = 255 };
     const p = l.pen(l.x, l.line + 13.5);
     p.stroke(&.{ .{ bend, 0 }, .{ l.w - bend, 0 } }, 1, ink.opacity(0.4), false);
@@ -1209,10 +1234,10 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
         const p = l.pen(orbitAt(l).x, orbitAt(l).y);
         hud.ornament(p);
         if (folder == null) still = now;
-        if (!orbit.on()) hud.drift(p, still);
+        orbit.show(orbitPlace(l), still);
     }
     windowsRow(l, wins);
-    line(l, art.seconds(now));
+    line(l, now);
     grid(l);
     player(l);
     person(l);
@@ -1221,7 +1246,7 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     folderBox(l);
     drawSheet(l);
     ghost(l);
-    move(l);
+    ticking();
     if (menu) return main.appMenuFrame(wins) and on;
     if (chosen) |b| switch (b) {
         .power => openSheet(.power),

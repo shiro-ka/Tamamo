@@ -141,6 +141,7 @@ pub const Patch = struct {
     next: usize = 0,
     waiting: bool = false,
     drawn: bool = false,
+    tied: bool = false,
     ending: bool = false,
     frame: ?*Proxy = null,
     registry: ?*Proxy = null,
@@ -183,9 +184,37 @@ pub const Patch = struct {
     pub fn set(self: *Patch, place: Place) bool {
         _ = std.c.pthread_mutex_lock(&self.lock);
         defer _ = std.c.pthread_mutex_unlock(&self.lock);
+        self.untie();
         if (std.meta.eql(place, self.place)) return false;
         if (place.x != self.place.x or place.y != self.place.y) _ = call(self.subsurface, 1, null, &.{ .{ .i = place.x }, .{ .i = place.y } });
         self.place = place;
+        self.turn +%= 1;
+        _ = std.c.pthread_cond_signal(&self.bell);
+        return true;
+    }
+
+    fn untie(self: *Patch) void {
+        if (!self.tied) return;
+        self.tied = false;
+        _ = call(self.subsurface, 5, null, &.{});
+        self.turn +%= 1;
+        _ = std.c.pthread_cond_signal(&self.bell);
+    }
+
+    pub fn swap(self: *Patch, place: Place) bool {
+        _ = std.c.pthread_mutex_lock(&self.lock);
+        defer _ = std.c.pthread_mutex_unlock(&self.lock);
+        self.untie();
+        const same = std.meta.eql(place, self.place);
+        if (place.shown == self.place.shown and (same or !place.shown)) return false;
+        if (place.shown != self.place.shown) _ = call(self.subsurface, 4, null, &.{});
+        if (place.x != self.place.x or place.y != self.place.y) _ = call(self.subsurface, 1, null, &.{ .{ .i = place.x }, .{ .i = place.y } });
+        const turned = place.shown != self.place.shown;
+        self.place = place;
+        if (turned) {
+            self.tied = true;
+            self.paint();
+        }
         self.turn +%= 1;
         _ = std.c.pthread_cond_signal(&self.bell);
         return true;
@@ -234,7 +263,7 @@ pub const Patch = struct {
     fn run(self: *Patch) void {
         while (true) {
             _ = std.c.pthread_mutex_lock(&self.lock);
-            while (!self.place.shown and !self.drawn and !self.ending) _ = std.c.pthread_cond_wait(&self.bell, &self.lock);
+            while ((self.tied or (!self.place.shown and !self.drawn)) and !self.ending) _ = std.c.pthread_cond_wait(&self.bell, &self.lock);
             if (self.ending) {
                 _ = std.c.pthread_mutex_unlock(&self.lock);
                 return self.finish();
@@ -275,11 +304,11 @@ pub const Patch = struct {
         if (self.viewport) |v| _ = call(v, 2, null, &.{ .{ .i = @max(1, p.w) }, .{ .i = @max(1, p.h) } });
         _ = call(self.surface, 1, null, &.{ .{ .o = self.buffers[self.next] }, .{ .i = 0 }, .{ .i = 0 } });
         _ = call(self.surface, 9, null, &.{ .{ .i = 0 }, .{ .i = 0 }, .{ .i = @intCast(w) }, .{ .i = @intCast(h) } });
-        if (call(self.surface, 3, lib.wl_callback_interface, &.{.{ .n = 0 }})) |f| {
+        if (self.frame == null) if (call(self.surface, 3, lib.wl_callback_interface, &.{.{ .n = 0 }})) |f| {
             self.waiting = true;
             self.frame = f;
             _ = lib.wl_proxy_add_listener(f, &frame_listener, self);
-        }
+        };
         _ = call(self.surface, 6, null, &.{});
         self.next = (self.next + 1) % count;
     }

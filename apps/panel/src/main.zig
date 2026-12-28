@@ -1196,6 +1196,7 @@ fn openPopup(shell: *layer.Shell, opts: layer.SurfaceOptions, id: usize) ?*popup
     const p = popup.Popup.create(gpa, io, shell, o, &wakeLoop, true, id) orelse return null;
     if (!popup_soft) return p;
     p.enter(nowNs(), switch (want) {
+        .launcher => .{ 0, 24 },
         .asking, .quitting, .switcher, .clips => .{ 0, 12 },
         .menu => |m| if (m.at != null) .{ 0, -8 } else fromPanel(),
         else => fromPanel(),

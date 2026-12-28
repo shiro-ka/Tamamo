@@ -36,19 +36,9 @@ pub fn begin(turning: bool) void {
     density = @max(0.5, sdl.SDL_GetWindowPixelDensity(window));
 }
 
-const Handover = struct {
-    frames: u8 = 0,
-
-    fn step(self: *Handover, p: *patch.Patch, place: patch.Place) bool {
-        const changed = p.set(place);
-        if (!place.shown) self.frames = 0 else if (self.frames < 3) self.frames += 1;
-        if (changed or (place.shown and self.frames < 3)) dvui.refresh(null, @src(), null);
-        return self.frames >= 3;
-    }
-};
-
-var near_step: Handover = .{};
-var wide_step: Handover = .{};
+fn hand(p: *patch.Patch, place: patch.Place) void {
+    if (p.swap(place)) dvui.refresh(null, @src(), null);
+}
 
 fn placed(cx: f32, cy: f32, scale: f32, x0: f32, y0: f32, x1: f32, y1: f32) patch.Place {
     const x = @floor(x0 / density);
@@ -71,7 +61,8 @@ pub fn ring(p: look.Pen, steady: bool) bool {
     const r = 30 * p.s;
     var place = placed(p.x, p.y, p.s, p.x - r, p.y - r, p.x + r, p.y + r);
     place.shown = steady and moving;
-    return near_step.step(s, place);
+    hand(s, place);
+    return place.shown;
 }
 
 const reach = art.reach;
@@ -85,7 +76,7 @@ pub fn drift(p: look.Pen, whole: dvui.Rect.Physical) bool {
     due = .{ .p = p, .whole = whole };
     hidden_n = 0;
     dvui.covers.heard = &heard;
-    return wide_step.frames >= 3;
+    return moving;
 }
 
 fn heard(r: dvui.Rect.Physical, alpha: u8) void {
@@ -108,6 +99,5 @@ pub fn end() void {
     place.w = @min(place.w, @as(i32, @intFromFloat((whole.x + whole.w) / density)) - place.x);
     place.shown = moving;
     for (hidden[0..hidden_n]) |r| place.cover(r.x, r.y, r.x + r.w, r.y + r.h);
-    const was = wide_step.frames;
-    if (wide_step.step(s, place) and was < 3) dvui.refresh(null, @src(), null);
+    hand(s, place);
 }
