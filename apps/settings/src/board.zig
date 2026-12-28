@@ -24,7 +24,9 @@ pub fn open(gpa: std.mem.Allocator, s: config.Settings) void {
     }
     apps = pins.load(gpa, dvui.io, finder.home, s.pins);
     s.arrangement(&kept);
+    const before = board;
     board.read(&kept);
+    board.keepChoice(&before);
     changed_once = s.panels != null;
 }
 
@@ -93,7 +95,9 @@ var hand: ?struct { from: arrange.From, tap: [2]?usize, start: dvui.Point.Physic
 
 fn plan(room: arrange.Room) plates.Layout {
     var set: plates.Set = .{};
-    board.write(&set);
+    var all = board;
+    if (changed_once) all.fit(room);
+    all.write(&set);
     set.shorten(room.total, room.gap, room.least);
     return plates.lay(set.all(), room.total, room.gap, room.least);
 }
@@ -382,7 +386,7 @@ fn follows(s: config.Settings) void {
 pub fn frame(s: config.Settings) bool {
     const room: arrange.Room = .{ .total = s.units(screenLength(s)), .gap = s.gap(), .least = s.least() };
     var changed = false;
-    if (changed_once) board.fit(room) else follows(s);
+    if (!changed_once) follows(s);
     const up = s.vertical();
     var all = dvui.box(@src(), .{ .dir = if (up) .horizontal else .vertical }, .{ .expand = .horizontal });
     defer all.deinit();
@@ -393,7 +397,7 @@ pub fn frame(s: config.Settings) bool {
         defer right.deinit();
         var above: f32 = 0;
         if (board.chosen()) |p| {
-            const got = controls(if (p.blank()) "空き" else "パネル", 100, p.fill, p.length, onlyFill(false), board.plateRange(room), if (up) "パネルの横幅の何倍か、です。" else "パネルの太さの何倍か、です。", 0);
+            const got = controls(if (p.blank()) "空き" else "パネル", 100, p.fill, board.shown(room), onlyFill(false), board.plateRange(room), if (up) "パネルの横幅の何倍か、です。" else "パネルの太さの何倍か、です。", 0);
             if (got.flip and board.fillPlate(room)) changed = true;
             if (got.length) |l| if (board.setPlate(l, room)) {
                 changed = true;

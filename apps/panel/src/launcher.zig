@@ -1202,7 +1202,7 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     glide();
     var holes: [16]Rect = undefined;
     background(l, main.platesOf(bi, &holes));
-    const now = if (main.moving()) main.nowNs() else 0;
+    const now = if (main.moving()) patch.clock(.MONOTONIC) else 0;
     {
         const old = dvui.clip(l.phys(.{ .x = 0, .y = l.line + 16, .w = l.rs.r.w / l.rs.s, .h = 400 }));
         defer dvui.clipSet(old);

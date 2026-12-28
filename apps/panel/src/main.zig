@@ -44,6 +44,11 @@ fn alongRect(r: dvui.Rect.Physical) f32 {
     return (if (set.vertical()) (r.y + r.h / 2) / scale else (r.x + r.w / 2) / scale) + @as(f32, @floatFromInt(set.float));
 }
 
+fn middleAlong() f32 {
+    const r = dvui.windowRect();
+    return (if (set.vertical()) r.h else r.w) / 2;
+}
+
 fn unit() f32 {
     return @floatFromInt(@max(1, set.size));
 }
@@ -211,9 +216,9 @@ pub const power_items = [_]PowerItem{
     .{ .label = "電源を切る", .armed = "もう一度押すと電源を切る", .verb = "poweroff" },
 };
 var history: ?usize = null;
-var history_pos: f32 = 0;
+var history_pos: [max_bars]f32 = @splat(0);
 var arranging: ?usize = null;
-var arrange_pos: f32 = 0;
+var arrange_pos: [max_bars]f32 = @splat(0);
 const AppMenu = struct { app: pins.Pin, at: [2]f32 };
 pub var apps: ?[]pins.Pin = null;
 pub var app_menu: ?AppMenu = null;
@@ -274,7 +279,7 @@ var tray_items: [tray_mod.max_items]tray_mod.Item = undefined;
 var tray_n: usize = 0;
 var tray_gen: u64 = 0;
 var tray_menu: ?TrayMenu = null;
-var launcher_pos: f32 = 0;
+var launcher_pos: [max_bars]?f32 = @splat(null);
 
 fn syncTray() bool {
     const t = tray orelse return false;
@@ -676,6 +681,7 @@ pub fn wakeLoop() void {
 }
 
 fn frame(wins: *layer.Windows, bi: usize) void {
+    launcher_pos[bi] = null;
     const b = &bars[bi];
     if (bi == 0) {
         layoutCards();
@@ -1651,7 +1657,7 @@ fn arrangeButton(bi: usize, at: dvui.Rect) bool {
     const w = 18 * rs.s;
     const h = 14 * rs.s;
     picture(.{ .x = rs.r.x + (rs.r.w - w) / 2, .y = rs.r.y + (rs.r.h - h) / 2, .w = w, .h = h }, arrange_pictures[1][1], 2 * rs.s, hud.ink);
-    arrange_pos = alongRect(rs.r);
+    arrange_pos[bi] = alongRect(rs.r);
     if (bw.clicked()) {
         closeMenus();
         arranging = if (open) null else bi;
@@ -1663,7 +1669,7 @@ fn arrangeFrame(wins: *layer.Windows, bi: usize) bool {
     var keep = true;
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(arrange_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card) }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(arrange_pos[arranging orelse 0], .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card) }));
     for (0..2) |line| {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = line });
         defer row.deinit();
@@ -1759,51 +1765,13 @@ fn launcherButton(wins: *layer.Windows, bi: usize, at: dvui.Rect) bool {
     if (finder.find("start-here-kde", "") orelse finder.find("start-here", "") orelse finder.find("application-menu", "")) |ic| {
         picked(ic, @min(@as(f32, @floatFromInt(set.icon_size)), @min(at.w, at.h)));
     } else dvui.labelNoFmt(@src(), "≡", .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{} });
-    launcher_pos = alongRect(bw.data().borderRectScale().r);
+    launcher_pos[bi] = alongRect(bw.data().borderRectScale().r);
     if (bw.clicked()) {
         closeMenus();
         openPower(false);
         launcher = if (open) null else bi;
     }
     return false;
-}
-
-fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
-    var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .expand = .horizontal, .style = if (first) .highlight else .control, .background = first, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .corners = .all(tamamo_theme.current.radius.part) });
-    if (app_menu == null) {
-        for (dvui.events()) |*e| {
-            if (e.handled or e.evt != .mouse or e.evt.mouse.button != .right or e.evt.mouse.action != .press) continue;
-            if (!bw.matchEvent(e)) continue;
-            e.handle(@src(), bw.data());
-            const at = e.evt.mouse.p.toNatural();
-            app_menu = .{ .app = app, .at = .{ at.x, at.y } };
-        }
-        bw.processEvents();
-    }
-    bw.drawBackground();
-    {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        defer row.deinit();
-        const size: dvui.Size = .{ .w = @floatFromInt(set.icon_size), .h = @floatFromInt(set.icon_size) };
-        if (if (bw.data().visible()) finder.find(app.icon, app.id) orelse finder.find("application-x-executable", "") else null) |ic| {
-            _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 10 } });
-        } else {
-            _ = dvui.spacer(@src(), .{ .min_size_content = size, .margin = .{ .w = 10 } });
-        }
-        const label = if (app.name.len > 0) app.name else app.id;
-        var texts = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
-        defer texts.deinit();
-        dvui.labelNoFmt(@src(), label, .{}, bw.style().strip().override(.{ .expand = .horizontal, .padding = .{} }));
-        if (app.role.len > 0 and !std.ascii.eqlIgnoreCase(app.role, label)) {
-            const before = dvui.alpha(0.65);
-            defer dvui.alphaSet(before);
-            dvui.labelNoFmt(@src(), app.role, .{}, bw.style().strip().override(.{ .expand = .horizontal, .padding = .{}, .font = tamamo_theme.ui.fine() }));
-        }
-    }
-    const click = bw.clicked();
-    bw.deinit();
-    return click;
 }
 
 pub const Match = enum { name, role, none };
@@ -1829,7 +1797,7 @@ fn bellButton(bi: usize, at: dvui.Rect) bool {
         const d = 7 * bw.data().borderRectScale().s;
         (dvui.Rect.Physical{ .x = r.x + r.w * 0.5 + d * 0.6, .y = r.y + r.h * 0.5 - d * 1.4, .w = d, .h = d }).fill(.round(d / 2), .{ .color = .{ .color = dvui.themeGet().focus } });
     }
-    history_pos = alongRect(r);
+    history_pos[bi] = alongRect(r);
     if (bw.clicked()) {
         closeMenus();
         history = if (open) null else bi;
@@ -1852,7 +1820,7 @@ fn historyFrame() bool {
     const fonts = noteFonts();
     var over = dvui.overlay(@src(), .{ .expand = .both });
     defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(history_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card), .min_size_content = .{ .w = 360, .h = 460 }, .max_size_content = .{ .w = 360, .h = 460 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(history_pos[history orelse 0], .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.card), .padding = .all(tamamo_theme.current.space.card), .min_size_content = .{ .w = 360, .h = 460 }, .max_size_content = .{ .w = 360, .h = 460 } }));
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
         defer head.deinit();
@@ -1910,34 +1878,6 @@ fn historyFrame() bool {
         }
     }
     return keep;
-}
-
-var power_icon: ?icons.Icon = null;
-
-fn powerIcon() ?icons.Icon {
-    if (power_icon) |ic| return ic;
-    const svg = finder.svg orelse return null;
-    const col = dvui.themeGet().color(.window, .text);
-    var buf: [320]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf,
-        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#{x:0>2}{x:0>2}{x:0>2}" stroke-width="2" stroke-linecap="round"><path d="M12 3v8"/><path d="M7.5 6.2a8 8 0 1 0 9 0"/></g></svg>
-    , .{ col.r, col.g, col.b }) catch return null;
-    power_icon = svg.render(gpa, text);
-    return power_icon;
-}
-
-fn powerButton() bool {
-    var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .control, .background = false, .margin = .{ .x = 6 }, .padding = .all(tamamo_theme.current.space.part + 1), .corners = .all(tamamo_theme.current.radius.part) });
-    bw.processEvents();
-    bw.drawBackground();
-    const size: dvui.Size = .all(22);
-    if (powerIcon()) |ic| {
-        _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size) });
-    } else dvui.icon(@src(), "電源", dvui.entypo.power_plug, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = size });
-    const click = bw.clicked();
-    bw.deinit();
-    return click;
 }
 
 pub fn openPower(on: bool) void {
@@ -2588,7 +2528,7 @@ fn powerFrame(wins: *layer.Windows) bool {
         power_armed = null;
         e.handled = true;
     }
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part + 2), .min_size_content = .{ .w = 260 } }));
+    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos[launcher orelse 0] orelse middleAlong(), .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part + 2), .min_size_content = .{ .w = 260 } }));
     for (power_items, 0..) |it, i| {
         const armed = power_armed == i;
         const on = power_at == i;
@@ -3106,7 +3046,6 @@ pub fn main(init: std.process.Init) !void {
             const dressed = tamamo_theme.reread(gpa, io) catch false;
             if (dressed) {
                 wins.send(.@"reload-windows");
-                power_icon = null;
                 cards_gen -%= 1;
             }
             if (moved or dressed) {

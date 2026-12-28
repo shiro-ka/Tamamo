@@ -55,6 +55,23 @@ pub const Board = struct {
         };
     }
 
+    pub fn keepChoice(self: *Board, before: *const Board) void {
+        const i = before.plate orelse return;
+        if (i >= self.n) return;
+        if (before.item) |j| if (j >= self.list[i].n) return;
+        self.plate = i;
+        self.item = before.item;
+    }
+
+    fn equals(self: *const Board, other: *const Board) bool {
+        if (self.n != other.n) return false;
+        for (self.list[0..self.n], other.list[0..other.n]) |*a, *b| {
+            if (a.n != b.n or a.length != b.length or a.fill != b.fill) return false;
+            for (a.parts[0..a.n], b.parts[0..b.n]) |x, y| if (!std.meta.eql(x, y)) return false;
+        }
+        return true;
+    }
+
     pub fn write(self: *const Board, out: *plates.Set) void {
         out.n = 0;
         for (self.list[0..self.n]) |*p| out.add(.{ .parts = p.parts[0..p.n], .length = p.length, .fill = p.fill });
@@ -92,7 +109,8 @@ pub const Board = struct {
 
     fn over(self: *const Board, room: Room) bool {
         if (self.spare(room) < -plates.slack) return true;
-        for (self.list[0..self.n]) |*p| if (!p.blank() and !p.fill and inner(p, room) > p.length + plates.slack) return true;
+        const most = plates.stops[plates.stops.len - 1];
+        for (self.list[0..self.n]) |*p| if (!p.blank() and !p.fill and inner(p, room) > most + plates.slack) return true;
         return false;
     }
 
@@ -133,6 +151,11 @@ pub const Board = struct {
         };
         _ = p;
         return .{ lo, hi };
+    }
+
+    pub fn shown(self: *Board, room: Room) f32 {
+        const p = self.chosen() orelse return 0;
+        return if (p.blank() or p.fill) p.length else @max(p.length, plates.fits(inner(p, room)));
     }
 
     pub fn setPlate(self: *Board, length: f32, room: Room) bool {
@@ -228,7 +251,7 @@ pub const Board = struct {
                 self.plate = at;
                 if (p.n > 0) self.item = 0;
             }
-            return self.settle(&before, room);
+            return self.settle(&before, room) and !self.equals(&before);
         }
         const own: ?[2]usize = switch (from) {
             .chip => null,
@@ -273,7 +296,7 @@ pub const Board = struct {
                 };
             }
         }
-        return self.settle(&before, room);
+        return self.settle(&before, room) and !self.equals(&before);
     }
 };
 
@@ -312,6 +335,16 @@ test "the apps stay in sight when the panel stops filling" {
     try t.expectEqual(first_apps, b.chosen().?.length);
     try t.expect(b.fillItem(sample));
     try t.expectEqual(first_apps, b.chosenItem().?.length);
+}
+
+test "putting a part back where it was changes nothing" {
+    var b = started(sample);
+    const before = b;
+    try t.expect(!b.drop(.{ .plate = 4 }, .{ .at = 4 }, sample));
+    try t.expect(!b.drop(.{ .plate = 4 }, .{ .at = 5 }, sample));
+    try t.expect(!b.drop(.{ .chip = .date }, .out, sample));
+    try t.expect(b.equals(&before));
+    try t.expect(b.drop(.{ .plate = 4 }, .{ .at = 0 }, sample));
 }
 
 test "taking apart and putting together" {

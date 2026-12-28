@@ -126,7 +126,9 @@ fn save() void {
     var mine = toSettings();
     mine.pins = base.settings.pins;
     const next = shared.merge(config.Settings, base.settings, mine, theirs);
-    const moved = !shared.same(config.Settings, base.settings, theirs);
+    var only_pins = theirs;
+    only_pins.pins = base.settings.pins;
+    const moved = !shared.same(config.Settings, base.settings, only_pins);
     board.follow(gpa, theirs);
     config.save(gpa, dvui.io, next) catch return run.say("設定を保存できませんでした");
     if (moved) take(next) catch {};

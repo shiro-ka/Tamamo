@@ -222,7 +222,7 @@ fn slider(src: std.lang.SourceLocation, part: *f32, step: f32, marks: []const bo
     var over = false;
     var moved = false;
     for (dvui.events()) |*e| {
-        if (!on or !dvui.eventMatch(e, .{ .id = id, .r = rs.r })) continue;
+        if (!on and !dvui.captured(id) or !dvui.eventMatch(e, .{ .id = id, .r = rs.r })) continue;
         switch (e.evt) {
             .mouse => |m| {
                 var at: ?f32 = null;
@@ -241,12 +241,12 @@ fn slider(src: std.lang.SourceLocation, part: *f32, step: f32, marks: []const bo
                     e.handle(@src(), b.data());
                     at = m.p.x;
                 } else if (m.action == .position) over = true;
-                if (at) |x| {
+                if (at) |x| if (on) {
                     part.* = std.math.clamp((x - from) / len, 0, 1);
                     moved = true;
-                }
+                };
             },
-            .key => |k| if (k.action == .down or k.action == .repeat) {
+            .key => |k| if (on and (k.action == .down or k.action == .repeat)) {
                 const by: f32 = switch (k.code) {
                     .left => -step,
                     .right => step,
