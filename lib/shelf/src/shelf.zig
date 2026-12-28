@@ -124,6 +124,18 @@ fn whereIs(list: []const Item, id: []const u8) ?usize {
     return null;
 }
 
+pub fn folderOf(list: []const Item, members: []const []const u8) ?usize {
+    for (members) |id| if (whereIs(list, id)) |i| if (list[i].isFolder()) return i;
+    return null;
+}
+
+test "a folder is found again after the places move" {
+    const list = [_]Item{ .{ .app = "a" }, .{ .name = "F", .apps = &.{ "b", "c" } }, .{ .name = "G", .apps = &.{ "d", "e" } } };
+    try std.testing.expectEqual(@as(?usize, 2), folderOf(&list, &.{ "x", "e" }));
+    try std.testing.expectEqual(@as(?usize, null), folderOf(&list, &.{ "x", "a" }));
+    try std.testing.expectEqual(@as(?usize, null), folderOf(&list, &.{}));
+}
+
 fn home(list: []const Item, name: []const u8, members: []const []const u8) ?usize {
     var alone: ?usize = null;
     var other: ?usize = null;

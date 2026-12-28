@@ -38,7 +38,7 @@ fn write(back: ?[]const u8, name: ?shelf.Name) void {
     var arena: std.heap.ArenaAllocator = .init(memory.child_allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var now = config.load(shelf.Saved, a, dvui.io, shelf.file);
+    var now = config.loadOr(shelf.Saved, a, dvui.io, shelf.file, saved);
     if (name) |n| now.name = n;
     if (back) |id| now.hidden = shelf.setHidden(a, now.hidden, id, false) catch return;
     config.save(shelf.Saved, a, dvui.io, shelf.file, now) catch run.say("設定を保存できませんでした");

@@ -213,7 +213,9 @@ pub fn hide(id: []const u8) void {
     keep();
     saved.hidden = shelf.setHidden(store.allocator(), saved.hidden, id, true) catch return;
     write();
+    const inside = if (folder) |f| if (f < items.len) items[f].apps else null else null;
     sort();
+    folder = shelf.folderOf(items, inside orelse &.{});
     pick(.none);
 }
 
@@ -226,7 +228,7 @@ fn sort() void {
 
 fn keep() void {
     const a = store.allocator();
-    saved = config.load(shelf.Saved, a, main.io, shelf.file);
+    saved = config.loadOr(shelf.Saved, a, main.io, shelf.file, saved);
     saved.order = shelf.weave(a, saved.order orelse &.{}, items) catch return;
     write();
 }

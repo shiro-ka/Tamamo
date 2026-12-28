@@ -138,6 +138,12 @@ pub fn load(comptime T: type, arena: std.mem.Allocator, io: std.Io, name: []cons
     return read(T, arena, io, file, .{}).value;
 }
 
+pub fn loadOr(comptime T: type, arena: std.mem.Allocator, io: std.Io, name: []const u8, last: T) T {
+    const file = path(arena, name) catch return last;
+    const got = read(T, arena, io, file, .{});
+    return if (got.state == .broken) last else got.value;
+}
+
 pub fn loadFirst(comptime T: type, arena: std.mem.Allocator, io: std.Io, names: []const []const u8) T {
     const files = arena.alloc([]const u8, names.len) catch return .{};
     for (files, names) |*file, name| file.* = path(arena, name) catch return .{};
