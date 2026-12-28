@@ -119,6 +119,74 @@ pub fn setHidden(a: Allocator, hidden: []const []const u8, id: []const u8, on: b
     return out.items;
 }
 
+fn whereIs(list: []const Item, id: []const u8) ?usize {
+    for (list, 0..) |x, i| if (x.holds(id)) return i;
+    return null;
+}
+
+fn home(list: []const Item, name: []const u8, members: []const []const u8) ?usize {
+    var alone: ?usize = null;
+    var other: ?usize = null;
+    for (members) |id| {
+        const i = whereIs(list, id) orelse continue;
+        if (!list[i].isFolder()) {
+            if (alone == null) alone = i;
+        } else if (std.mem.eql(u8, list[i].name, name)) return i else if (other == null) other = i;
+    }
+    return alone orelse other;
+}
+
+pub fn weave(a: Allocator, old: []const Item, now: []const Item) ![]const Item {
+    var out: std.ArrayList(Item) = .empty;
+    try out.appendSlice(a, now);
+    var before: ?[]const u8 = null;
+    for (old) |item| {
+        const members: []const []const u8 = if (item.app) |*id| id[0..1] else item.apps;
+        if (members.len == 0) continue;
+        defer before = members[0];
+        const at = home(out.items, item.name, members) orelse {
+            const i = if (before) |id| (whereIs(out.items, id) orelse 0) + 1 else 0;
+            try out.insert(a, @min(i, out.items.len), item);
+            continue;
+        };
+        const here = out.items[at];
+        var apps: std.ArrayList([]const u8) = .empty;
+        if (here.app) |id| try apps.append(a, id) else try apps.appendSlice(a, here.apps);
+        const count = apps.items.len;
+        for (members, 0..) |id, k| {
+            if (placed(out.items, id) or has(apps.items, id)) continue;
+            const spot = for (0..k) |back| {
+                const near = members[k - 1 - back];
+                break for (apps.items, 0..) |x, i| {
+                    if (std.mem.eql(u8, x, near)) break i + 1;
+                } else continue;
+            } else 0;
+            try apps.insert(a, spot, id);
+        }
+        if (apps.items.len > count) out.items[at] = .{ .name = if (here.isFolder()) here.name else item.name, .apps = apps.items };
+    }
+    return out.items;
+}
+
+test "saving keeps the place of what is not shown" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old = [_]Item{ .{ .app = "a" }, .{ .app = "b" }, .{ .name = "F", .apps = &.{ "c", "d", "e" } }, .{ .app = "f" } };
+    const all = [_][]const u8{ "a", "b", "c", "d", "e", "f" };
+    for ([_][]const []const u8{ &.{"b"}, &.{"a"}, &.{"f"}, &.{"d"}, &.{ "c", "d" }, &.{ "d", "e" }, &.{ "c", "d", "e" }, &.{ "a", "b", "c", "f" } }) |hidden| {
+        const shown = try arrange(a, .{ .order = &old, .hidden = hidden }, &all);
+        try expectOrder("a b F[c,d,e] f", try weave(a, &old, shown));
+    }
+    const shown = try arrange(a, .{ .order = &old, .hidden = &.{ "b", "d" } }, &all);
+    try expectOrder("a F[c,e] f", shown);
+    try expectOrder("f a b F[c,d,e]", try weave(a, &old, try move(a, shown, .{ .at = 2 }, 0)));
+    const out = try move(a, shown, .{ .at = 1, .inside = 0 }, 0);
+    try expectOrder("c a e f", out);
+    try expectOrder("c a b e f", try arrange(a, .{ .order = try weave(a, &old, out), .hidden = &.{"d"} }, &all));
+    try expectOrder("a b", try weave(a, &.{}, &.{ .{ .app = "a" }, .{ .app = "b" } }));
+}
+
 fn expectOrder(want: []const u8, items: []const Item) !void {
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);

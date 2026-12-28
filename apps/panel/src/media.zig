@@ -87,16 +87,24 @@ fn follow(s: *Session, child: std.process.Child) void {
     const io = s.io;
     var buf: [8192]u8 = undefined;
     var reader = own.stdout.?.reader(io, &buf);
+    var art_url: []u8 = &.{};
+    var art: ?[]u8 = null;
+    defer {
+        alloc.free(art_url);
+        if (art) |old| alloc.free(old);
+    }
     while (reader.interface.takeDelimiter('\n') catch null) |line| {
-        const song = load(io, line);
-        mutex.lockUncancelable(io);
-        if (s.song) |old| old.free();
-        s.song = song;
-        s.fresh = true;
-        const closed = s.closed;
-        mutex.unlock(io);
-        if (closed) break;
-        s.wake();
+        const p = split(line);
+        const url = if (p) |x| x.art else "";
+        const same = std.mem.eql(u8, url, art_url);
+        if (!give(s, p, if (same) art else null)) break;
+        if (same) continue;
+        const next = alloc.dupe(u8, url) catch continue;
+        alloc.free(art_url);
+        art_url = next;
+        if (art) |old| alloc.free(old);
+        art = cover(io, url);
+        if (art != null and !give(s, p, art)) break;
     }
     mutex.lockUncancelable(io);
     s.alive = false;
@@ -106,14 +114,25 @@ fn follow(s: *Session, child: std.process.Child) void {
     _ = own.wait(io) catch {};
 }
 
-fn load(io: std.Io, line: []const u8) ?Song {
-    const p = split(line) orelse return null;
+fn give(s: *Session, p: ?Parts, art: ?[]const u8) bool {
+    const song = if (p) |x| copy(x, art) else null;
+    mutex.lockUncancelable(s.io);
+    defer mutex.unlock(s.io);
+    if (s.song) |old| old.free();
+    s.song = song;
+    s.fresh = true;
+    if (s.closed) return false;
+    s.wake();
+    return true;
+}
+
+fn copy(p: Parts, art: ?[]const u8) ?Song {
     const title = alloc.dupe(u8, p.title) catch return null;
     const artist = alloc.dupe(u8, p.artist) catch {
         alloc.free(title);
         return null;
     };
-    return .{ .playing = p.playing, .title = title, .artist = artist, .cover = cover(io, p.art) };
+    return .{ .playing = p.playing, .title = title, .artist = artist, .cover = if (art) |x| alloc.dupe(u8, x) catch null else null };
 }
 
 fn cover(io: std.Io, url: []const u8) ?[]u8 {

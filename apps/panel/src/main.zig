@@ -1253,7 +1253,7 @@ fn stepMotion() bool {
     return on;
 }
 
-fn syncPopup(shell: *layer.Shell, launch_windows: *layer.Windows) void {
+fn syncPopup(shell: *layer.Shell) void {
     if (sameWant(want, shown) or nowNs() < popup_after) return;
     popup_soft = motion_ms > 0 and shell.fades != null and std.meta.activeTag(want) != std.meta.activeTag(shown) and want != .ring;
     if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else drop(p);
@@ -1404,7 +1404,6 @@ fn syncPopup(shell: *layer.Shell, launch_windows: *layer.Windows) void {
                 .output = bars[bi].output,
                 .keyboard = 1,
             }, 102);
-            if (popup_win) |p| launcher_view.open(launch_windows, p.window);
         },
     }
     if (popup_win != null or want == .none) return;
@@ -2617,6 +2616,7 @@ fn launcherFrame(wins: *layer.Windows) bool {
         launcher_view.rest();
         return powerFrame(wins);
     }
+    if (popup_win) |p| launcher_view.open(wins, p.window);
     return launcher_view.frame(wins, launcher orelse 0);
 }
 
@@ -2975,6 +2975,8 @@ fn destroyAll() void {
     if (notes_win) |p| p.destroy(gpa);
     notes_win = null;
     cards_dirty = true;
+    if (shown == .launcher) launcher_view.close();
+    if (shown == .tooltip) requestShots(.none);
     if (popup_win) |p| p.destroy(gpa);
     popup_win = null;
     shown = .none;
@@ -3227,7 +3229,7 @@ pub fn main(init: std.process.Init) !void {
             if (rest <= 0) switch_bar = barAt(wins.ask.x, wins.ask.y) else wait = @min(wait, @as(u32, @intCast(@divTrunc(rest, std.time.ns_per_us) + 1000)));
         }
         want = currentWant();
-        syncPopup(&shell, &wins);
+        syncPopup(&shell);
         if (popup_win == null and want != .none) wait = @min(wait, @as(u32, again_ns / std.time.ns_per_us));
         if (held != null and !tip_inside and tip_left_ns != 0) {
             const rest = tip_grace_ns - (nowNs() - tip_left_ns);

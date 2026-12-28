@@ -272,7 +272,7 @@ pub const Patch = struct {
             const x1: usize = @min(w, @as(usize, @round(r[2])));
             for (@min(h, @as(usize, @round(r[1])))..@min(h, @as(usize, @round(r[3])))) |y| @memset(pixels[y * w + x0 .. y * w + x1], 0);
         }
-        if (self.viewport) |v| _ = call(v, 2, null, &.{ .{ .i = p.w }, .{ .i = p.h } });
+        if (self.viewport) |v| _ = call(v, 2, null, &.{ .{ .i = @max(1, p.w) }, .{ .i = @max(1, p.h) } });
         _ = call(self.surface, 1, null, &.{ .{ .o = self.buffers[self.next] }, .{ .i = 0 }, .{ .i = 0 } });
         _ = call(self.surface, 9, null, &.{ .{ .i = 0 }, .{ .i = 0 }, .{ .i = @intCast(w) }, .{ .i = @intCast(h) } });
         if (call(self.surface, 3, lib.wl_callback_interface, &.{.{ .n = 0 }})) |f| {

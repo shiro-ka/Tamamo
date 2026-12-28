@@ -46,6 +46,7 @@ const Plate = struct { sel: Sel = .none, since: i128 = 0 };
 
 var store: std.heap.ArenaAllocator = undefined;
 var ready = false;
+var active = false;
 var saved: shelf.Saved = .{};
 var items: []const shelf.Item = &.{};
 var found: []const shelf.Item = &.{};
@@ -72,6 +73,8 @@ var sheet_at: i128 = 0;
 var mouse: dvui.Point.Physical = .{};
 
 pub fn open(wins: *layer.Windows, window: *sdl.SDL_Window) void {
+    if (active) return;
+    active = true;
     if (ready) store.deinit();
     store = .init(main.gpa);
     ready = true;
@@ -187,6 +190,10 @@ pub fn rest() void {
 }
 
 pub fn close() void {
+    if (!active) return;
+    active = false;
+    saveName();
+    folder = null;
     media.stop(main.io);
     if (song) |old| old.free();
     song = null;
@@ -202,10 +209,12 @@ pub fn close() void {
 }
 
 pub fn hide(id: []const u8) void {
-    const a = store.allocator();
-    saved.hidden = shelf.setHidden(a, saved.hidden, id, true) catch return;
-    sort();
+    saveName();
     keep();
+    saved.hidden = shelf.setHidden(store.allocator(), saved.hidden, id, true) catch return;
+    write();
+    sort();
+    pick(.none);
 }
 
 fn sort() void {
@@ -216,7 +225,13 @@ fn sort() void {
 }
 
 fn keep() void {
-    saved.order = items;
+    const a = store.allocator();
+    saved = config.load(shelf.Saved, a, main.io, shelf.file);
+    saved.order = shelf.weave(a, saved.order orelse &.{}, items) catch return;
+    write();
+}
+
+fn write() void {
     var arena: std.heap.ArenaAllocator = .init(main.gpa);
     defer arena.deinit();
     config.save(shelf.Saved, arena.allocator(), main.io, shelf.file, saved) catch {};
@@ -416,14 +431,16 @@ fn activate(wins: *layer.Windows, bi: usize, s: Sel) bool {
         .none => return true,
         .act => |i| return main.choosePower(wins, i),
         .win => |i| {
-            if (wins.withId(shots[i])) |w| w.activate();
+            if (i < shot_n) if (wins.withId(shots[i])) |w| w.activate();
             return false;
         },
         .inner => |i| {
             const f = folder orelse return true;
+            if (f >= items.len or i >= items[f].apps.len) return true;
             return start(wins, bi, items[f].apps[i]);
         },
         .item => |i| {
+            if (i >= cells().len) return true;
             const it = cells()[i];
             if (it.app) |id| return start(wins, bi, id);
             openFolder(i);
@@ -449,12 +466,16 @@ fn openFolder(i: usize) void {
 }
 
 fn closeFolder() void {
-    const f = folder orelse return;
+    saveName();
     folder = null;
     focus = true;
     pick(.none);
+}
+
+fn saveName() void {
+    const f = folder orelse return;
     const name = std.mem.sliceTo(&folder_name, 0);
-    if (f >= items.len or name.len == 0 or std.mem.eql(u8, name, items[f].name)) return;
+    if (f >= items.len or !items[f].isFolder() or name.len == 0 or std.mem.eql(u8, name, items[f].name)) return;
     const a = store.allocator();
     items = shelf.rename(a, items, f, a.dupe(u8, name) catch return) catch return;
     keep();
@@ -470,6 +491,7 @@ fn stayed(l: Layout, h: Held) bool {
 fn drop(l: Layout, h: Held) void {
     const to = aim(l, h.now, h) orelse return;
     const a = store.allocator();
+    saveName();
     folder = null;
     focus = true;
     items = (switch (to) {
@@ -518,6 +540,7 @@ fn openSheet(s: Sheet) void {
     sheet_at = main.nowNs();
     pick(.none);
     if (sheet == .leave) main.power_armed = 2;
+    dvui.refresh(null, @src(), null);
 }
 
 fn sheetActs() []const usize {
@@ -548,6 +571,10 @@ fn sheetInput(l: Layout, wins: *layer.Windows) bool {
         switch (e.evt) {
             .key => |k| {
                 if (k.action == .up) continue;
+                if (k.action == .repeat and once(k.code)) {
+                    e.handled = true;
+                    continue;
+                }
                 const at: ?usize = if (sel == .act) std.mem.findScalar(usize, list, sel.act) else null;
                 switch (k.code) {
                     .escape => openSheet(sheet),
@@ -581,7 +608,6 @@ fn sheetInput(l: Layout, wins: *layer.Windows) bool {
         }
         if (sheet == .none or !on) break;
     }
-    dvui.refresh(null, @src(), null);
     return on;
 }
 
@@ -694,10 +720,18 @@ fn player(l: Layout) void {
     }
 }
 
+fn once(code: dvui.enums.Key) bool {
+    return code == .enter or code == .kp_enter or code == .escape;
+}
+
 fn keys(l: Layout, wins: *layer.Windows, bi: usize) bool {
     var on = true;
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .key or e.evt.key.action == .up) continue;
+        if (e.evt.key.action == .repeat and once(e.evt.key.code)) {
+            e.handled = true;
+            continue;
+        }
         switch (e.evt.key.code) {
             .escape => {
                 if (folder != null) closeFolder() else if (query[0] != 0) {
@@ -747,6 +781,7 @@ fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
                 if (m.button == .left) if (knobAt(l, m.p)) |k| {
                     pins.launch(main.io, .{ .id = "tamamo-key", .path = "", .exec = if (k == .play) "/usr/libexec/tamamo-key play" else "/usr/libexec/tamamo-key next" });
                     e.handled = true;
+                    focus = true;
                     continue;
                 };
                 const s = hit(l, m.p);
@@ -766,7 +801,7 @@ fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
                 if (m.button != .left) continue;
                 const h = held orelse continue;
                 held = null;
-                if (h.moving and !stayed(l, h)) drop(l, h) else on = activate(wins, bi, hit(l, h.from)) and on;
+                if (h.moving and overFolder(l, h.now)) {} else if (h.moving and !stayed(l, h)) drop(l, h) else on = activate(wins, bi, hit(l, h.from)) and on;
                 dvui.refresh(null, @src(), null);
             },
             else => continue,
@@ -993,6 +1028,7 @@ fn folderBox(l: Layout) void {
         drawCell(l, .{ .app = id }, now, .{ .inner = i }, false, if (gone) 0.25 else t);
     }
     const font = dvui.themeGet().font_body.withSize(14);
+    if (main.app_menu != null) return text(l, std.mem.sliceTo(&folder_name, 0), font, nameRect(l, f), true, hud.dim);
     const te = dvui.textEntry(@src(), .{ .text = .{ .buffer = folder_name[0 .. folder_name.len - 1] } }, .{ .rect = nameRect(l, f), .margin = .{}, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 }, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.dim } });
     te.deinit();
 }
@@ -1030,14 +1066,14 @@ fn search(l: Layout) void {
         dvui.timer(te.data().id, @intCast(@divTrunc(half - @mod(now - typed_at, half), std.time.ns_per_us) + 1000));
     }
     dvui.clipSet(te.prevClip);
-    if (focus) {
+    if (focus or (folder == null and main.app_menu == null and dvui.focusedWidgetId() != te.data().id)) {
         dvui.focusWidget(te.data().id, null, null);
         focus = false;
     }
     te.deinit();
     if (std.mem.eql(u8, &asked, &query)) return;
     asked = query;
-    if (query[0] != 0 and folder != null) folder = null;
+    if (query[0] != 0) closeFolder();
     if (sheet != .none) openSheet(sheet);
     typed_at = main.nowNs();
     look();
@@ -1160,6 +1196,7 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
         on = keys(l, wins, bi) and on;
         on = clicks(l, wins, bi) and on;
     }
+    goal = @min(goal, rowCount(l) -| rows);
     glide();
     var holes: [16]Rect = undefined;
     background(l, main.platesOf(bi, &holes));

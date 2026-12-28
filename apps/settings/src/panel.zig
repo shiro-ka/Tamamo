@@ -206,6 +206,8 @@ pub fn frame(allocator: std.mem.Allocator) void {
 
         ui.heading("ホバー", 30);
         if (ui.slide("題名が出るまで", 34, "{d:.0} ミリ秒", &hover_delay, 0, 2000, 50)) changed = true;
+        if (ui.check("ホバーでウィンドウの中身を出す", 35, &s.preview)) changed = true;
+        if (s.preview and ui.slide("中身の大きさ", 36, "{d:.0} px", &preview_size, 120, 480, 10)) changed = true;
 
         ui.heading("時計", 40);
         const upright = side < 2;

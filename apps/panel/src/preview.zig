@@ -74,6 +74,12 @@ pub const Previews = struct {
         return t;
     }
 
+    fn asked(self: *Previews) u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.generation;
+    }
+
     fn run(self: *Previews) void {
         var last_gen: u64 = 0;
         while (true) {
@@ -86,7 +92,7 @@ pub const Previews = struct {
             self.mutex.unlock(self.io);
 
             var fds = [_]std.posix.pollfd{.{ .fd = self.pipe[0], .events = std.posix.POLL.IN, .revents = 0 }};
-            const timeout: i32 = if (n == 0) -1 else if (gen != last_gen) 0 else if (once) -1 else 1000;
+            const timeout: i32 = if (n == 0) -1 else if (gen != last_gen) 0 else if (once) -1 else 2000;
             if (std.posix.poll(&fds, timeout) catch 0 > 0) {
                 var b: [64]u8 = undefined;
                 _ = std.c.read(self.pipe[0], &b, b.len);
@@ -94,6 +100,7 @@ pub const Previews = struct {
             }
             last_gen = gen;
             for (targets[0..n], 0..) |t, i| {
+                if (self.asked() != gen) break;
                 const thumb = self.capture(&t) orelse continue;
                 self.mutex.lockUncancelable(self.io);
                 if (self.generation == gen) {
