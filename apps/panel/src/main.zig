@@ -20,6 +20,7 @@ const plates = config.plates;
 const clock = @import("clock.zig");
 const time = clock.time;
 const preview = @import("preview.zig");
+const launcher_view = @import("launcher.zig");
 const notify = @import("notify.zig");
 const SDLBackend = dvui.backend;
 const c = SDLBackend.c;
@@ -96,13 +97,13 @@ fn placeBox(pos: f32, opts: dvui.Options) dvui.Options {
     return o;
 }
 
-var gpa: std.mem.Allocator = undefined;
-var io: std.Io = undefined;
+pub var gpa: std.mem.Allocator = undefined;
+pub var io: std.Io = undefined;
 var home: []const u8 = "/";
 var wake_type: u32 = 0;
-var finder: icons.Finder = undefined;
+pub var finder: icons.Finder = undefined;
 var pinned: []pins.Pin = &.{};
-var matcher: pins.Matcher = undefined;
+pub var matcher: pins.Matcher = undefined;
 
 const Key = struct {
     buf: [128]u8 = undefined,
@@ -153,7 +154,7 @@ var held_seen = false;
 var tip_inside = false;
 var tip_left_ns: i128 = 0;
 
-fn nowNs() i128 {
+pub fn nowNs() i128 {
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.BOOTTIME, &ts);
     return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
@@ -198,7 +199,7 @@ var apps_stamp: u64 = 0;
 var switch_bar: ?usize = null;
 var switch_since: i128 = 0;
 const switch_delay_ns = 120 * std.time.ns_per_ms;
-var power_at: usize = 0;
+pub var power_at: usize = 0;
 var power_armed: ?usize = null;
 
 const PowerItem = struct { label: []const u8, armed: ?[]const u8 = null, verb: []const u8 };
@@ -213,11 +214,11 @@ var history: ?usize = null;
 var history_pos: f32 = 0;
 var arranging: ?usize = null;
 var arrange_pos: f32 = 0;
-var apps: ?[]pins.Pin = null;
-var query_buf: [128]u8 = @splat(0);
-var app_menu: ?struct { app: pins.Pin, at: [2]f32 } = null;
+const AppMenu = struct { app: pins.Pin, at: [2]f32 };
+pub var apps: ?[]pins.Pin = null;
+pub var app_menu: ?AppMenu = null;
 var tray: ?*tray_mod.Tray = null;
-var previews: ?*preview.Previews = null;
+pub var previews: ?*preview.Previews = null;
 var center: ?*notify.Center = null;
 var cards: [notify.max_notes]Card = undefined;
 var card_n: usize = 0;
@@ -256,6 +257,7 @@ var tab_n: usize = 0;
 var notes_inside = false;
 var notes_ns: i64 = 0;
 
+const tip_most = 6;
 const card_w = 340;
 const card_icon = 32;
 const card_gap = 8;
@@ -337,12 +339,12 @@ fn barAt(cx: i32, cy: i32) usize {
     return 0;
 }
 
-fn middleOf(bi: usize) [2]i32 {
+pub fn middleOf(bi: usize) [2]i32 {
     const r = bars[bi].bounds;
     return .{ r.x + @divTrunc(r.w, 2), r.y + @divTrunc(r.h, 2) };
 }
 
-fn launchAt(wins: *layer.Windows, at: [2]i32, pin: pins.Pin) void {
+pub fn launchAt(wins: *layer.Windows, at: [2]i32, pin: pins.Pin) void {
     wins.send(.{ .screen = .{ .x = at[0], .y = at[1] } });
     pins.launch(io, pin);
 }
@@ -506,6 +508,15 @@ fn barOrigin(bi: usize) [2]f32 {
         .bottom => .{ f, h - f - unit() },
         .left, .top => .{ f, f },
     };
+}
+
+pub fn platesOf(bi: usize, out: []dvui.Rect) []dvui.Rect {
+    const b = &bars[bi];
+    const o = barOrigin(bi);
+    if (b.region_n > b.region.len) return out[0..0];
+    const n = @min(out.len, b.region_n);
+    for (b.region[0..n], out[0..n]) |r, *x| x.* = .{ .x = o[0] + @as(f32, @floatFromInt(r[0])), .y = o[1] + @as(f32, @floatFromInt(r[1])), .w = @floatFromInt(r[2]), .h = @floatFromInt(r[3]) };
+    return out[0..n];
 }
 
 fn dragEvents(bi: usize, origin: [2]f32) void {
@@ -961,7 +972,7 @@ fn addShots(t: *Tooltip, g: *const Group, bounds: c.SDL_Rect, line_h: f32) void 
     var w: u32 = 0;
     var h: u32 = 0;
     for (g.wins[0..g.n]) |win| {
-        if (t.shot_n == preview.max) break;
+        if (t.shot_n == tip_most) break;
         const d = preview.fit(win.w, win.h, ps, box_h);
         const item_w = ps + 2 * itemPad();
         const item_h = title_h + shot_gap + d[1] + 2 * itemPad();
@@ -1016,7 +1027,7 @@ fn requestShots(w: Want) void {
             n += 1;
         }
     }
-    pv.request(targets[0..n]);
+    pv.request(targets[0..n], false);
 }
 
 fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
@@ -1231,11 +1242,12 @@ fn stepMotion() bool {
     return on;
 }
 
-fn syncPopup(shell: *layer.Shell) void {
+fn syncPopup(shell: *layer.Shell, launch_windows: *layer.Windows) void {
     if (sameWant(want, shown) or nowNs() < popup_after) return;
     popup_soft = motion_ms > 0 and shell.fades != null and std.meta.activeTag(want) != std.meta.activeTag(shown) and want != .ring;
     if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else drop(p);
     popup_win = null;
+    if (shown == .launcher) launcher_view.close();
     const had_shots = shown == .tooltip and shown.tooltip.shot_n > 0;
     shown = want;
     tip_inside = false;
@@ -1367,7 +1379,6 @@ fn syncPopup(shell: *layer.Shell) void {
             }, 113);
         },
         .launcher => |bi| {
-            query_buf = @splat(0);
             app_menu = null;
             const stamp = pins.appsStamp(home);
             if (apps != null and stamp != apps_stamp) finder = .init(gpa, io);
@@ -1379,6 +1390,7 @@ fn syncPopup(shell: *layer.Shell) void {
                 .output = bars[bi].output,
                 .keyboard = 1,
             }, 102);
+            launcher_view.open(launch_windows);
         },
     }
     if (popup_win != null or want == .none) return;
@@ -1693,7 +1705,7 @@ fn menuItem(label: []const u8, idx: usize) bool {
     return click;
 }
 
-fn iconSource(ic: icons.Icon) dvui.ImageSource {
+pub fn iconSource(ic: icons.Icon) dvui.ImageSource {
     return switch (ic) {
         .image => |bytes| .{ .imageFile = .{ .bytes = bytes, .name = "icon" } },
         .pixels => |p| .{ .pixelsPMA = .{ .rgba = @ptrCast(p.rgba), .width = p.width, .height = p.height, .invalidation = .bytes } },
@@ -1781,9 +1793,9 @@ fn appRow(app: pins.Pin, idx: usize, first: bool) bool {
     return click;
 }
 
-const Match = enum { name, role, none };
+pub const Match = enum { name, role, none };
 
-fn matchOf(app: pins.Pin, q: []const u8) Match {
+pub fn matchOf(app: pins.Pin, q: []const u8) Match {
     if (q.len == 0) return .name;
     if (std.ascii.findIgnoreCase(app.name, q) != null or std.ascii.findIgnoreCase(app.id, q) != null) return .name;
     for ([_][]const u8{ app.role, app.words, app.plain_name, app.plain_kind }) |text| if (std.ascii.findIgnoreCase(text, q) != null) return .role;
@@ -1915,7 +1927,7 @@ fn powerButton() bool {
     return click;
 }
 
-fn openPower(on: bool) void {
+pub fn openPower(on: bool) void {
     power_view = on;
     power_at = 0;
     power_armed = null;
@@ -2022,7 +2034,11 @@ fn ringFrame(wins: *layer.Windows, r: RingAt) void {
 }
 
 fn deskArea() [4]i32 {
-    const o = bars[0].bounds;
+    return areaOf(0);
+}
+
+pub fn areaOf(bi: usize) [4]i32 {
+    const o = bars[bi].bounds;
     const e = edge();
     return switch (set.side) {
         .left => .{ e, 0, o.w - e, o.h },
@@ -2468,7 +2484,7 @@ fn answer(wins: *layer.Windows) void {
     launcher = if (open) null else barAt(wins.ask.x, wins.ask.y);
 }
 
-fn choosePower(wins: *layer.Windows, i: usize) bool {
+pub fn choosePower(wins: *layer.Windows, i: usize) bool {
     const it = power_items[i];
     power_at = i;
     if (it.armed != null and power_armed != i) {
@@ -2596,61 +2612,14 @@ fn powerFrame(wins: *layer.Windows) bool {
 
 fn launcherFrame(wins: *layer.Windows) bool {
     if (power_view) return powerFrame(wins);
-    var keep = true;
-    var over = dvui.overlay(@src(), .{ .expand = .both });
-    defer over.deinit();
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part + 2), .min_size_content = .{ .w = 340, .h = 520 }, .max_size_content = .{ .w = 340, .h = 520 } }));
-
-    var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 6 } });
-    const power = powerButton();
-    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query_buf[0 .. query_buf.len - 1] }, .placeholder = "アプリを探す" }, .{ .expand = .horizontal });
-    if (dvui.firstFrame(te.data().id)) dvui.focusWidget(te.data().id, null, null);
-    const entered = te.enter_pressed;
-    const q = te.getText();
-    te.deinit();
-    head.deinit();
-    if (power) openPower(true);
-
-    var first: ?pins.Pin = null;
-    {
-        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
-        defer scroll.deinit();
-        var idx: usize = 0;
-        for ([_]Match{ .name, .role }) |kind| for (apps orelse &.{}) |app| {
-            if (matchOf(app, q) != kind) continue;
-            const is_first = first == null;
-            if (is_first) first = app;
-            if (appRow(app, idx, is_first and q.len > 0)) {
-                launchAt(wins, middleOf(launcher orelse 0), app);
-                keep = false;
-            }
-            idx += 1;
-        };
-    }
-    if (entered) {
-        if (first) |app| launchAt(wins, middleOf(launcher orelse 0), app);
-        keep = false;
-    }
-    const inside = box.data().borderRectScale().r;
-    box.deinit();
-    if (app_menu != null) return appMenuFrame(wins) and keep;
-
-    for (dvui.events()) |*e| {
-        if (e.handled) continue;
-        switch (e.evt) {
-            .mouse => |m| if (m.action == .press and !inside.contains(m.p)) {
-                keep = false;
-            },
-            .key => |k| if (k.action == .down and k.code == .escape) {
-                keep = false;
-            },
-            else => {},
-        }
-    }
-    return keep;
+    return launcher_view.frame(wins, launcher orelse 0);
 }
 
-fn appMenuFrame(wins: *layer.Windows) bool {
+pub fn moving() bool {
+    return motion_ms > 0;
+}
+
+pub fn appMenuFrame(wins: *layer.Windows) bool {
     const m = app_menu.?;
     var keep = true;
     var box = dvui.box(@src(), .{ .dir = .vertical }, placeAt(m.at, .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part), .min_size_content = .{ .w = 160 } }));
@@ -2662,6 +2631,10 @@ fn appMenuFrame(wins: *layer.Windows) bool {
     const on = isPinned(m.app.id);
     if (menuItem(if (on) "ピン留めを外す" else "ピン留めする", 1)) {
         setPinned(m.app, !on);
+        app_menu = null;
+    }
+    if (menuItem("一覧から隠す", 2)) {
+        launcher_view.hide(m.app.id);
         app_menu = null;
     }
     const inside = box.data().borderRectScale().r;
@@ -3051,7 +3024,8 @@ pub fn main(init: std.process.Init) !void {
     }
     watcher = config.watch(gpa, init.io, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
-    if (wins.remote == null) previews = preview.Previews.start(gpa, init.io, &wakeLoop) else center = notify.Center.start(gpa, init.io, &wakeLoop);
+    previews = preview.Previews.start(gpa, init.io, wins.remote != null, &wakeLoop);
+    if (wins.remote != null) center = notify.Center.start(gpa, init.io, &wakeLoop);
     loadWidgets();
     tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
 
@@ -3235,7 +3209,7 @@ pub fn main(init: std.process.Init) !void {
             if (rest <= 0) switch_bar = barAt(wins.ask.x, wins.ask.y) else wait = @min(wait, @as(u32, @intCast(@divTrunc(rest, std.time.ns_per_us) + 1000)));
         }
         want = currentWant();
-        syncPopup(&shell);
+        syncPopup(&shell, &wins);
         if (popup_win == null and want != .none) wait = @min(wait, @as(u32, again_ns / std.time.ns_per_us));
         if (held != null and !tip_inside and tip_left_ns != 0) {
             const rest = tip_grace_ns - (nowNs() - tip_left_ns);

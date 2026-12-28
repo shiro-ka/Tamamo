@@ -1,0 +1,861 @@
+const std = @import("std");
+const dvui = @import("dvui");
+const layer = @import("tamamo_wl");
+const hud = @import("tamamo_look");
+const pins = @import("tamamo_pins");
+const shelf = @import("tamamo_shelf");
+const config = @import("tamamo_config");
+const preview = @import("preview.zig");
+const main = @import("main.zig");
+
+const Rect = dvui.Rect;
+const Color = dvui.Color;
+const Spot = hud.Spot;
+
+const row_h = 90;
+const rows = 2;
+const body_h = 200;
+const line_h = 31;
+const left_w = 290;
+const shot_h = 60;
+const shot_w = 112;
+const shot_gap = 12;
+const name_h = 25;
+const icon = 42;
+const thin = Color{ .r = 243, .g = 242, .b = 238, .a = 33 };
+const veil = Color{ .r = 7, .g = 10, .b = 15 };
+
+const Sel = union(enum) { none, item: usize, inner: usize, win: usize };
+const Aim = union(enum) { before: usize, onto: usize };
+const Held = struct { place: shelf.Place, id: ?[]const u8, from: dvui.Point.Physical, now: dvui.Point.Physical, moving: bool = false };
+const Plate = struct { sel: Sel = .none, since: i128 = 0 };
+
+var store: std.heap.ArenaAllocator = undefined;
+var ready = false;
+var saved: shelf.Saved = .{};
+var items: []const shelf.Item = &.{};
+var found: []const shelf.Item = &.{};
+var query: [128]u8 = @splat(0);
+var asked: [128]u8 = @splat(0);
+var folder: ?usize = null;
+var folder_name: [64]u8 = @splat(0);
+var sel: Sel = .none;
+var plates: [4]Plate = @splat(.{});
+var scroll: f32 = 0;
+var goal: usize = 0;
+var held: ?Held = null;
+var pushed_at: i128 = 0;
+var focus = true;
+var typed_at: i128 = 0;
+var shots: [preview.max]u32 = undefined;
+var shot_n: usize = 0;
+var thumbs: [preview.max]?preview.Thumb = @splat(null);
+var user: []const u8 = "";
+var mouse: dvui.Point.Physical = .{};
+
+pub fn open(wins: *layer.Windows) void {
+    if (ready) store.deinit();
+    store = .init(main.gpa);
+    ready = true;
+    const a = store.allocator();
+    saved = config.load(shelf.Saved, a, main.io, shelf.file);
+    query = @splat(0);
+    asked = @splat(0);
+    folder = null;
+    sel = .none;
+    plates = @splat(.{});
+    scroll = 0;
+    goal = 0;
+    held = null;
+    focus = true;
+    if (std.c.getpwuid(std.c.getuid())) |p| if (p.name) |n| {
+        user = std.mem.span(n);
+    };
+    const fresh = saved.order == null;
+    sort();
+    if (fresh) keep();
+    askShots(wins);
+}
+
+pub fn close() void {
+    for (&thumbs) |*t| if (t.*) |old| {
+        old.free();
+        t.* = null;
+    };
+    shot_n = 0;
+    held = null;
+    if (main.previews) |p| p.request(&.{}, false);
+}
+
+pub fn hide(id: []const u8) void {
+    const a = store.allocator();
+    saved.hidden = shelf.setHidden(a, saved.hidden, id, true) catch return;
+    sort();
+    keep();
+}
+
+fn sort() void {
+    const a = store.allocator();
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (main.apps orelse &.{}) |p| ids.append(a, p.id) catch return;
+    items = shelf.arrange(a, saved, ids.items) catch return;
+}
+
+fn keep() void {
+    saved.order = items;
+    var arena: std.heap.ArenaAllocator = .init(main.gpa);
+    defer arena.deinit();
+    config.save(shelf.Saved, arena.allocator(), main.io, shelf.file, saved) catch {};
+}
+
+fn pinOf(id: []const u8) ?pins.Pin {
+    for (main.apps orelse &.{}) |p| if (std.mem.eql(u8, p.id, id)) return p;
+    return null;
+}
+
+fn labelOf(it: shelf.Item) []const u8 {
+    const id = it.app orelse return it.name;
+    const p = pinOf(id) orelse return id;
+    return if (p.name.len > 0) p.name else id;
+}
+
+fn askShots(wins: *layer.Windows) void {
+    var targets: [preview.max]preview.Target = undefined;
+    shot_n = 0;
+    for ([_]bool{ true, false }) |focused| for (wins.list.items) |w| {
+        if (shot_n == preview.max or w.skipTaskbar() or w.active() != focused) continue;
+        targets[shot_n] = .{ .w = shot_w * 2, .h = shot_h * 2 };
+        const u = w.uuidText();
+        @memcpy(targets[shot_n].uuid[0..u.len], u);
+        shots[shot_n] = w.id;
+        shot_n += 1;
+    };
+    if (main.previews) |p| p.request(targets[0..shot_n], true);
+}
+
+const Layout = struct {
+    rs: dvui.RectScale,
+    x: f32,
+    w: f32,
+    line: f32,
+    body: f32,
+    grid: Rect,
+    cols: usize,
+    cell: f32,
+    shots_x: f32,
+
+    fn make(bi: usize) Layout {
+        const area = main.areaOf(bi);
+        const x: f32 = @floatFromInt(area[0]);
+        const w: f32 = @floatFromInt(area[2]);
+        const bottom: f32 = @floatFromInt(area[1] + area[3]);
+        var l: Layout = undefined;
+        l.rs = dvui.windowRectScale();
+        l.x = x + 28;
+        l.w = w - 52;
+        l.body = bottom - 18 - body_h;
+        l.line = l.body - line_h;
+        const gx = l.x + left_w + 26;
+        l.grid = .{ .x = gx, .y = l.body, .w = l.x + l.w - 14 - gx, .h = rows * row_h };
+        l.cols = @max(1, @as(usize, @trunc(l.grid.w / 106)));
+        l.cell = l.grid.w / @as(f32, @floatFromInt(l.cols));
+        const n: f32 = @floatFromInt(shot_n);
+        l.shots_x = l.x + @max(0, (l.w - n * shot_w - (n - 1) * shot_gap) / 2);
+        return l;
+    }
+
+    fn phys(l: Layout, r: Rect) Rect.Physical {
+        return l.rs.rectToPhysical(r);
+    }
+
+    fn pen(l: Layout, x: f32, y: f32) hud.Pen {
+        const p = l.rs.pointToPhysical(.{ .x = x, .y = y });
+        return .{ .x = p.x, .y = p.y, .s = l.rs.s };
+    }
+
+    fn cellRect(l: Layout, i: usize) Rect {
+        const c: f32 = @floatFromInt(i % l.cols);
+        const r: f32 = @floatFromInt(i / l.cols);
+        return .{ .x = l.grid.x + c * l.cell, .y = l.grid.y + r * row_h - scroll, .w = l.cell, .h = row_h };
+    }
+
+    fn shotRect(l: Layout, i: usize) Rect {
+        const f: f32 = @floatFromInt(i);
+        return .{ .x = l.shots_x + f * (shot_w + shot_gap), .y = l.line - name_h - shot_h, .w = shot_w, .h = shot_h };
+    }
+
+    fn folderRect(l: Layout, at: usize) Rect {
+        const n = items[at].apps.len;
+        const across: f32 = @floatFromInt(@min(n, 6));
+        const down: f32 = @floatFromInt((n + 5) / 6);
+        const w = @max(280, across * 92 + 20);
+        const h = 48 + down * row_h + 6;
+        const c = l.cellRect(at);
+        return .{ .x = std.math.clamp(c.x + c.w / 2 - w / 2, l.x, l.x + l.w - w), .y = l.body - 6 - h, .w = w, .h = h };
+    }
+
+    fn innerRect(l: Layout, at: usize, i: usize) Rect {
+        const f = l.folderRect(at);
+        const c: f32 = @floatFromInt(i % 6);
+        const r: f32 = @floatFromInt(i / 6);
+        return .{ .x = f.x + 10 + c * 92, .y = f.y + 48 + r * row_h, .w = 92, .h = row_h };
+    }
+};
+
+fn cells() []const shelf.Item {
+    return if (query[0] != 0) found else items;
+}
+
+fn rowCount(l: Layout) usize {
+    return (cells().len + l.cols - 1) / l.cols;
+}
+
+fn step(l: Layout, by: i32) void {
+    const last = rowCount(l) -| rows;
+    goal = @intCast(std.math.clamp(@as(i64, @intCast(goal)) + by, 0, @as(i64, @intCast(last))));
+    dvui.refresh(null, @src(), null);
+}
+
+fn show(l: Layout, i: usize) void {
+    const r = i / l.cols;
+    if (r < goal) goal = r;
+    if (r >= goal + rows) goal = r + 1 - rows;
+}
+
+fn same(a: Sel, b: Sel) bool {
+    return std.meta.eql(a, b);
+}
+
+fn pick(s: Sel) void {
+    if (same(s, sel)) return;
+    const now = main.nowNs();
+    std.mem.copyBackwards(Plate, plates[1..], plates[0 .. plates.len - 1]);
+    plates[0] = .{ .sel = sel, .since = now };
+    sel = s;
+    sel_since = now;
+    dvui.refresh(null, @src(), null);
+}
+var sel_since: i128 = 0;
+
+const plate_ns = 200 * std.time.ns_per_ms;
+
+fn plateAt(s: Sel) ?[2]f32 {
+    if (s == .none or s == .win) return null;
+    const now = main.nowNs();
+    if (same(s, sel)) {
+        if (!main.moving()) return .{ 1, 1 };
+        const t: f32 = @min(1, @as(f32, @floatFromInt(now - sel_since)) / plate_ns);
+        if (t < 1) dvui.refresh(null, @src(), null);
+        const u = t - 1;
+        return .{ 0.62 + 0.38 * (1 + u * u * (2.2 * u + 1.2)), @min(1, t * 2.2) };
+    }
+    if (!main.moving()) return null;
+    for (plates) |p| if (same(p.sel, s)) {
+        const t: f32 = @as(f32, @floatFromInt(now - p.since)) / plate_ns;
+        if (t >= 1) return null;
+        dvui.refresh(null, @src(), null);
+        return .{ 1 - 0.38 * t, 1 - t };
+    };
+    return null;
+}
+
+fn hit(l: Layout, p: dvui.Point.Physical) Sel {
+    if (folder) |f| if (f < items.len and items[f].isFolder()) {
+        for (0..items[f].apps.len) |i| if (l.phys(l.innerRect(f, i)).contains(p)) return .{ .inner = i };
+        if (l.phys(l.folderRect(f)).contains(p)) return .none;
+    };
+    for (0..shot_n) |i| {
+        var r = l.shotRect(i);
+        r.h += name_h;
+        if (l.phys(r).contains(p)) return .{ .win = i };
+    }
+    if (l.phys(l.grid).contains(p)) for (0..cells().len) |i| if (l.phys(l.cellRect(i)).contains(p)) return .{ .item = i };
+    return .none;
+}
+
+fn aim(l: Layout, p: dvui.Point.Physical, h: Held) ?Aim {
+    var near = l.phys(l.grid);
+    near.y -= 20 * l.rs.s;
+    near.h += 50 * l.rs.s;
+    if (!near.contains(p)) return null;
+    for (0..items.len) |i| {
+        const r = l.phys(l.cellRect(i));
+        if (!r.contains(p)) continue;
+        const f = (p.x - r.x) / r.w;
+        const inside = h.place.inside != null;
+        if (h.id != null and f > 0.28 and f < 0.72 and i != h.place.at) return .{ .onto = i };
+        if (inside and i == h.place.at) return null;
+        return .{ .before = if (f > 0.5) i + 1 else i };
+    }
+    return .{ .before = items.len };
+}
+
+fn activate(wins: *layer.Windows, bi: usize, s: Sel) bool {
+    switch (s) {
+        .none => return true,
+        .win => |i| {
+            if (wins.withId(shots[i])) |w| w.activate();
+            return false;
+        },
+        .inner => |i| {
+            const f = folder orelse return true;
+            return start(wins, bi, items[f].apps[i]);
+        },
+        .item => |i| {
+            const it = cells()[i];
+            if (it.app) |id| return start(wins, bi, id);
+            openFolder(i);
+            return true;
+        },
+    }
+}
+
+fn start(wins: *layer.Windows, bi: usize, id: []const u8) bool {
+    const p = pinOf(id) orelse return true;
+    main.launchAt(wins, main.middleOf(bi), p);
+    return false;
+}
+
+fn openFolder(i: usize) void {
+    folder = i;
+    folder_name = @splat(0);
+    const n = @min(items[i].name.len, folder_name.len - 1);
+    @memcpy(folder_name[0..n], items[i].name[0..n]);
+    pick(.none);
+}
+
+fn closeFolder() void {
+    const f = folder orelse return;
+    folder = null;
+    focus = true;
+    pick(.none);
+    const name = std.mem.sliceTo(&folder_name, 0);
+    if (f >= items.len or name.len == 0 or std.mem.eql(u8, name, items[f].name)) return;
+    const a = store.allocator();
+    items = shelf.rename(a, items, f, a.dupe(u8, name) catch return) catch return;
+    keep();
+}
+
+fn drop(l: Layout, h: Held) void {
+    const to = aim(l, h.now, h) orelse return;
+    const a = store.allocator();
+    folder = null;
+    focus = true;
+    items = (switch (to) {
+        .before => |i| shelf.move(a, items, h.place, i),
+        .onto => |i| shelf.join(a, items, h.place, i, "フォルダー"),
+    }) catch return;
+    keep();
+}
+
+fn go(l: Layout, dx: i32, dy: i32) void {
+    if (folder) |f| {
+        const n = items[f].apps.len;
+        const at: i64 = if (sel == .inner) @intCast(sel.inner) else -1;
+        const next = if (at < 0) 0 else std.math.clamp(at + dx + dy * 6, 0, @as(i64, @intCast(n)) - 1);
+        return pick(.{ .inner = @intCast(next) });
+    }
+    const n = cells().len;
+    switch (sel) {
+        .none, .inner => if (dy < 0 and shot_n > 0) pick(.{ .win = 0 }) else if (n > 0) pick(.{ .item = goal * l.cols }),
+        .win => |i| {
+            if (dx != 0) return pick(.{ .win = @intCast(std.math.clamp(@as(i64, @intCast(i)) + dx, 0, @as(i64, @intCast(shot_n)) - 1)) });
+            if (dy < 0 or n == 0) return;
+            const r = l.shotRect(i);
+            const c = std.math.clamp(@divFloor(r.x + r.w / 2 - l.grid.x, l.cell), 0, @as(f32, @floatFromInt(l.cols - 1)));
+            pick(.{ .item = @min(n - 1, goal * l.cols + @as(usize, @trunc(c))) });
+        },
+        .item => |i| {
+            if (dy < 0 and i < l.cols) {
+                if (shot_n == 0) return;
+                const r = l.cellRect(i);
+                const c = @divFloor(r.x + r.w / 2 - l.shots_x, shot_w + shot_gap);
+                return pick(.{ .win = @trunc(std.math.clamp(c, 0, @as(f32, @floatFromInt(shot_n - 1)))) });
+            }
+            const step_by = @as(i64, dx) + @as(i64, dy) * @as(i64, @intCast(l.cols));
+            const to: usize = @intCast(std.math.clamp(@as(i64, @intCast(i)) + step_by, 0, @as(i64, @intCast(n)) - 1));
+            if (dy > 0 and to / l.cols == i / l.cols) return;
+            pick(.{ .item = to });
+            show(l, to);
+        },
+    }
+}
+
+fn keys(l: Layout, wins: *layer.Windows, bi: usize) bool {
+    var on = true;
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .key or e.evt.key.action == .up) continue;
+        switch (e.evt.key.code) {
+            .escape => {
+                if (folder != null) closeFolder() else if (query[0] != 0) {
+                    query = @splat(0);
+                    focus = true;
+                } else on = false;
+            },
+            .enter, .kp_enter => {
+                if (folder != null and sel != .inner) closeFolder() else on = activate(wins, bi, sel) and on;
+            },
+            .up => go(l, 0, -1),
+            .down => go(l, 0, 1),
+            .left, .right => |c| {
+                if (query[0] != 0 or (folder != null and sel == .none)) continue;
+                go(l, if (c == .left) -1 else 1, 0);
+            },
+            else => continue,
+        }
+        e.handled = true;
+    }
+    return on;
+}
+
+fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
+    var on = true;
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .mouse) continue;
+        const m = e.evt.mouse;
+        switch (m.action) {
+            .motion => {
+                mouse = m.p;
+                if (held) |*h| {
+                    h.now = m.p;
+                    const far = h.from.diff(m.p);
+                    if (query[0] == 0 and !h.moving and @abs(far.x) + @abs(far.y) > 6 * l.rs.s) {
+                        h.moving = true;
+                        pick(.none);
+                    }
+                    if (h.moving) dvui.refresh(null, @src(), null);
+                } else {
+                    const s = hit(l, m.p);
+                    if (s != .none or query[0] == 0) pick(s);
+                }
+            },
+            .wheel_y => |v| step(l, if (v > 0) -1 else 1),
+            .press => {
+                const s = hit(l, m.p);
+                if (m.button == .right) {
+                    const id = idOf(s) orelse continue;
+                    const at = m.p.toNatural();
+                    main.app_menu = .{ .app = pinOf(id) orelse continue, .at = .{ at.x, at.y } };
+                } else if (m.button == .left) {
+                    if (s == .none and folder != null) {
+                        if (!l.phys(l.folderRect(folder.?)).contains(m.p)) closeFolder() else continue;
+                    } else if (s == .none and m.p.y < l.phys(.{ .y = l.line, .h = 1 }).y) {
+                        on = false;
+                    } else if (s == .none) continue else held = .{ .place = placeOf(s), .id = idOf(s), .from = m.p, .now = m.p };
+                } else continue;
+            },
+            .release => {
+                if (m.button != .left) continue;
+                const h = held orelse continue;
+                held = null;
+                if (h.moving) drop(l, h) else on = activate(wins, bi, hit(l, h.from)) and on;
+                dvui.refresh(null, @src(), null);
+            },
+            else => continue,
+        }
+        if (m.action != .motion) e.handled = true;
+    }
+    return on;
+}
+
+fn idOf(s: Sel) ?[]const u8 {
+    return switch (s) {
+        .item => |i| cells()[i].app,
+        .inner => |i| items[folder orelse return null].apps[i],
+        else => null,
+    };
+}
+
+fn placeOf(s: Sel) shelf.Place {
+    return switch (s) {
+        .item => |i| .{ .at = i },
+        .inner => |i| .{ .at = folder.?, .inside = i },
+        else => .{ .at = std.math.maxInt(usize) },
+    };
+}
+
+fn text(l: Layout, str: []const u8, font: dvui.Font, r: Rect, middle: bool, color: Color) void {
+    var end: usize = str.len;
+    var size = font.textSizeEx(str, .{ .max_width = r.w, .end_idx = &end });
+    var buf: [256]u8 = undefined;
+    var shown = str[0..end];
+    if (end < str.len) {
+        const dots = font.textSize("…").w;
+        _ = font.textSizeEx(str, .{ .max_width = @max(0, r.w - dots), .end_idx = &end });
+        shown = std.fmt.bufPrint(&buf, "{s}…", .{str[0..@min(end, 240)]}) catch str[0..end];
+        size = font.textSize(shown);
+    }
+    const x = if (middle) r.x + @max(0, (r.w - size.w) / 2) else r.x;
+    dvui.renderText(.{ .font = font, .text = shown, .rs = .{ .r = l.phys(.{ .x = x, .y = r.y + (r.h - size.h) / 2, .w = size.w + 1, .h = size.h }), .s = l.rs.s }, .color = color }) catch {};
+}
+
+fn drawIcon(l: Layout, id: []const u8, r: Rect) void {
+    const p = pinOf(id) orelse return;
+    const ic = main.finder.find(p.icon, p.id) orelse main.finder.find("application-x-executable", "") orelse return;
+    dvui.renderImage(main.iconSource(ic), .{ .r = l.phys(r), .s = l.rs.s }, .{}) catch {};
+}
+
+fn drawFolder(l: Layout, it: shelf.Item, r: Rect, lit: bool) void {
+    l.phys(r).fill(.round(8 * l.rs.s), .{ .color = .{ .color = if (lit) hud.accent else Color{ .r = 255, .g = 255, .b = 255, .a = 36 } } });
+    const each = (r.w - 9) / 2;
+    for (it.apps[0..@min(4, it.apps.len)], 0..) |id, i| {
+        const x: f32 = @floatFromInt(i % 2);
+        const y: f32 = @floatFromInt(i / 2);
+        drawIcon(l, id, .{ .x = r.x + 3 + x * (each + 3), .y = r.y + 3 + y * (each + 3), .w = each, .h = each });
+    }
+}
+
+fn drawCell(l: Layout, it: shelf.Item, r: Rect, s: Sel, lit: bool, dim: bool) void {
+    const cx = r.x + r.w / 2;
+    const before = dvui.alpha(if (dim) 0.25 else 1);
+    defer dvui.alphaSet(before);
+    if (plateAt(s)) |v| {
+        const p = l.pen(cx, r.y + 34).scaled(v[0]);
+        p.fill(&hud.pointed(35, 30), hud.plate.opacity(v[1]));
+    }
+    const box: Rect = .{ .x = cx - icon / 2, .y = r.y + 34 - icon / 2, .w = icon, .h = icon };
+    if (it.app) |id| {
+        if (lit) l.phys(box.outsetAll(4)).stroke(.round(8 * l.rs.s), .{ .thickness = 2 * l.rs.s, .color = .{ .color = hud.accent } });
+        drawIcon(l, id, box);
+    } else drawFolder(l, it, box, lit);
+    text(l, labelOf(it), dvui.themeGet().font_body.withSize(12), .{ .x = r.x + 4, .y = r.y + 66, .w = r.w - 8, .h = 18 }, true, hud.ink);
+}
+
+fn shade(l: Layout, holes: []const Rect, y0: f32, y1: f32, a: f32) void {
+    if (y1 <= y0) return;
+    var cut = y1;
+    for (holes) |h| {
+        const p = l.phys(h);
+        for ([_]f32{ @round(p.y), @round(p.y + p.h) }) |edge| if (edge > y0 and edge < cut) {
+            cut = edge;
+        };
+    }
+    var x = l.rs.r.x;
+    const right = l.rs.r.x + l.rs.r.w;
+    while (x < right) {
+        var end = right;
+        var next = right;
+        for (holes) |h| {
+            const p = l.phys(h);
+            if (@round(p.y) > y0 or @round(p.y + p.h) < cut or @round(p.x) < x or @round(p.x) >= end) continue;
+            end = @round(p.x);
+            next = @round(p.x + p.w);
+        }
+        (Rect.Physical{ .x = x, .y = y0, .w = end - x, .h = cut - y0 }).fill(.all(0), .{ .color = .{ .color = veil.opacity(a) }, .fade = 0 });
+        x = next;
+    }
+    shade(l, holes, cut, y1, a);
+}
+
+fn background(l: Layout, holes: []const Rect) void {
+    const from = @floor(l.phys(.{ .y = if (shot_n > 0) l.line - name_h - shot_h / 2 else l.line - 52, .h = 1 }).y);
+    const reach = @round(50 * l.rs.s);
+    var y = from;
+    while (y < from + reach) : (y += 1) {
+        const t = (y - from) / reach;
+        shade(l, holes, y, y + 1, if (t < 0.64) t / 0.64 * 0.79 else 0.79 + (t - 0.64) / 0.36 * 0.11);
+    }
+    shade(l, holes, y, l.rs.r.y + l.rs.r.h, 0.9);
+}
+
+fn wave(l: Layout, t: f32, high: f32, shift: f32, color: Color) void {
+    var spots: [96]Spot = undefined;
+    for (&spots, 0..) |*p, i| {
+        const x = l.w * @as(f32, @floatFromInt(i)) / (spots.len - 1);
+        const near = @min(1, @min(x, l.w - x) / (l.w * 0.18));
+        p.* = .{ x, @sin(x / 58 + t + shift) * high * near };
+    }
+    l.pen(l.x, l.line + 13.5).stroke(&spots, 1, color, false);
+}
+
+fn line(l: Layout, t: f32) void {
+    wave(l, t * 0.35, 6, 0, thin.opacity(1.5));
+    wave(l, -t * 0.28, 8.5, 2, thin);
+    const ink = Color{ .r = 243, .g = 242, .b = 238, .a = 255 };
+    const p = l.pen(l.x, l.line + 13.5);
+    p.stroke(&.{ .{ 80, 0 }, .{ l.w - 80, 0 } }, 1, ink.opacity(0.4), false);
+    for ([_]f32{ 1, -1 }) |way| {
+        const q = if (way > 0) p else p.moved(l.w, 0);
+        q.stroke(&.{ .{ 14 * way, 7 }, .{ 72 * way, 7 }, .{ 80 * way, 0 } }, 1, ink.opacity(0.5), false);
+        q.stroke(&.{ .{ 36 * way, 3.5 }, .{ 68 * way, 3.5 } }, 1, ink.opacity(0.22), false);
+        q.dot(14 * way, 7, 2.4, ink.opacity(0.7));
+    }
+}
+
+fn windowsRow(l: Layout, wins: *layer.Windows) void {
+    if (main.previews) |pv| for (0..shot_n) |i| if (pv.take(i)) |t| {
+        if (thumbs[i]) |old| old.free();
+        thumbs[i] = t;
+    };
+    for (0..shot_n) |i| {
+        const w = wins.withId(shots[i]) orelse continue;
+        const r = l.shotRect(i);
+        const p = l.phys(r);
+        const round: dvui.CornerRect.Physical = .round(5 * l.rs.s);
+        p.fill(round, .{ .color = .{ .color = hud.bg } });
+        if (thumbs[i]) |t| {
+            const tw: f32 = @floatFromInt(t.w);
+            const th: f32 = @floatFromInt(t.h);
+            const k = @min(r.w / tw, r.h / th);
+            const box: Rect = .{ .x = r.x + (r.w - tw * k) / 2, .y = r.y + (r.h - th * k) / 2, .w = tw * k, .h = th * k };
+            dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(t.pixels), .width = t.w, .height = t.h, .invalidation = .ptr } }, .{ .r = l.phys(box), .s = l.rs.s }, .{ .corners = .all(5) }) catch {};
+        } else if (main.matcher.lookup(w.appIdText())) |pin| drawIcon(l, pin.id, .{ .x = r.x + r.w / 2 - 16, .y = r.y + r.h / 2 - 16, .w = 32, .h = 32 });
+        const now = w.active();
+        const on = same(sel, .{ .win = i });
+        const edge: Color = if (on) hud.plate else if (now) hud.accent else Color{ .r = 255, .g = 255, .b = 255, .a = 56 };
+        p.stroke(round, .{ .thickness = (if (on or now) @as(f32, 2) else 1) * l.rs.s, .color = .{ .color = edge } });
+        const font = dvui.themeGet().font_body.withSize(12);
+        const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
+        const has = main.matcher.lookup(w.appIdText());
+        const space: f32 = if (has != null) 20 else 0;
+        const tw = @min(r.w - space, font.textSize(title).w);
+        const x = r.x + (r.w - tw - space) / 2;
+        if (has) |pin| drawIcon(l, pin.id, .{ .x = x, .y = r.y + r.h + 6, .w = 14, .h = 14 });
+        text(l, title, font, .{ .x = x + space, .y = r.y + r.h, .w = tw + 1, .h = name_h }, false, hud.ink);
+    }
+}
+
+fn grid(l: Layout) void {
+    const old = dvui.clip(l.phys(.{ .x = l.grid.x - 4, .y = l.grid.y, .w = l.grid.w + 8, .h = l.grid.h }));
+    const to: ?Aim = if (held) |h| if (h.moving and !overFolder(l, h.now)) aim(l, h.now, h) else null else null;
+    for (cells(), 0..) |it, i| {
+        const r = l.cellRect(i);
+        if (r.y + r.h < l.grid.y or r.y > l.grid.y + l.grid.h) continue;
+        const lit = if (to) |a| a == .onto and a.onto == i else false;
+        const dim = if (held) |h| h.moving and h.place.inside == null and h.place.at == i else false;
+        drawCell(l, it, r, .{ .item = i }, lit, dim);
+    }
+    if (to) |a| if (a == .before) {
+        const n = a.before;
+        const last = n > 0 and (n == items.len or (n % l.cols == 0 and l.phys(l.cellRect(n - 1)).contains(held.?.now)));
+        const c = l.cellRect(if (last) n - 1 else n);
+        l.phys(.{ .x = (if (last) c.x + c.w else c.x) - 1.5, .y = c.y + 10, .w = 3, .h = 60 }).fill(.all(0), .{ .color = .{ .color = hud.accent } });
+    };
+    dvui.clipSet(old);
+    const all = rowCount(l);
+    if (all > rows) {
+        const h = l.grid.h - 28;
+        const n: f32 = @floatFromInt(all);
+        l.phys(.{ .x = l.grid.x + l.grid.w + 10, .y = l.grid.y + 14 + h * scroll / (n * row_h), .w = 2, .h = h * rows / n }).fill(.all(0), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 89 } } });
+    }
+    if (query[0] != 0 and found.len == 0) text(l, "見つかりませんでした", dvui.themeGet().font_body, .{ .x = l.grid.x + 8, .y = l.grid.y + 20, .w = 300, .h = 28 }, false, hud.dim);
+}
+
+fn overFolder(l: Layout, p: dvui.Point.Physical) bool {
+    const f = folder orelse return false;
+    return l.phys(l.folderRect(f)).contains(p);
+}
+
+fn folderBox(l: Layout) void {
+    const f = folder orelse return;
+    if (held) |h| if (h.moving and !overFolder(l, h.now)) return;
+    const r = l.folderRect(f);
+    const p = l.phys(r);
+    p.fill(.round(10 * l.rs.s), .{ .color = .{ .color = hud.bg } });
+    p.stroke(.round(10 * l.rs.s), .{ .thickness = l.rs.s, .color = .{ .color = hud.line } });
+    for (items[f].apps, 0..) |id, i| {
+        const dim = if (held) |h| h.moving and h.place.inside == i else false;
+        drawCell(l, .{ .app = id }, l.innerRect(f, i), .{ .inner = i }, false, dim);
+    }
+    const te = dvui.textEntry(@src(), .{ .text = .{ .buffer = folder_name[0 .. folder_name.len - 1] } }, .{ .rect = .{ .x = r.x + 10, .y = r.y + 10, .w = r.w - 20, .h = 30 }, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .font = dvui.themeGet().font_body.withSize(13) });
+    te.deinit();
+}
+
+fn search(l: Layout) void {
+    const y = l.body + 10;
+    const p = l.pen(l.x, y);
+    p.fill(&.{ .{ 14, 2 }, .{ 2, 44 }, .{ left_w - 14, 44 }, .{ left_w - 2, 2 } }, Color{ .r = 255, .g = 255, .b = 255, .a = 23 });
+    p.stroke(&.{ .{ 14, 2 }, .{ 2, 44 } }, 1.2, hud.accent, false);
+    const glass = Color{ .r = 255, .g = 255, .b = 255, .a = 115 };
+    p.arc(left_w - 28, 21.5, 5.5, 0, std.math.tau, 1.4, glass);
+    p.stroke(&.{ .{ left_w - 24.1, 25.4 }, .{ left_w - 20.1, 29.4 } }, 1.4, glass, false);
+    const font = dvui.themeGet().font_body.withSize(19);
+    const h = @ceil(font.textHeight());
+    var te: dvui.TextEntryWidget = undefined;
+    te.init(@src(), .{ .text = .{ .buffer = query[0 .. query.len - 1] } }, .{ .rect = .{ .x = l.x + 24, .y = y + @round((46 - h) / 2), .w = left_w - 66, .h = h }, .margin = .{}, .padding = .{}, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.ink } });
+    te.processEvents();
+    te.drawBeforeText();
+    te.textLayout.addText(te.getText(), te.data().options.strip());
+    te.textLayout.addTextDone(te.data().options.strip());
+    if (dvui.focusedWidgetId() == te.data().id) {
+        const half = 550 * std.time.ns_per_ms;
+        const now = main.nowNs();
+        const on = @mod(@divFloor(now - typed_at, half), 2) == 0;
+        dvui.clipSet(te.prevClip);
+        var at = te.textLayout.cursor_rect;
+        at.w = 1;
+        if (on) te.textLayout.screenRectScale(at).r.fill(.all(0), .{ .color = .{ .color = hud.accent } });
+        dvui.timer(te.data().id, @intCast(@divTrunc(half - @mod(now - typed_at, half), std.time.ns_per_us) + 1000));
+    }
+    dvui.clipSet(te.prevClip);
+    if (focus) {
+        dvui.focusWidget(te.data().id, null, null);
+        focus = false;
+    }
+    te.deinit();
+    if (std.mem.eql(u8, &asked, &query)) return;
+    asked = query;
+    typed_at = main.nowNs();
+    look();
+    goal = 0;
+    scroll = 0;
+    pick(if (query[0] != 0 and found.len > 0) .{ .item = 0 } else .none);
+}
+
+fn look() void {
+    const a = store.allocator();
+    const q = std.mem.sliceTo(&query, 0);
+    var out: std.ArrayList(shelf.Item) = .empty;
+    for ([_]main.Match{ .name, .role }) |kind| for (main.apps orelse &.{}) |app| {
+        if (main.matchOf(app, q) == kind) out.append(a, .{ .app = app.id }) catch return;
+    };
+    found = out.items;
+}
+
+const Button = enum { power, lock, leave, settings };
+
+fn person(l: Layout) void {
+    const y = l.body + body_h - 8 - 38;
+    const p = l.pen(l.x + 19, y + 19).scaled(30.0 / 36.0);
+    p.arc(0, 0, 17, 0, std.math.tau, 1.6, hud.ink);
+    p.arc(0, -4, 5.5, 0, std.math.tau, 1.6, hud.ink);
+    p.arc(0, 14, 11, std.math.pi * 1.08, std.math.pi * 1.92, 1.6, hud.ink);
+    text(l, user, dvui.themeGet().font_body.withSize(15), .{ .x = l.x + 44, .y = y, .w = left_w - 44 - 148, .h = 38 }, false, hud.ink);
+}
+
+fn buttonRect(l: Layout, b: Button) Rect {
+    const i: f32 = @floatFromInt(@backingInt(b));
+    return .{ .x = l.x + left_w - 144 + i * 36, .y = l.body + body_h - 45, .w = 36, .h = 36 };
+}
+
+fn pressed(l: Layout) ?Button {
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .mouse) continue;
+        if (e.evt.mouse.action != .press or e.evt.mouse.button != .left) continue;
+        for (std.enums.values(Button)) |b| if (l.phys(buttonRect(l, b)).contains(e.evt.mouse.p)) {
+            e.handled = true;
+            return b;
+        };
+    }
+    return null;
+}
+
+fn buttons(l: Layout) void {
+    for (std.enums.values(Button)) |b| {
+        const r = buttonRect(l, b);
+        const box = l.phys(r);
+        const over = box.contains(mouse) and held == null;
+        if (over) box.fill(.round(6 * l.rs.s), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 28 } } });
+        const p = l.pen(r.x + 18, r.y + 18).scaled(21.0 / 24.0);
+        const c = hud.ink;
+        switch (b) {
+            .power => {
+                p.stroke(&.{ .{ 0, -9 }, .{ 0, 0 } }, 1.7, c, false);
+                p.arc(0, 0.6, 7.6, -std.math.pi * 0.27, std.math.pi * 1.27, 1.7, c);
+            },
+            .lock => {
+                p.stroke(&.{ .{ -6, -1 }, .{ -6, 8 }, .{ 6, 8 }, .{ 6, -1 } }, 1.7, c, true);
+                p.stroke(&.{ .{ -3.5, -1 }, .{ -3.5, -4 } }, 1.7, c, false);
+                p.stroke(&.{ .{ 3.5, -1 }, .{ 3.5, -4 } }, 1.7, c, false);
+                p.arc(0, -4, 3.5, -std.math.pi, 0, 1.7, c);
+            },
+            .leave => {
+                p.stroke(&.{ .{ 2, -5 }, .{ 2, -8 }, .{ -8, -8 }, .{ -8, 8 }, .{ 2, 8 }, .{ 2, 5 } }, 1.7, c, false);
+                p.stroke(&.{ .{ -3, 0 }, .{ 9, 0 } }, 1.7, c, false);
+                p.stroke(&.{ .{ 5.5, -3.5 }, .{ 9, 0 }, .{ 5.5, 3.5 } }, 1.7, c, false);
+            },
+            .settings => {
+                p.stroke(&.{ .{ -9, -4 }, .{ 0, -4 } }, 1.7, c, false);
+                p.stroke(&.{ .{ 6, -4 }, .{ 9, -4 } }, 1.7, c, false);
+                p.stroke(&.{ .{ -9, 4 }, .{ -6, 4 } }, 1.7, c, false);
+                p.stroke(&.{ .{ 0, 4 }, .{ 9, 4 } }, 1.7, c, false);
+                p.arc(3, -4, 3, 0, std.math.tau, 1.7, c);
+                p.arc(-3, 4, 3, 0, std.math.tau, 1.7, c);
+            },
+        }
+    }
+}
+
+fn ghost(l: Layout) void {
+    const h = held orelse return;
+    if (!h.moving) return;
+    const p = l.rs.pointFromPhysical(h.now);
+    const box: Rect = .{ .x = p.x - 24, .y = p.y - 24, .w = 48, .h = 48 };
+    if (h.id) |id| drawIcon(l, id, box) else if (h.place.at < items.len) drawFolder(l, items[h.place.at], box, false);
+    const g = l.phys(l.grid);
+    const near: i32 = if (h.now.x < g.x or h.now.x > g.x + g.w or overFolder(l, h.now)) 0 else if (h.now.y < g.y + 14 * l.rs.s) -1 else if (h.now.y > g.y + g.h - 14 * l.rs.s) 1 else 0;
+    const now = main.nowNs();
+    if (near == 0) {
+        pushed_at = now;
+        return;
+    }
+    if (now - pushed_at > 550 * std.time.ns_per_ms) {
+        pushed_at = now;
+        step(l, near);
+    }
+    dvui.refresh(null, @src(), null);
+}
+
+fn glide() void {
+    const to: f32 = @as(f32, @floatFromInt(goal)) * row_h;
+    if (scroll == to) return;
+    if (!main.moving()) {
+        scroll = to;
+        return;
+    }
+    const part = 1 - @exp(-18 * @min(dvui.secondsSinceLastFrame(), 0.05));
+    scroll += (to - scroll) * part;
+    if (@abs(to - scroll) < 0.5) scroll = to;
+    dvui.refresh(null, @src(), null);
+}
+
+pub fn frame(wins: *layer.Windows, bi: usize) bool {
+    const l = Layout.make(bi);
+    if (folder) |f| if (f >= items.len or !items[f].isFolder()) {
+        folder = null;
+    };
+    const menu = main.app_menu != null;
+    var on = true;
+    const chosen = if (menu) null else pressed(l);
+    if (!menu) {
+        on = keys(l, wins, bi) and on;
+        on = clicks(l, wins, bi) and on;
+    }
+    glide();
+    var holes: [16]Rect = undefined;
+    background(l, main.platesOf(bi, &holes));
+    const seconds: f32 = @floatCast(@as(f64, @floatFromInt(@mod(main.nowNs(), 3600 * std.time.ns_per_s))) / std.time.ns_per_s);
+    const t = if (main.moving()) seconds else 0;
+    {
+        const old = dvui.clip(l.phys(.{ .x = 0, .y = l.line + 16, .w = l.rs.r.w / l.rs.s, .h = 400 }));
+        defer dvui.clipSet(old);
+        const p = l.pen(l.x + l.w - 206, l.body + body_h + 52);
+        hud.ornament(p);
+        hud.drift(p, if (main.moving()) main.nowNs() else 0);
+    }
+    windowsRow(l, wins);
+    line(l, t);
+    grid(l);
+    person(l);
+    buttons(l);
+    search(l);
+    folderBox(l);
+    ghost(l);
+    if (main.moving()) dvui.timer(dvui.parentGet().data().id, 80_000);
+    if (menu) return main.appMenuFrame(wins) and on;
+    if (chosen) |b| switch (b) {
+        .power => main.openPower(true),
+        .leave => {
+            main.openPower(true);
+            main.power_at = 2;
+        },
+        .lock => {
+            on = main.choosePower(wins, 0);
+        },
+        .settings => {
+            main.launchAt(wins, main.middleOf(bi), .{ .id = "tamamo-settings", .path = "", .exec = "tamamo-settings" });
+            on = false;
+        },
+    };
+    return on;
+}

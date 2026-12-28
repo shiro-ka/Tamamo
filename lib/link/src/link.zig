@@ -113,6 +113,7 @@ pub const Window = struct {
     y: i32,
     w: u32,
     h: u32,
+    ident: []const u8 = "",
     app_id: []const u8,
     title: []const u8,
 };
@@ -147,7 +148,7 @@ pub const State = union(enum) {
                 for (s.ids.items()) |id| try w.print("\t{d}", .{id});
             },
             .stack, .games => |s| for (s.items()) |id| try w.print("\t{d}", .{id}),
-            .window => |v| try w.print("\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}", .{ v.id, @intFromBool(v.focused), @intFromBool(v.here), @intFromBool(v.minimized), v.x, v.y, v.w, v.h, v.app_id, v.title }),
+            .window => |v| try w.print("\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\t{s}\t{s}", .{ v.id, @intFromBool(v.focused), @intFromBool(v.here), @intFromBool(v.minimized), v.x, v.y, v.w, v.h, v.ident, v.app_id, v.title }),
         }
         try w.writeByte('\n');
     }
@@ -183,6 +184,7 @@ pub const State = union(enum) {
                 .y = try words.int(i32),
                 .w = try words.int(u32),
                 .h = try words.int(u32),
+                .ident = try words.next(),
                 .app_id = try words.next(),
                 .title = words.it.rest(),
             } },
@@ -302,7 +304,7 @@ test "states are read as they were written" {
         .{ .switcher = .{ .at = 1, .ids = ids } },
         .{ .stack = ids },
         .{ .games = ids },
-        .{ .window = .{ .id = 5, .focused = true, .here = false, .minimized = true, .x = -8, .y = 38, .w = 604, .h = 750, .app_id = "org.example.App", .title = "題名\tのつづき" } },
+        .{ .window = .{ .id = 5, .focused = true, .here = false, .minimized = true, .x = -8, .y = 38, .w = 604, .h = 750, .ident = "4f2a", .app_id = "org.example.App", .title = "題名\tのつづき" } },
         .{ .window = .{ .id = 6, .focused = false, .here = true, .minimized = false, .x = 0, .y = 0, .w = 0, .h = 0, .app_id = "", .title = "" } },
     };
     for (all) |s| {

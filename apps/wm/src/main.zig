@@ -206,6 +206,7 @@ const Window = struct {
     fullscreen: bool = false,
     minimized: bool = false,
     id: u32 = 0,
+    ident: std.ArrayList(u8) = .empty,
     app_id: std.ArrayList(u8) = .empty,
     title: std.ArrayList(u8) = .empty,
     pid: i32 = 0,
@@ -709,6 +710,7 @@ fn publish() !void {
             .y = w.rect.y,
             .w = @intCast(@max(0, w.rect.w)),
             .h = @intCast(@max(0, w.rect.h)),
+            .ident = w.ident.items,
             .app_id = w.app_id.items,
             .title = w.title.items,
         } }).write(out);
@@ -835,6 +837,7 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         .fullscreen_requested => w.fullscreen = true,
         .exit_fullscreen_requested => w.fullscreen = false,
         .minimize_requested => setMinimized(w, true),
+        .identifier => |e| setText(&w.ident, e.identifier),
         .app_id => |e| {
             setText(&w.app_id, e.app_id);
             w.game = null;
@@ -2596,6 +2599,7 @@ fn sweep() !void {
         dropFrame(w);
         dropBar(w);
         w.obj.destroy();
+        w.ident.deinit(gpa);
         w.app_id.deinit(gpa);
         w.title.deinit(gpa);
         gpa.destroy(w);

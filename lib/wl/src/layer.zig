@@ -901,10 +901,11 @@ pub const Windows = struct {
                     const x = try self.gpa.create(Window);
                     errdefer self.gpa.destroy(x);
                     x.* = .{ .owner = self, .proxy = null, .id = v.id };
-                    _ = std.fmt.bufPrint(&x.uuid, "{d}", .{v.id}) catch {};
                     try self.list.append(self.gpa, x);
                     break :blk x;
                 };
+                w.uuid = @splat(0);
+                if (v.ident.len > 0 and v.ident.len <= w.uuid.len) @memcpy(w.uuid[0..v.ident.len], v.ident) else _ = std.fmt.bufPrint(&w.uuid, "{d}", .{v.id}) catch {};
                 w.seen = true;
                 w.flags = @intFromBool(v.focused);
                 w.here = v.here;

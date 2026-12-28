@@ -5,7 +5,7 @@ const Bus = tray.Bus;
 const Msg = tray.Msg;
 const Err = tray.Err;
 
-pub const max = 6;
+pub const max = 12;
 const alloc = std.heap.c_allocator;
 
 pub const Target = struct {
@@ -26,33 +26,37 @@ pub const Thumb = struct {
 
 pub const Previews = struct {
     io: std.Io,
-    sd: Sd,
-    bus: *Bus,
+    kwin: ?struct { sd: Sd, bus: *Bus },
     wake: *const fn () void,
     pipe: [2]c_int = .{ -1, -1 },
     mutex: std.Io.Mutex = .init,
     targets: [max]Target = @splat(.{}),
     target_n: usize = 0,
     generation: u64 = 0,
+    once: bool = false,
     ready: [max]?Thumb = @splat(null),
 
-    pub fn start(gpa: std.mem.Allocator, io: std.Io, wake: *const fn () void) ?*Previews {
-        const sd = Sd.load() orelse return null;
-        var bus: ?*Bus = null;
-        if (sd.open_user(&bus) < 0) return null;
+    pub fn start(gpa: std.mem.Allocator, io: std.Io, river: bool, wake: *const fn () void) ?*Previews {
         const self = gpa.create(Previews) catch return null;
-        self.* = .{ .io = io, .sd = sd, .bus = bus.?, .wake = wake };
+        self.* = .{ .io = io, .kwin = null, .wake = wake };
+        if (!river) {
+            const sd = Sd.load() orelse return null;
+            var bus: ?*Bus = null;
+            if (sd.open_user(&bus) < 0) return null;
+            self.kwin = .{ .sd = sd, .bus = bus.? };
+        }
         if (std.c.pipe(&self.pipe) != 0) return null;
         const t = std.Thread.spawn(.{}, run, .{self}) catch return null;
         t.detach();
         return self;
     }
 
-    pub fn request(self: *Previews, targets: []const Target) void {
+    pub fn request(self: *Previews, targets: []const Target, once: bool) void {
         self.mutex.lockUncancelable(self.io);
         self.target_n = @min(targets.len, max);
         @memcpy(self.targets[0..self.target_n], targets[0..self.target_n]);
         self.generation += 1;
+        self.once = once;
         for (&self.ready) |*r| if (r.*) |t| {
             t.free();
             r.* = null;
@@ -76,12 +80,13 @@ pub const Previews = struct {
             self.mutex.lockUncancelable(self.io);
             const n = self.target_n;
             const gen = self.generation;
+            const once = self.once;
             var targets: [max]Target = undefined;
             @memcpy(targets[0..n], self.targets[0..n]);
             self.mutex.unlock(self.io);
 
             var fds = [_]std.posix.pollfd{.{ .fd = self.pipe[0], .events = std.posix.POLL.IN, .revents = 0 }};
-            const timeout: i32 = if (n == 0) -1 else if (gen != last_gen) 0 else 1000;
+            const timeout: i32 = if (n == 0) -1 else if (gen != last_gen) 0 else if (once) -1 else 1000;
             if (std.posix.poll(&fds, timeout) catch 0 > 0) {
                 var b: [64]u8 = undefined;
                 _ = std.c.read(self.pipe[0], &b, b.len);
@@ -101,8 +106,29 @@ pub const Previews = struct {
         }
     }
 
+    fn grim(self: *Previews, t: *const Target) ?Thumb {
+        const id = std.mem.sliceTo(&t.uuid, 0);
+        if (id.len == 0) return null;
+        const r = std.process.run(alloc, self.io, .{
+            .argv = &.{ "timeout", "2", "grim", "-s", "1", "-t", "ppm", "-T", id, "-" },
+            .stdout_limit = .limited(128 << 20),
+            .stderr_limit = .limited(1 << 16),
+        }) catch return null;
+        defer alloc.free(r.stdout);
+        defer alloc.free(r.stderr);
+        const p = parsePpm(r.stdout) orelse return null;
+        const raw = alloc.alloc(u8, p.data.len / 3 * 4) catch return null;
+        defer alloc.free(raw);
+        for (0..p.data.len / 3) |i| {
+            raw[i * 4 ..][0..3].* = p.data[i * 3 ..][0..3].*;
+            raw[i * 4 + 3] = 255;
+        }
+        return scale(raw, p.w, p.h, p.w * 4, 16, t.w, t.h);
+    }
+
     fn capture(self: *Previews, t: *const Target) ?Thumb {
-        const sd = &self.sd;
+        const kwin = &(self.kwin orelse return self.grim(t));
+        const sd = &kwin.sd;
         var p: [2]c_int = undefined;
         if (std.c.pipe(&p) != 0) return null;
         var rfd_open = true;
@@ -110,7 +136,7 @@ pub const Previews = struct {
             _ = std.c.close(p[0]);
         };
         var m: ?*Msg = null;
-        if (sd.new_method_call(self.bus, &m, "org.kde.KWin", "/org/kde/KWin/ScreenShot2", "org.kde.KWin.ScreenShot2", "CaptureWindow") < 0) {
+        if (sd.new_method_call(kwin.bus, &m, "org.kde.KWin", "/org/kde/KWin/ScreenShot2", "org.kde.KWin.ScreenShot2", "CaptureWindow") < 0) {
             _ = std.c.close(p[1]);
             return null;
         }
@@ -122,7 +148,7 @@ pub const Previews = struct {
         _ = sd.append_basic(m.?, 'h', @ptrCast(&p[1]));
         var err: Err = .{};
         var reply: ?*Msg = null;
-        const r = sd.call(self.bus, m.?, 3 * std.time.us_per_s, &err, &reply);
+        const r = sd.call(kwin.bus, m.?, 3 * std.time.us_per_s, &err, &reply);
         _ = std.c.close(p[1]);
         sd.error_free(&err);
         if (r < 0) return null;
@@ -175,6 +201,32 @@ pub const Previews = struct {
         return scale(raw, width, height, stride, format, t.w, t.h);
     }
 };
+
+const Ppm = struct { w: u32, h: u32, data: []const u8 };
+
+fn parsePpm(text: []const u8) ?Ppm {
+    if (!std.mem.startsWith(u8, text, "P6")) return null;
+    var i: usize = 2;
+    var n: [3]u32 = undefined;
+    for (&n) |*v| {
+        while (i < text.len and std.ascii.isWhitespace(text[i])) i += 1;
+        const from = i;
+        while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+        v.* = std.fmt.parseInt(u32, text[from..i], 10) catch return null;
+    }
+    i += 1;
+    const size = @as(usize, n[0]) * n[1] * 3;
+    if (n[2] != 255 or size == 0 or text.len < i + size) return null;
+    return .{ .w = n[0], .h = n[1], .data = text[i..][0..size] };
+}
+
+test "ppm を読む" {
+    const p = parsePpm("P6\n2 1\n255\nabcdef").?;
+    try std.testing.expectEqual(@as(u32, 2), p.w);
+    try std.testing.expectEqualStrings("abcdef", p.data);
+    try std.testing.expect(parsePpm("P6\n2 1\n255\nabc") == null);
+    try std.testing.expect(parsePpm("P5\n2 1\n255\nabcdef") == null);
+}
 
 pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) [2]u32 {
     if (w == 0 or h == 0) return .{ max_w, max_h };
