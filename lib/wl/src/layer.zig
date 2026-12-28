@@ -364,6 +364,7 @@ pub const Surface = struct {
     closed: bool = false,
     wake: ?*const fn () void = null,
     frame: ?*Proxy = null,
+    on_frame: ?*const fn () void = null,
     shell: *Shell,
     margin: [4]i32,
     veil: ?*Proxy = null,
@@ -425,6 +426,7 @@ pub const Surface = struct {
         const self: *Surface = @ptrCast(@alignCast(data));
         wl.destroy(p);
         self.frame = null;
+        if (self.on_frame) |f| f();
     }
 
     const frame_listener = [_]*const anyopaque{@ptrCast(&frameDone)};

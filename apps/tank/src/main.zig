@@ -466,6 +466,8 @@ const Canvas = struct {
 };
 
 const max_age = 4;
+const rest_ms = 10_000;
+const patience = [_]u64{ 1, 2, 4, 8, 16, 30 };
 const slowness = 3;
 const Wall = struct {
     win: *c.SDL_Window,
@@ -484,6 +486,12 @@ const Wall = struct {
     full: bool = true,
     blind: bool = false,
     ready: bool = false,
+    ignored: usize = 0,
+
+    fn waiting(self: *const Wall, now: u64) bool {
+        const s = if (self.surf) |*x| x else return false;
+        return s.frame != null and now - self.drawn_at < patience[@min(self.ignored, patience.len - 1)] * std.time.ns_per_s;
+    }
 
     fn logicalWidth(self: *const Wall) i32 {
         return self.rect.x1 - self.rect.x0;
@@ -566,9 +574,15 @@ const Walls = struct {
                 c.SDL_DestroyWindow(win);
                 continue;
             }
+            w.surf.?.on_frame = &wakeLoop;
             self.len += 1;
         }
         self.updateSpan();
+    }
+
+    fn holding(self: *Walls) bool {
+        for (self.slice()) |*w| if (w.canvas.w != 0) return true;
+        return false;
     }
 
     fn freeCanvases(self: *Walls) void {
@@ -872,7 +886,13 @@ pub fn main(init: std.process.Init) !void {
         var e: c.SDL_Event = undefined;
         if (flags.paused or flags.still) {
             const wait_start = c.SDL_GetTicksNS();
-            if (!c.SDL_WaitEvent(&e)) continue;
+            if (walls.holding()) {
+                if (!c.SDL_WaitEventTimeout(&e, rest_ms)) {
+                    _ = c.SDL_GL_MakeCurrent(walls.items[0].win, ctx);
+                    walls.freeCanvases();
+                    continue;
+                }
+            } else if (!c.SDL_WaitEvent(&e)) continue;
             last = c.SDL_GetTicksNS();
             next_frame = last;
             stat_paused_ns += last - wait_start;
@@ -890,7 +910,7 @@ pub fn main(init: std.process.Init) !void {
                 if (Scene.init(gpa, name)) |next| {
                     scene.deinit();
                     scene = next;
-                    wins.changed = true;
+                    for (walls.slice()) |*wall| wall.full = true;
                 } else |err| std.debug.print("水槽の見た目を変えられない: {}\n", .{err});
             }
         };
@@ -903,6 +923,7 @@ pub fn main(init: std.process.Init) !void {
                     w.rect.x1 = w.rect.x0 + @as(i32, @intCast(size[0]));
                     w.rect.y1 = w.rect.y0 + @as(i32, @intCast(size[1]));
                     walls.updateSpan();
+                    for (walls.slice()) |*wall| wall.full = true;
                     wins.changed = true;
                 }
             } else {
@@ -960,7 +981,7 @@ pub fn main(init: std.process.Init) !void {
         const base = mul(perspective(0.9, span_aspect, 0.1, 60.0), translateZ(cam[2], cam[1]));
 
         for (walls.slice()) |*wall| {
-            if (wall.surf) |*s| if (!wall.ready or (s.frame != null and now - wall.drawn_at < std.time.ns_per_s)) continue;
+            if (wall.surf != null and (!wall.ready or wall.waiting(now))) continue;
             if (!wall.full and (pace == .stop or (tracking and wall.shown.len == 0))) continue;
             _ = c.SDL_GL_MakeCurrent(wall.win, ctx);
             var w: c_int = 0;
@@ -1057,6 +1078,7 @@ pub fn main(init: std.process.Init) !void {
             wall.present(painted);
             const late = if (wall.surf) |*s| s.frame != null else false;
             if (wall.surf) |*s| s.askFrame();
+            wall.ignored = if (late) wall.ignored + 1 else 0;
             const marks: ?Marks = if (whole or spots.all) null else changed(wall, &spots, with_back, now);
             if (whole) wall.told_at = 0;
             swap(wall, if (marks) |*m| m else null);
@@ -1086,7 +1108,14 @@ pub fn main(init: std.process.Init) !void {
             stat_paused_ns = 0;
         }
 
-        next_frame += if (after - drawn_at > std.time.ns_per_s) std.time.ns_per_s / 4 else if (pace == .slow) slowness * frame_ns else if (behind) 3 * frame_ns else frame_ns;
+        if (after - drawn_at > std.time.ns_per_s and for (walls.slice()) |*w| {
+            if (!w.waiting(after)) break false;
+        } else true) {
+            _ = c.SDL_WaitEventTimeout(null, 1000);
+            next_frame = c.SDL_GetTicksNS();
+            continue;
+        }
+        next_frame += if (pace == .slow) slowness * frame_ns else if (behind) 3 * frame_ns else frame_ns;
         if (next_frame > after) {
             c.SDL_DelayNS(next_frame - after);
         } else {
@@ -1105,7 +1134,26 @@ const Shown = struct {
     rects: [max_passes]visible.Rect = undefined,
     len: usize = 0,
     all: bool = false,
+
+    fn same(self: *const Shown, other: *const Shown) bool {
+        if (self.all != other.all or self.len != other.len) return false;
+        for (self.rects[0..self.len], other.rects[0..other.len]) |a, b| if (!std.meta.eql(a, b)) return false;
+        return true;
+    }
 };
+
+test "the same view is not a change" {
+    var a: Shown = .{ .len = 1 };
+    var b: Shown = .{ .len = 1 };
+    a.rects[0] = .{ .x0 = 0, .y0 = 0, .x1 = 10, .y1 = 10 };
+    b.rects[0] = a.rects[0];
+    b.rects[1] = .{ .x0 = 1, .y0 = 1, .x1 = 2, .y1 = 2 };
+    try std.testing.expect(a.same(&b));
+    b.rects[0].x1 = 11;
+    try std.testing.expect(!a.same(&b));
+    b.len = 0;
+    try std.testing.expect(!a.same(&b));
+}
 
 fn waterColor(gpa: std.mem.Allocator, io: std.Io) ![3]f32 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -1160,7 +1208,12 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
         bare += if (open.overflow) r.area() else open.area();
         total += r.area();
         seen += area;
-        wall.full = true;
+        const shown = wall.shown;
+        const bare_before = wall.bare;
+        const veiled = wall.veiled;
+        defer if (veiled != wall.veiled or !shown.same(&wall.shown) or !bare_before.same(&wall.bare)) {
+            wall.full = true;
+        };
         wall.shown = .{};
         wall.bare = .{};
         wall.veiled = (if (open.overflow) 0 else open.area()) < area;
