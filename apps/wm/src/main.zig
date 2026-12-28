@@ -3042,7 +3042,8 @@ fn glide(o: *Output, w: *Window) Rect {
         w.rising = false;
     }
     if (w.since != 0) {
-        const part = @as(f32, @floatFromInt(now - w.since)) / (@as(f32, @floatFromInt(glide_ms)) * std.time.ns_per_ms);
+        const slower: f32 = if (w.rising) 1.22 else 1;
+        const part = @as(f32, @floatFromInt(now - w.since)) / (@as(f32, @floatFromInt(glide_ms)) * slower * std.time.ns_per_ms);
         if (part >= 1) {
             w.since = 0;
             w.rising = false;
