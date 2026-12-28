@@ -160,7 +160,7 @@ fn paintWide(p: patch.Paint) void {
     const arcs = [2]Arc{ .{ .from = turn - 143.0 / 152.0, .len = 403.0 / 152.0 }, .{ .from = turn + 300.0 / 152.0, .len = 500.0 / 152.0 } };
     const step = std.math.tau / 38.0;
     var dots: [3][3]f32 = undefined;
-    for ([_][3]f32{ .{ -140, -140, 4 }, .{ 96, 0, 3 }, .{ 0, 152, 3.5 } }, &dots) |d, *o| o.* = .{ k * (d[0] * @cos(turn) - d[1] * @sin(turn)), k * (d[0] * @sin(turn) + d[1] * @cos(turn)), d[2] * k };
+    for (look.stars, &dots) |d, *o| o.* = .{ k * (d[0] * @cos(turn) - d[1] * @sin(turn)), k * (d[0] * @sin(turn) + d[1] * @cos(turn)), d[2] * k };
     for (0..p.h) |j| {
         const y = (@as(f32, @floatFromInt(j)) + 0.5 - p.cy) / s;
         for (p.pixels[j * p.w ..][0..p.w], 0..) |*out, i| {
@@ -176,7 +176,7 @@ fn paintWide(p: patch.Paint) void {
             if (v > 0) out.* = mix(0xf3f2ee, v * 33.0 / 255.0);
             for (dots) |d| {
                 const near_dot = half((d[2] - std.math.hypot(x - d[0], y - d[1])) * s);
-                if (near_dot > 0) out.* = mix(0x7fd3e6, near_dot * 0.13);
+                if (near_dot > 0) out.* = mix(0xf3f2ee, near_dot * 33.0 / 255.0);
             }
         }
     }

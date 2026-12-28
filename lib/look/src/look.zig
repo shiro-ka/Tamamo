@@ -286,14 +286,14 @@ pub fn icon(p: Pen, which: Icon, size: f32, color: Color) void {
 }
 
 const thin = Color{ .r = 243, .g = 242, .b = 238, .a = 33 };
+const rings = [_]f32{ 198, 146, 84 };
+pub const stars = [_][3]f32{ .{ -rings[0] / root2, -rings[0] / root2, 4 }, .{ rings[2], 0, 3 }, .{ 0, 152, 3.5 } };
 pub const wide = 1.075;
 pub const wide_lap = 90 * std.time.ns_per_s;
 
 pub fn ornament(p: Pen) void {
     const k = wide;
-    p.arc(0, 0, 198 * k, 0, std.math.tau, 1, thin);
-    p.arc(0, 0, 146 * k, 0, std.math.tau, 1, thin);
-    p.arc(0, 0, 84 * k, 0, std.math.tau, 1, thin);
+    for (rings) |r| p.arc(0, 0, r * k, 0, std.math.tau, 1, thin);
 }
 
 pub fn drift(p: Pen, now: i128) void {
@@ -305,10 +305,10 @@ pub fn drift(p: Pen, now: i128) void {
         const a = turn + std.math.tau * @as(f32, @floatFromInt(i)) / n;
         p.arc(0, 0, 60 * k, a, a + 0.05, 1, thin);
     }
-    for ([_][3]f32{ .{ -140, -140, 4 }, .{ 96, 0, 3 }, .{ 0, 152, 3.5 } }) |d| {
+    for (stars) |d| {
         const x = d[0] * k;
         const y = d[1] * k;
-        p.dot(x * @cos(turn) - y * @sin(turn), x * @sin(turn) + y * @cos(turn), d[2] * k, accent.opacity(0.13));
+        p.dot(x * @cos(turn) - y * @sin(turn), x * @sin(turn) + y * @cos(turn), d[2] * k, thin);
     }
 }
 
