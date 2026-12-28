@@ -75,12 +75,39 @@ pub fn ring(p: look.Pen, steady: bool) bool {
 
 const reach = 219;
 
+var due: ?struct { p: look.Pen, whole: dvui.Rect.Physical } = null;
+var hidden: [patch.most_covers]dvui.Rect.Physical = undefined;
+var hidden_n: usize = 0;
+
 pub fn drift(p: look.Pen, whole: dvui.Rect.Physical) bool {
-    const s = wide orelse return false;
+    if (wide == null) return false;
+    due = .{ .p = p, .whole = whole };
+    hidden_n = 0;
+    dvui.covers.heard = &heard;
+    return wide_step.frames >= 3;
+}
+
+fn heard(r: dvui.Rect.Physical, alpha: u8) void {
+    if (alpha < 200 or hidden_n == hidden.len) return;
+    const d = due orelse return;
+    const seen = r.intersect(dvui.clipGet());
+    if (seen.empty() or seen.x + seen.w <= d.p.x - reach * d.p.s or seen.y >= d.p.y + reach * d.p.s) return;
+    hidden[hidden_n] = seen;
+    hidden_n += 1;
+}
+
+pub fn end() void {
+    dvui.covers.heard = null;
+    const s = wide orelse return;
+    const d = due orelse return;
+    due = null;
+    const p = d.p;
+    const whole = d.whole;
     var place = placed(p.x, p.y, p.s, @max(whole.x, p.x - reach * p.s), whole.y, whole.x + whole.w, @min(whole.y + whole.h, p.y + reach * p.s));
     place.w = @min(place.w, @as(i32, @intFromFloat((whole.x + whole.w) / density)) - place.x);
     place.shown = moving;
-    return wide_step.step(s, place);
+    for (hidden[0..hidden_n]) |r| place.cover(r.x, r.y, r.x + r.w, r.y + r.h);
+    _ = wide_step.step(s, place);
 }
 
 const Arc = struct { from: f32, len: f32 };

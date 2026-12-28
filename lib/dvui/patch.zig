@@ -4,6 +4,16 @@ const Change = struct { file: []const u8, old: []const u8, new: []const u8 };
 
 const changes = [_]Change{
     .{
+        .file = "dvui.zig",
+        .old = "pub fn clipGet() Rect.Physical {\n",
+        .new = "pub const covers = @import(\"covers.zig\");\n\npub fn clipGet() Rect.Physical {\n",
+    },
+    .{
+        .file = "Rect.zig",
+        .old = "            path.addRect(self, corners);\n            path.build().fillConvex(opts);\n",
+        .new = "            path.addRect(self, corners);\n            path.build().fillConvex(opts);\n            if (dvui.covers.heard) |f| f(self, opts.color.toColor().a);\n",
+    },
+    .{
         .file = "Window.zig",
         .old = "    self.positionMouseEventRemove();\n\n    self.event_num += 1;\n    try self.events.append(self.arena(), Event{\n        .num = self.event_num,\n        .target_widgetId = self.data().id,\n        .evt = .{ .window = evt },\n",
         .new = "    self.positionMouseEventRemove();\n    if (evt.action == .leave) self.mouse_pt = .{ .x = -1, .y = -1 };\n\n    self.event_num += 1;\n    try self.events.append(self.arena(), Event{\n        .num = self.event_num,\n        .target_widgetId = self.data().id,\n        .evt = .{ .window = evt },\n",

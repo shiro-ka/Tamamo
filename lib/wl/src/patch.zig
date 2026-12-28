@@ -97,8 +97,23 @@ pub const Place = struct {
     density: f32 = 1,
     scale: f32 = 1,
     shown: bool = false,
+    covers: [most_covers][4]f32 = @splat(@splat(0)),
+    cover_n: usize = 0,
+
+    pub fn cover(self: *Place, x0: f32, y0: f32, x1: f32, y1: f32) void {
+        if (self.cover_n == most_covers) return;
+        const x = @as(f32, @floatFromInt(self.x)) * self.density;
+        const y = @as(f32, @floatFromInt(self.y)) * self.density;
+        const w = @as(f32, @floatFromInt(self.w)) * self.density;
+        const h = @as(f32, @floatFromInt(self.h)) * self.density;
+        const r = [4]f32{ @round(@max(0, x0 - x)), @round(@max(0, y0 - y)), @round(@min(w, x1 - x)), @round(@min(h, y1 - y)) };
+        if (r[0] >= r[2] or r[1] >= r[3]) return;
+        self.covers[self.cover_n] = r;
+        self.cover_n += 1;
+    }
 };
 
+pub const most_covers = 48;
 const count = 3;
 
 pub const Patch = struct {
@@ -200,6 +215,11 @@ pub const Patch = struct {
         @memset(pixels, 0);
         self.drawn = p.shown;
         if (p.shown) self.draw(.{ .pixels = pixels, .w = w, .h = h, .cx = p.cx, .cy = p.cy, .scale = p.scale, .now = clock(.MONOTONIC) });
+        for (p.covers[0..p.cover_n]) |r| {
+            const x0: usize = @min(w, @as(usize, @round(r[0])));
+            const x1: usize = @min(w, @as(usize, @round(r[2])));
+            for (@min(h, @as(usize, @round(r[1])))..@min(h, @as(usize, @round(r[3])))) |y| @memset(pixels[y * w + x0 .. y * w + x1], 0);
+        }
         if (self.viewport) |v| _ = call(v, 2, null, &.{ .{ .i = p.w }, .{ .i = p.h } });
         _ = call(self.surface, 1, null, &.{ .{ .o = self.buffers[self.next] }, .{ .i = 0 }, .{ .i = 0 } });
         _ = call(self.surface, 9, null, &.{ .{ .i = 0 }, .{ .i = 0 }, .{ .i = @intCast(w) }, .{ .i = @intCast(h) } });

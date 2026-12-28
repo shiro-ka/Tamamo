@@ -287,6 +287,7 @@ fn frame() !dvui.App.Result {
     const far: look.Pen = .{ .x = whole.r.x + whole.r.w - 25 * whole.s, .y = whole.r.y + 5 * whole.s, .s = whole.s };
     look.ornament(far);
     if (!orbit.drift(far, whole.r)) look.drift(far, time);
+    defer orbit.end();
     const come = if (since == 0) 1 else look.easeOut(part(now, 0, 220));
     shift = @max(0, @round((dvui.windowRect().w - 102 - 28 - 34 - 780) / 2));
     head(page.label(), come);
