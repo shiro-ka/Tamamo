@@ -199,11 +199,11 @@ var apps_stamp: u64 = 0;
 var switch_bar: ?usize = null;
 var switch_since: i128 = 0;
 const switch_delay_ns = 120 * std.time.ns_per_ms;
-pub var power_at: usize = 0;
-var power_armed: ?usize = null;
+var power_at: usize = 0;
+pub var power_armed: ?usize = null;
 
 const PowerItem = struct { label: []const u8, armed: ?[]const u8 = null, verb: []const u8 };
-const power_items = [_]PowerItem{
+pub const power_items = [_]PowerItem{
     .{ .label = "ロック", .verb = "lock" },
     .{ .label = "スリープ", .verb = "suspend" },
     .{ .label = "ログアウト", .armed = "もう一度押すとログアウト", .verb = "logout" },
@@ -667,7 +667,7 @@ fn tooltipLabel(g: *const Group, out: *[160]u8) usize {
     return text.len;
 }
 
-fn wakeLoop() void {
+pub fn wakeLoop() void {
     var e: c.SDL_Event = std.mem.zeroes(c.SDL_Event);
     e.type = wake_type;
     _ = c.SDL_PushEvent(&e);

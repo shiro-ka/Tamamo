@@ -220,7 +220,7 @@ pub fn resting(p: Pen, alpha: f32, lit: f32) void {
     p.fill(&stoneShape(32, 3), stone.lerp(stone_lit, lit).opacity(alpha));
 }
 
-pub const Icon = enum { screens, sound, network, bluetooth, ring, desk, power, notes, panel };
+pub const Icon = enum { screens, sound, network, bluetooth, ring, desk, power, notes, panel, menu };
 
 fn rect(x: f32, y: f32, w: f32, h: f32) [4]Spot {
     return .{ .{ x, y }, .{ x, y + h }, .{ x + w, y + h }, .{ x + w, y } };
@@ -281,6 +281,11 @@ pub fn icon(p: Pen, which: Icon, size: f32, color: Color) void {
         .panel => {
             g.fill(&rect(2.5, 4.5, 12.3, 15), color.opacity(0.45));
             g.fill(&rect(16.6, 4.5, 4.9, 15), color);
+        },
+        .menu => for (0..9) |i| {
+            const x: f32 = @floatFromInt(i % 3);
+            const y: f32 = @floatFromInt(i / 3);
+            g.fill(&rect(3.5 + 6.4 * x, 3.5 + 6.4 * y, 4.2, 4.2), color);
         },
     }
 }

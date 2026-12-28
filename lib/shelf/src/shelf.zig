@@ -18,7 +18,10 @@ pub const Item = struct {
     }
 };
 
+pub const Name = enum { login, full };
+
 pub const Saved = struct {
+    name: Name = .login,
     order: ?[]const Item = null,
     hidden: []const []const u8 = &.{},
 };

@@ -9,6 +9,7 @@ const bluetooth = @import("bluetooth.zig");
 const ring = @import("ring.zig");
 const desk = @import("desk.zig");
 const panel = @import("panel.zig");
+const menu = @import("menu.zig");
 const look = @import("tamamo_look");
 const ui = @import("ui.zig");
 const orbit = @import("orbit.zig");
@@ -39,6 +40,7 @@ const Page = enum {
     power,
     notes,
     panel,
+    menu,
 
     fn label(self: Page) []const u8 {
         return switch (self) {
@@ -51,6 +53,7 @@ const Page = enum {
             .power => "ロックとスリープ",
             .notes => "通知",
             .panel => "パネル",
+            .menu => "起動メニュー",
         };
     }
 };
@@ -101,7 +104,7 @@ fn init(win: *dvui.Window) !void {
     _ = sdl.SDL_SetWindowHitTest(win.backend.impl.window, &hitTest, null);
     _ = sdl.SDL_ShowWindow(win.backend.impl.window);
     orbit.open(win.backend.impl.window);
-    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null, null, null });
+    run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null, null, null, null });
     run.show(@backingInt(page));
 }
 
@@ -321,6 +324,7 @@ fn frame() !dvui.App.Result {
         .power => desk.powerFrame(gpa),
         .notes => desk.notesFrame(gpa),
         .panel => panel.frame(gpa),
+        .menu => menu.frame(gpa),
     }
     return if (closing) .close else .ok;
 }

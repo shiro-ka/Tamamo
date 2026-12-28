@@ -8,6 +8,7 @@ const config = @import("tamamo_config");
 const patch = @import("tamamo_patch");
 const art = @import("tamamo_orbit");
 const preview = @import("preview.zig");
+const media = @import("media.zig");
 const main = @import("main.zig");
 
 const sdl = dvui.backend.c;
@@ -34,7 +35,11 @@ const board_tip = 46;
 const bend = 80;
 const veil = Color{ .r = 7, .g = 10, .b = 15 };
 
-const Sel = union(enum) { none, item: usize, inner: usize, win: usize };
+const Sel = union(enum) { none, item: usize, inner: usize, win: usize, act: usize };
+const Sheet = enum { none, power, leave };
+const acts = [_]usize{ 1, 3, 4 };
+const act_w = 88;
+const sheet_tip = 26;
 const Aim = union(enum) { before: usize, onto: usize };
 const Held = struct { place: shelf.Place, id: ?[]const u8, from: dvui.Point.Physical, now: dvui.Point.Physical, moving: bool = false };
 const Plate = struct { sel: Sel = .none, since: i128 = 0 };
@@ -61,6 +66,9 @@ var shots: [preview.max]u32 = undefined;
 var shot_n: usize = 0;
 var thumbs: [preview.max]?preview.Thumb = @splat(null);
 var user: []const u8 = "";
+var song: ?media.Song = null;
+var sheet: Sheet = .none;
+var sheet_at: i128 = 0;
 var mouse: dvui.Point.Physical = .{};
 
 pub fn open(wins: *layer.Windows, window: *sdl.SDL_Window) void {
@@ -78,19 +86,28 @@ pub fn open(wins: *layer.Windows, window: *sdl.SDL_Window) void {
     goal = 0;
     held = null;
     focus = true;
-    if (std.c.getpwuid(std.c.getuid())) |p| if (p.name) |n| {
-        user = std.mem.span(n);
-    };
+    user = userName(a) orelse "";
     const fresh = saved.order == null;
     sort();
     if (fresh) keep();
     askShots(wins);
+    sheet = .none;
+    media.start(main.io, &main.wakeLoop);
     density = @max(0.5, sdl.SDL_GetWindowPixelDensity(window));
     if (!main.moving()) return;
     const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;
     const surface = sdl.SDL_GetPointerProperty(sdl.SDL_GetWindowProperties(window), sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null) orelse return;
     water = .{ .patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, &art.water) };
     orbit = .{ .patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, &art.wide) };
+}
+
+fn userName(a: std.mem.Allocator) ?[]const u8 {
+    const p = std.c.getpwuid(std.c.getuid()) orelse return null;
+    if (saved.name == .full) if (p.gecos) |g| {
+        const name = std.mem.sliceTo(std.mem.span(g), ',');
+        if (name.len > 0) return a.dupe(u8, name) catch null;
+    };
+    return a.dupe(u8, std.mem.span(p.name orelse return null)) catch null;
 }
 
 const wait_ms = 80;
@@ -170,6 +187,9 @@ pub fn rest() void {
 }
 
 pub fn close() void {
+    media.stop(main.io);
+    if (song) |old| old.free();
+    song = null;
     water.stop();
     orbit.stop();
     for (&thumbs) |*t| if (t.*) |old| {
@@ -394,6 +414,7 @@ fn aim(l: Layout, p: dvui.Point.Physical, h: Held) ?Aim {
 fn activate(wins: *layer.Windows, bi: usize, s: Sel) bool {
     switch (s) {
         .none => return true,
+        .act => |i| return main.choosePower(wins, i),
         .win => |i| {
             if (wins.withId(shots[i])) |w| w.activate();
             return false;
@@ -467,7 +488,7 @@ fn go(l: Layout, dx: i32, dy: i32) void {
     }
     const n = cells().len;
     switch (sel) {
-        .none, .inner => if (dy < 0 and shot_n > 0) pick(.{ .win = 0 }) else if (n > 0) pick(.{ .item = goal * l.cols }),
+        .none, .inner, .act => if (dy < 0 and shot_n > 0) pick(.{ .win = 0 }) else if (n > 0) pick(.{ .item = goal * l.cols }),
         .win => |i| {
             if (dx != 0) return pick(.{ .win = @intCast(std.math.clamp(@as(i64, @intCast(i)) + dx, 0, @as(i64, @intCast(shot_n)) - 1)) });
             if (dy < 0 or n == 0) return;
@@ -488,6 +509,188 @@ fn go(l: Layout, dx: i32, dy: i32) void {
             pick(.{ .item = to });
             show(l, to);
         },
+    }
+}
+
+fn openSheet(s: Sheet) void {
+    main.openPower(false);
+    sheet = if (sheet == s) .none else s;
+    sheet_at = main.nowNs();
+    pick(.none);
+    if (sheet == .leave) main.power_armed = 2;
+}
+
+fn sheetActs() []const usize {
+    return switch (sheet) {
+        .none => &.{},
+        .power => &acts,
+        .leave => &.{2},
+    };
+}
+
+fn sheetRect(l: Layout) Rect {
+    const n: f32 = @floatFromInt(sheetActs().len);
+    const b = buttonRect(l, if (sheet == .leave) .leave else .power);
+    const w = n * act_w + 2 * sheet_tip;
+    return .{ .x = @max(l.x, b.x + b.w / 2 - w / 2), .y = b.y - 98, .w = w, .h = 90 };
+}
+
+fn actRect(l: Layout, i: usize) Rect {
+    const r = sheetRect(l);
+    return .{ .x = r.x + sheet_tip + @as(f32, @floatFromInt(i)) * act_w, .y = r.y + 8, .w = act_w, .h = row_h };
+}
+
+fn sheetInput(l: Layout, wins: *layer.Windows) bool {
+    const list = sheetActs();
+    var on = true;
+    for (dvui.events()) |*e| {
+        if (e.handled) continue;
+        switch (e.evt) {
+            .key => |k| {
+                if (k.action == .up) continue;
+                const at: ?usize = if (sel == .act) std.mem.findScalar(usize, list, sel.act) else null;
+                switch (k.code) {
+                    .escape => openSheet(sheet),
+                    .left => pickAct(list[if (at) |a| a -| 1 else 0]),
+                    .right => pickAct(list[if (at) |a| @min(a + 1, list.len - 1) else 0]),
+                    .up, .down => {},
+                    .enter, .kp_enter => on = activate(wins, 0, sel) and on,
+                    else => continue,
+                }
+                e.handled = true;
+            },
+            .mouse => |m| {
+                var over: ?usize = null;
+                for (list, 0..) |a, i| if (l.phys(actRect(l, i)).contains(m.p)) {
+                    over = a;
+                };
+                switch (m.action) {
+                    .motion => {
+                        mouse = m.p;
+                        if (over) |a| pickAct(a);
+                        continue;
+                    },
+                    .press => if (m.button == .left) {
+                        if (over) |a| on = activate(wins, 0, .{ .act = a }) and on else if (!l.phys(sheetRect(l)).contains(m.p)) openSheet(sheet);
+                    },
+                    else => {},
+                }
+                e.handled = true;
+            },
+            else => {},
+        }
+        if (sheet == .none or !on) break;
+    }
+    dvui.refresh(null, @src(), null);
+    return on;
+}
+
+fn pickAct(a: usize) void {
+    if (sheet == .power and main.power_armed != a) main.power_armed = null;
+    pick(.{ .act = a });
+}
+
+fn drawSheet(l: Layout) void {
+    if (sheet == .none) return;
+    const age = @as(f32, @floatFromInt(main.nowNs() - sheet_at)) / (200 * std.time.ns_per_ms);
+    if (main.moving() and age < 1) dvui.refresh(null, @src(), null);
+    const t = if (main.moving()) hud.easeOut(@min(1, age)) else 1;
+    const r = sheetRect(l);
+    board(l.pen(r.x, r.y + 10 * (1 - t)), r.w, r.h, sheet_tip, t);
+    const before = dvui.alpha(t);
+    defer dvui.alphaSet(before);
+    for (sheetActs(), 0..) |a, i| {
+        const c = actRect(l, i);
+        const y = c.y + 10 * (1 - t);
+        const p = l.pen(c.x + c.w / 2, y + icon_y);
+        const lit = plateAt(.{ .act = a });
+        if (lit) |v| p.scaled(v[0]).fill(&hud.pointed(plate_w, plate_h), hud.plate.opacity(v[1]));
+        actIcon(p, a, if (lit) |v| hud.ink.lerp(hud.plate_ink, @min(1, v[1])) else hud.ink);
+        const armed = main.power_armed == a;
+        text(l, if (armed and sheet == .power) "もう一度押す" else main.power_items[a].label, dvui.themeGet().font_body.withSize(12), .{ .x = c.x, .y = y + label_y, .w = c.w, .h = 17 }, true, if (armed) hud.accent else hud.ink);
+    }
+}
+
+fn actIcon(at: hud.Pen, which: usize, color: Color) void {
+    const p = at.scaled(27.0 / 24.0);
+    const deg = std.math.degreesToRadians;
+    switch (which) {
+        1 => {
+            p.arc(0, 0, 8, deg(13.7), deg(256.3), 1.7, color);
+            p.arc(4, -4, 7, deg(57.4), deg(212.6), 1.7, color);
+        },
+        2 => leaveIcon(p, color),
+        3 => {
+            p.arc(0, 0, 7.6, 0, deg(300.0), 1.7, color);
+            p.stroke(&.{ .{ -0.6, -5.8 }, .{ 3.8, -6.6 }, .{ 2.3, -10.8 } }, 1.7, color, false);
+        },
+        else => powerIcon(p, color),
+    }
+}
+
+fn powerIcon(p: hud.Pen, color: Color) void {
+    p.stroke(&.{ .{ 0, -9 }, .{ 0, 0 } }, 1.7, color, false);
+    p.arc(0, 0.6, 7.6, -std.math.pi * 0.27, std.math.pi * 1.27, 1.7, color);
+}
+
+fn leaveIcon(p: hud.Pen, color: Color) void {
+    p.stroke(&.{ .{ 2, -5 }, .{ 2, -8 }, .{ -8, -8 }, .{ -8, 8 }, .{ 2, 8 }, .{ 2, 5 } }, 1.7, color, false);
+    p.stroke(&.{ .{ -3, 0 }, .{ 9, 0 } }, 1.7, color, false);
+    p.stroke(&.{ .{ 5.5, -3.5 }, .{ 9, 0 }, .{ 5.5, 3.5 } }, 1.7, color, false);
+}
+
+fn board(p: hud.Pen, w: f32, h: f32, tip: f32, t: f32) void {
+    const shape = [_]Spot{ .{ tip, 0 }, .{ 0, h / 2 }, .{ tip, h }, .{ w - tip, h }, .{ w, h / 2 }, .{ w - tip, 0 } };
+    p.fill(&shape, (Color{ .r = 8, .g = 9, .b = 11, .a = 255 }).opacity(0.62 * t));
+    p.fill(&shape, (Color{ .r = 255, .g = 255, .b = 255, .a = 255 }).opacity(0.13 * t));
+}
+
+const Knob = enum { play, next };
+
+fn knobRect(l: Layout, k: Knob) Rect {
+    return .{ .x = l.x + left_w - (if (k == .play) @as(f32, 62) else 32), .y = l.body + row_h + row_h / 2 - 17, .w = 30, .h = 34 };
+}
+
+fn knobAt(l: Layout, p: dvui.Point.Physical) ?Knob {
+    if (song == null) return null;
+    for (std.enums.values(Knob)) |k| if (l.phys(knobRect(l, k)).contains(p)) return k;
+    return null;
+}
+
+fn player(l: Layout) void {
+    media.take(main.io, &song);
+    const s = song orelse return;
+    if (sheet != .none) return;
+    const y = l.body + row_h + row_h / 2 - 21;
+    const box = l.phys(.{ .x = l.x, .y = y, .w = 42, .h = 42 });
+    const shown = if (s.cover) |bytes| if (dvui.renderImage(.{ .imageFile = .{ .bytes = bytes, .name = "cover", .invalidation = .bytes } }, .{ .r = box, .s = l.rs.s }, .{ .corners = .all(5) })) |_| true else |_| false else false;
+    if (!shown) {
+        box.fill(.round(5 * l.rs.s), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 28 } } });
+        const p = l.pen(l.x + 21, y + 21);
+        p.stroke(&.{ .{ -4, 7 }, .{ -4, -8 }, .{ 7, -10 }, .{ 7, 5 } }, 1.6, hud.dim, false);
+        p.dot(-6.5, 7, 3, hud.dim);
+        p.dot(4.5, 5, 3, hud.dim);
+    }
+    const w = left_w - 52 - 70;
+    const font = dvui.themeGet().font_body;
+    if (s.artist.len == 0) text(l, s.title, font.withSize(13), .{ .x = l.x + 52, .y = y, .w = w, .h = 42 }, false, hud.ink) else {
+        text(l, s.title, font.withSize(13), .{ .x = l.x + 52, .y = y + 2, .w = w, .h = 19 }, false, hud.ink);
+        text(l, s.artist, font.withSize(12), .{ .x = l.x + 52, .y = y + 21, .w = w, .h = 19 }, false, hud.dim);
+    }
+    for (std.enums.values(Knob)) |k| {
+        const r = knobRect(l, k);
+        if (l.phys(r).contains(mouse) and held == null) l.phys(r).fill(.round(6 * l.rs.s), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 28 } } });
+        const p = l.pen(r.x + 7, r.y + 9);
+        switch (k) {
+            .play => if (s.playing) {
+                p.fill(&.{ .{ 3, 2 }, .{ 3, 14 }, .{ 7, 14 }, .{ 7, 2 } }, hud.ink);
+                p.fill(&.{ .{ 9, 2 }, .{ 9, 14 }, .{ 13, 14 }, .{ 13, 2 } }, hud.ink);
+            } else p.fill(&.{ .{ 3, 1 }, .{ 3, 15 }, .{ 14, 8 } }, hud.ink),
+            .next => {
+                p.fill(&.{ .{ 2, 2 }, .{ 2, 14 }, .{ 10, 8 } }, hud.ink);
+                p.fill(&.{ .{ 11, 2 }, .{ 11, 14 }, .{ 14, 14 }, .{ 14, 2 } }, hud.ink);
+            },
+        }
     }
 }
 
@@ -541,6 +744,11 @@ fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
             },
             .wheel_y => |v| step(l, if (v > 0) -1 else 1),
             .press => {
+                if (m.button == .left) if (knobAt(l, m.p)) |k| {
+                    pins.launch(main.io, .{ .id = "tamamo-key", .path = "", .exec = if (k == .play) "/usr/libexec/tamamo-key play" else "/usr/libexec/tamamo-key next" });
+                    e.handled = true;
+                    continue;
+                };
                 const s = hit(l, m.p);
                 if (m.button == .right) {
                     const id = idOf(s) orelse continue;
@@ -776,10 +984,7 @@ fn folderBox(l: Layout) void {
     if (held) |h| if (h.moving and !overFolder(l, h.now)) return;
     const t = openness(false);
     const r = l.folderRect(f);
-    const p = l.pen(r.x, r.y);
-    const shape = [_]Spot{ .{ board_tip, 0 }, .{ 0, r.h / 2 }, .{ board_tip, r.h }, .{ r.w - board_tip, r.h }, .{ r.w, r.h / 2 }, .{ r.w - board_tip, 0 } };
-    p.fill(&shape, (Color{ .r = 8, .g = 9, .b = 11, .a = 255 }).opacity(0.62 * t));
-    p.fill(&shape, (Color{ .r = 255, .g = 255, .b = 255, .a = 255 }).opacity(0.13 * t));
+    board(l.pen(r.x, r.y), r.w, r.h, board_tip, t);
     const from = l.cellRect(f);
     for (items[f].apps, 0..) |id, i| {
         const gone = if (held) |h| h.moving and h.place.inside == i else false;
@@ -833,6 +1038,7 @@ fn search(l: Layout) void {
     if (std.mem.eql(u8, &asked, &query)) return;
     asked = query;
     if (query[0] != 0 and folder != null) folder = null;
+    if (sheet != .none) openSheet(sheet);
     typed_at = main.nowNs();
     look();
     goal = 0;
@@ -887,21 +1093,14 @@ fn buttons(l: Layout) void {
         const p = l.pen(r.x + 18, r.y + 18).scaled(21.0 / 24.0);
         const c = hud.ink;
         switch (b) {
-            .power => {
-                p.stroke(&.{ .{ 0, -9 }, .{ 0, 0 } }, 1.7, c, false);
-                p.arc(0, 0.6, 7.6, -std.math.pi * 0.27, std.math.pi * 1.27, 1.7, c);
-            },
+            .power => powerIcon(p, c),
             .lock => {
                 p.stroke(&.{ .{ -6, -1 }, .{ -6, 8 }, .{ 6, 8 }, .{ 6, -1 } }, 1.7, c, true);
                 p.stroke(&.{ .{ -3.5, -1 }, .{ -3.5, -4 } }, 1.7, c, false);
                 p.stroke(&.{ .{ 3.5, -1 }, .{ 3.5, -4 } }, 1.7, c, false);
                 p.arc(0, -4, 3.5, -std.math.pi, 0, 1.7, c);
             },
-            .leave => {
-                p.stroke(&.{ .{ 2, -5 }, .{ 2, -8 }, .{ -8, -8 }, .{ -8, 8 }, .{ 2, 8 }, .{ 2, 5 } }, 1.7, c, false);
-                p.stroke(&.{ .{ -3, 0 }, .{ 9, 0 } }, 1.7, c, false);
-                p.stroke(&.{ .{ 5.5, -3.5 }, .{ 9, 0 }, .{ 5.5, 3.5 } }, 1.7, c, false);
-            },
+            .leave => leaveIcon(p, c),
             .settings => {
                 p.stroke(&.{ .{ -9, -4 }, .{ 0, -4 } }, 1.7, c, false);
                 p.stroke(&.{ .{ 6, -4 }, .{ 9, -4 } }, 1.7, c, false);
@@ -955,7 +1154,9 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     const menu = main.app_menu != null;
     var on = true;
     const chosen = if (menu) null else pressed(l);
-    if (!menu) {
+    if (!menu and sheet != .none) {
+        if (chosen == null) on = sheetInput(l, wins) and on;
+    } else if (!menu) {
         on = keys(l, wins, bi) and on;
         on = clicks(l, wins, bi) and on;
     }
@@ -974,19 +1175,18 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     windowsRow(l, wins);
     line(l, art.seconds(now));
     grid(l);
+    player(l);
     person(l);
     buttons(l);
     search(l);
     folderBox(l);
+    drawSheet(l);
     ghost(l);
     move(l);
     if (menu) return main.appMenuFrame(wins) and on;
     if (chosen) |b| switch (b) {
-        .power => main.openPower(true),
-        .leave => {
-            main.openPower(true);
-            main.power_at = 2;
-        },
+        .power => openSheet(.power),
+        .leave => openSheet(.leave),
         .lock => {
             on = main.choosePower(wins, 0);
         },
