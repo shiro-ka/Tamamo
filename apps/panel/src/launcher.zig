@@ -15,16 +15,22 @@ const Rect = dvui.Rect;
 const Color = dvui.Color;
 const Spot = hud.Spot;
 
-const row_h = 90;
-const rows = 2;
-const body_h = 200;
+const row_h = 74;
+const rows = 3;
+const body_h = 226;
+const icon_y = 25;
+const label_y = 54;
 const line_h = 31;
 const left_w = 290;
 const shot_h = 60;
 const shot_w = 112;
 const shot_gap = 12;
 const name_h = 25;
-const icon = 42;
+const icon = 36;
+const plate_w = 31;
+const plate_h = 26.5;
+const board_h = 210;
+const board_tip = 46;
 const bend = 80;
 const veil = Color{ .r = 7, .g = 10, .b = 15 };
 
@@ -50,6 +56,7 @@ var held: ?Held = null;
 var pushed_at: i128 = 0;
 var focus = true;
 var typed_at: i128 = 0;
+var still: i128 = 0;
 var shots: [preview.max]u32 = undefined;
 var shot_n: usize = 0;
 var thumbs: [preview.max]?preview.Thumb = @splat(null);
@@ -135,26 +142,26 @@ fn orbitAt(l: Layout) dvui.Point {
 }
 
 fn move(l: Layout) void {
-    const quiet = main.settled() and held == null and folder == null and main.app_menu == null and scroll == @as(f32, @floatFromInt(goal)) * row_h;
+    const quiet = main.settled() and held == null and main.app_menu == null and scroll == @as(f32, @floatFromInt(goal)) * row_h;
     water.set(placed(l, .{ .x = l.x + bend, .y = l.line + 2, .w = l.w - 2 * bend, .h = 23 }, l.x + bend, l.line + 13.5, quiet));
     const o = orbitAt(l);
     const top = l.line + 26;
     const right = @min(o.x + art.reach, l.x + l.w + 20);
-    var place = placed(l, .{ .x = o.x - art.reach, .y = top, .w = right - o.x + art.reach, .h = l.body + body_h + 18 - top }, o.x, o.y, quiet);
+    var place = placed(l, .{ .x = o.x - art.reach, .y = top, .w = right - o.x + art.reach, .h = l.body + body_h + 18 - top }, o.x, o.y, quiet and folder == null);
     for (0..cells().len) |i| {
         const r = l.cellRect(i);
         if (r.y + r.h <= l.grid.y or r.y >= l.grid.y + l.grid.h or r.x + r.w < o.x - art.reach) continue;
         const plate = plateAt(.{ .item = i }) != null;
-        const half_w: f32 = if (plate) 36 else icon / 2 + 1;
-        const half_h: f32 = if (plate) 31 else icon / 2 + 1;
-        const c = l.phys(.{ .x = r.x + r.w / 2 - half_w, .y = r.y + 34 - half_h, .w = 2 * half_w, .h = 2 * half_h });
+        const half_w: f32 = if (plate) plate_w + 1 else icon / 2 + 1;
+        const half_h: f32 = if (plate) plate_h + 1 else icon / 2 + 1;
+        const c = l.phys(.{ .x = r.x + r.w / 2 - half_w, .y = r.y + icon_y - half_h, .w = 2 * half_w, .h = 2 * half_h });
         place.cover(c.x, c.y, c.x + c.w, c.y + c.h);
         const w = @min(r.w - 8, dvui.themeGet().font_body.withSize(12).textSize(labelOf(cells()[i])).w) + 4;
-        const t = l.phys(.{ .x = r.x + (r.w - w) / 2, .y = r.y + 67, .w = w, .h = 16 });
+        const t = l.phys(.{ .x = r.x + (r.w - w) / 2, .y = r.y + label_y, .w = w, .h = 16 });
         place.cover(t.x, t.y, t.x + t.w, t.y + t.h);
     }
     orbit.set(place);
-    if (main.moving() and !(water.on() and orbit.on())) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
+    if (main.moving() and !(water.on() and (orbit.on() or folder != null))) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
 }
 
 pub fn rest() void {
@@ -271,21 +278,28 @@ const Layout = struct {
         return .{ .x = l.shots_x + f * (shot_w + shot_gap), .y = l.line - name_h - shot_h, .w = shot_w, .h = shot_h };
     }
 
+    fn folderCols(l: Layout, n: usize) usize {
+        const most: usize = @trunc(@max(2, (l.grid.w - 2 * board_tip - 24) / 92));
+        return std.math.clamp((n + 1) / 2, 2, most);
+    }
+
     fn folderRect(l: Layout, at: usize) Rect {
         const n = items[at].apps.len;
-        const across: f32 = @floatFromInt(@min(n, 6));
-        const down: f32 = @floatFromInt((n + 5) / 6);
-        const w = @max(280, across * 92 + 20);
-        const h = 48 + down * row_h + 6;
+        const cols = l.folderCols(n);
+        const down = @max(2, (n + cols - 1) / cols);
+        const w = @as(f32, @floatFromInt(cols)) * 92 + 2 * board_tip + 24;
+        const h = board_h + @as(f32, @floatFromInt(down - 2)) * row_h;
         const c = l.cellRect(at);
-        return .{ .x = std.math.clamp(c.x + c.w / 2 - w / 2, l.x, l.x + l.w - w), .y = l.body - 6 - h, .w = w, .h = h };
+        return .{ .x = std.math.clamp(c.x + c.w / 2 - w / 2, l.grid.x - 8, @max(l.grid.x - 8, l.grid.x + l.grid.w + 8 - w)), .y = l.body + 6 + board_h - h, .w = w, .h = h };
     }
 
     fn innerRect(l: Layout, at: usize, i: usize) Rect {
         const f = l.folderRect(at);
-        const c: f32 = @floatFromInt(i % 6);
-        const r: f32 = @floatFromInt(i / 6);
-        return .{ .x = f.x + 10 + c * 92, .y = f.y + 48 + r * row_h, .w = 92, .h = row_h };
+        const cols = l.folderCols(items[at].apps.len);
+        const c: f32 = @floatFromInt(i % cols);
+        const r: f32 = @floatFromInt(i / cols);
+        const low: f32 = if (items[at].apps.len <= cols) row_h / 2 - 8 else 0;
+        return .{ .x = f.x + board_tip + 12 + c * 92, .y = f.y + 40 + low + r * row_h, .w = 92, .h = row_h };
     }
 };
 
@@ -349,7 +363,7 @@ fn plateAt(s: Sel) ?[2]f32 {
 fn hit(l: Layout, p: dvui.Point.Physical) Sel {
     if (folder) |f| if (f < items.len and items[f].isFolder()) {
         for (0..items[f].apps.len) |i| if (l.phys(l.innerRect(f, i)).contains(p)) return .{ .inner = i };
-        if (l.phys(l.folderRect(f)).contains(p)) return .none;
+        return .none;
     };
     for (0..shot_n) |i| {
         var r = l.shotRect(i);
@@ -408,6 +422,8 @@ fn openFolder(i: usize) void {
     folder_name = @splat(0);
     const n = @min(items[i].name.len, folder_name.len - 1);
     @memcpy(folder_name[0..n], items[i].name[0..n]);
+    opened_at = main.nowNs();
+    focus = true;
     pick(.none);
 }
 
@@ -421,6 +437,13 @@ fn closeFolder() void {
     const a = store.allocator();
     items = shelf.rename(a, items, f, a.dupe(u8, name) catch return) catch return;
     keep();
+}
+
+fn stayed(l: Layout, h: Held) bool {
+    const far = h.from.diff(h.now);
+    if (h.place.inside != null or std.math.hypot(far.x, far.y) > 40 * l.rs.s) return false;
+    const to = aim(l, h.now, h) orelse return true;
+    return to == .before and (to.before == h.place.at or to.before == h.place.at + 1);
 }
 
 fn drop(l: Layout, h: Held) void {
@@ -439,7 +462,7 @@ fn go(l: Layout, dx: i32, dy: i32) void {
     if (folder) |f| {
         const n = items[f].apps.len;
         const at: i64 = if (sel == .inner) @intCast(sel.inner) else -1;
-        const next = if (at < 0) 0 else std.math.clamp(at + dx + dy * 6, 0, @as(i64, @intCast(n)) - 1);
+        const next = if (at < 0) 0 else std.math.clamp(at + dx + dy * @as(i64, @intCast(l.folderCols(n))), 0, @as(i64, @intCast(n)) - 1);
         return pick(.{ .inner = @intCast(next) });
     }
     const n = cells().len;
@@ -506,7 +529,7 @@ fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
                 if (held) |*h| {
                     h.now = m.p;
                     const far = h.from.diff(m.p);
-                    if (query[0] == 0 and !h.moving and @abs(far.x) + @abs(far.y) > 6 * l.rs.s) {
+                    if (query[0] == 0 and !h.moving and std.math.hypot(far.x, far.y) > 14 * l.rs.s) {
                         h.moving = true;
                         pick(.none);
                     }
@@ -525,7 +548,7 @@ fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
                     main.app_menu = .{ .app = pinOf(id) orelse continue, .at = .{ at.x, at.y } };
                 } else if (m.button == .left) {
                     if (s == .none and folder != null) {
-                        if (!l.phys(l.folderRect(folder.?)).contains(m.p)) closeFolder() else continue;
+                        if (main.nowNs() - opened_at < 400 * std.time.ns_per_ms) {} else if (!l.phys(l.folderRect(folder.?)).contains(m.p)) closeFolder() else continue;
                     } else if (s == .none and m.p.y < l.phys(.{ .y = l.line, .h = 1 }).y) {
                         on = false;
                     } else if (s == .none) continue else held = .{ .place = placeOf(s), .id = idOf(s), .from = m.p, .now = m.p };
@@ -535,7 +558,7 @@ fn clicks(l: Layout, wins: *layer.Windows, bi: usize) bool {
                 if (m.button != .left) continue;
                 const h = held orelse continue;
                 held = null;
-                if (h.moving) drop(l, h) else on = activate(wins, bi, hit(l, h.from)) and on;
+                if (h.moving and !stayed(l, h)) drop(l, h) else on = activate(wins, bi, hit(l, h.from)) and on;
                 dvui.refresh(null, @src(), null);
             },
             else => continue,
@@ -592,20 +615,20 @@ fn drawFolder(l: Layout, it: shelf.Item, r: Rect, lit: bool) void {
     }
 }
 
-fn drawCell(l: Layout, it: shelf.Item, r: Rect, s: Sel, lit: bool, dim: bool) void {
+fn drawCell(l: Layout, it: shelf.Item, r: Rect, s: Sel, lit: bool, dim: f32) void {
     const cx = r.x + r.w / 2;
-    const before = dvui.alpha(if (dim) 0.25 else 1);
+    const before = dvui.alpha(dim);
     defer dvui.alphaSet(before);
     if (plateAt(s)) |v| {
-        const p = l.pen(cx, r.y + 34).scaled(v[0]);
-        p.fill(&hud.pointed(35, 30), hud.plate.opacity(v[1]));
+        const p = l.pen(cx, r.y + icon_y).scaled(v[0]);
+        p.fill(&hud.pointed(plate_w, plate_h), hud.plate.opacity(v[1]));
     }
-    const box: Rect = .{ .x = cx - icon / 2, .y = r.y + 34 - icon / 2, .w = icon, .h = icon };
+    const box: Rect = .{ .x = cx - icon / 2, .y = r.y + icon_y - icon / 2, .w = icon, .h = icon };
     if (it.app) |id| {
         if (lit) l.phys(box.outsetAll(4)).stroke(.round(8 * l.rs.s), .{ .thickness = 2 * l.rs.s, .color = .{ .color = hud.accent } });
         drawIcon(l, id, box);
     } else drawFolder(l, it, box, lit);
-    text(l, labelOf(it), dvui.themeGet().font_body.withSize(12), .{ .x = r.x + 4, .y = r.y + 66, .w = r.w - 8, .h = 18 }, true, hud.ink);
+    text(l, labelOf(it), dvui.themeGet().font_body.withSize(12), .{ .x = r.x + 4, .y = r.y + label_y, .w = r.w - 8, .h = 17 }, true, hud.ink);
 }
 
 fn shade(l: Layout, holes: []const Rect, y0: f32, y1: f32, a: f32) void {
@@ -703,19 +726,21 @@ fn windowsRow(l: Layout, wins: *layer.Windows) void {
 
 fn grid(l: Layout) void {
     const old = dvui.clip(l.phys(.{ .x = l.grid.x - 4, .y = l.grid.y, .w = l.grid.w + 8, .h = l.grid.h }));
+    const away = held != null and held.?.moving and !overFolder(l, held.?.now);
+    const back = 1 - 0.8 * openness(away);
     const to: ?Aim = if (held) |h| if (h.moving and !overFolder(l, h.now)) aim(l, h.now, h) else null else null;
     for (cells(), 0..) |it, i| {
         const r = l.cellRect(i);
         if (r.y + r.h < l.grid.y or r.y > l.grid.y + l.grid.h) continue;
         const lit = if (to) |a| a == .onto and a.onto == i else false;
-        const dim = if (held) |h| h.moving and h.place.inside == null and h.place.at == i else false;
-        drawCell(l, it, r, .{ .item = i }, lit, dim);
+        const gone = if (held) |h| h.moving and h.place.inside == null and h.place.at == i else false;
+        drawCell(l, it, r, .{ .item = i }, lit, if (gone) 0.25 else back);
     }
     if (to) |a| if (a == .before) {
         const n = a.before;
         const last = n > 0 and (n == items.len or (n % l.cols == 0 and l.phys(l.cellRect(n - 1)).contains(held.?.now)));
         const c = l.cellRect(if (last) n - 1 else n);
-        l.phys(.{ .x = (if (last) c.x + c.w else c.x) - 1.5, .y = c.y + 10, .w = 3, .h = 60 }).fill(.all(0), .{ .color = .{ .color = hud.accent } });
+        l.phys(.{ .x = (if (last) c.x + c.w else c.x) - 1.5, .y = c.y + 4, .w = 3, .h = 56 }).fill(.all(0), .{ .color = .{ .color = hud.accent } });
     };
     dvui.clipSet(old);
     const all = rowCount(l);
@@ -732,23 +757,49 @@ fn overFolder(l: Layout, p: dvui.Point.Physical) bool {
     return l.phys(l.folderRect(f)).contains(p);
 }
 
+var opened_at: i128 = 0;
+
+fn openness(away: bool) f32 {
+    if (folder == null or away) return 0;
+    if (!main.moving()) return 1;
+    const t = @as(f32, @floatFromInt(main.nowNs() - opened_at)) / (240 * std.time.ns_per_ms);
+    if (t < 1) dvui.refresh(null, @src(), null);
+    return hud.easeOut(t);
+}
+
+fn mix(a: f32, b: f32, t: f32) f32 {
+    return a + (b - a) * t;
+}
+
 fn folderBox(l: Layout) void {
     const f = folder orelse return;
     if (held) |h| if (h.moving and !overFolder(l, h.now)) return;
+    const t = openness(false);
     const r = l.folderRect(f);
-    const p = l.phys(r);
-    p.fill(.round(10 * l.rs.s), .{ .color = .{ .color = hud.bg } });
-    p.stroke(.round(10 * l.rs.s), .{ .thickness = l.rs.s, .color = .{ .color = hud.line } });
+    const p = l.pen(r.x, r.y);
+    const shape = [_]Spot{ .{ board_tip, 0 }, .{ 0, r.h / 2 }, .{ board_tip, r.h }, .{ r.w - board_tip, r.h }, .{ r.w, r.h / 2 }, .{ r.w - board_tip, 0 } };
+    p.fill(&shape, (Color{ .r = 8, .g = 9, .b = 11, .a = 255 }).opacity(0.62 * t));
+    p.fill(&shape, (Color{ .r = 255, .g = 255, .b = 255, .a = 255 }).opacity(0.13 * t));
+    const from = l.cellRect(f);
     for (items[f].apps, 0..) |id, i| {
-        const dim = if (held) |h| h.moving and h.place.inside == i else false;
-        drawCell(l, .{ .app = id }, l.innerRect(f, i), .{ .inner = i }, false, dim);
+        const gone = if (held) |h| h.moving and h.place.inside == i else false;
+        const at = l.innerRect(f, i);
+        const now: Rect = .{ .x = mix(from.x + (from.w - at.w) / 2, at.x, t), .y = mix(from.y, at.y, t), .w = at.w, .h = at.h };
+        drawCell(l, .{ .app = id }, now, .{ .inner = i }, false, if (gone) 0.25 else t);
     }
-    const te = dvui.textEntry(@src(), .{ .text = .{ .buffer = folder_name[0 .. folder_name.len - 1] } }, .{ .rect = .{ .x = r.x + 10, .y = r.y + 10, .w = r.w - 20, .h = 30 }, .margin = .{}, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 }, .font = dvui.themeGet().font_body.withSize(13) });
+    const font = dvui.themeGet().font_body.withSize(14);
+    const te = dvui.textEntry(@src(), .{ .text = .{ .buffer = folder_name[0 .. folder_name.len - 1] } }, .{ .rect = nameRect(l, f), .margin = .{}, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 }, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.dim } });
     te.deinit();
 }
 
+fn nameRect(l: Layout, at: usize) Rect {
+    const r = l.folderRect(at);
+    const w = std.math.clamp(dvui.themeGet().font_body.withSize(14).textSize(std.mem.sliceTo(&folder_name, 0)).w + 22, 70, r.w - 2 * board_tip);
+    return .{ .x = r.x + (r.w - w) / 2, .y = r.y + 11, .w = w, .h = 25 };
+}
+
 fn search(l: Layout) void {
-    const y = l.body + 10;
+    const y = l.body + row_h / 2 - 23;
     const p = l.pen(l.x, y);
     p.fill(&.{ .{ 14, 2 }, .{ 2, 44 }, .{ left_w - 14, 44 }, .{ left_w - 2, 2 } }, Color{ .r = 255, .g = 255, .b = 255, .a = 23 });
     p.stroke(&.{ .{ 14, 2 }, .{ 2, 44 } }, 1.2, hud.accent, false);
@@ -781,6 +832,7 @@ fn search(l: Layout) void {
     te.deinit();
     if (std.mem.eql(u8, &asked, &query)) return;
     asked = query;
+    if (query[0] != 0 and folder != null) folder = null;
     typed_at = main.nowNs();
     look();
     goal = 0;
@@ -801,7 +853,7 @@ fn look() void {
 const Button = enum { power, lock, leave, settings };
 
 fn person(l: Layout) void {
-    const y = l.body + body_h - 8 - 38;
+    const y = l.body + 2 * row_h + row_h / 2 - 19;
     const p = l.pen(l.x + 19, y + 19).scaled(30.0 / 36.0);
     p.arc(0, 0, 17, 0, std.math.tau, 1.6, hud.ink);
     p.arc(0, -4, 5.5, 0, std.math.tau, 1.6, hud.ink);
@@ -811,7 +863,7 @@ fn person(l: Layout) void {
 
 fn buttonRect(l: Layout, b: Button) Rect {
     const i: f32 = @floatFromInt(@backingInt(b));
-    return .{ .x = l.x + left_w - 144 + i * 36, .y = l.body + body_h - 45, .w = 36, .h = 36 };
+    return .{ .x = l.x + left_w - 144 + i * 36, .y = l.body + 2 * row_h + row_h / 2 - 18, .w = 36, .h = 36 };
 }
 
 fn pressed(l: Layout) ?Button {
@@ -916,7 +968,8 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
         defer dvui.clipSet(old);
         const p = l.pen(orbitAt(l).x, orbitAt(l).y);
         hud.ornament(p);
-        if (!orbit.on()) hud.drift(p, now);
+        if (folder == null) still = now;
+        if (!orbit.on()) hud.drift(p, still);
     }
     windowsRow(l, wins);
     line(l, art.seconds(now));
