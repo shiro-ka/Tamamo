@@ -1,0 +1,26 @@
+#!/bin/bash
+
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+out=$1
+
+dnf -y install rpm-build 'dnf5-command(builddep)' 'dnf5-command(download)'
+mkdir -p /tmp/river "$out"
+cd /tmp/river
+dnf download --source river
+rpm -i river-*.src.rpm
+
+top=$(rpm --eval '%{_topdir}')
+spec=$top/SPECS/river.spec
+cp "$here/toplevel-handle.patch" "$top/SOURCES/"
+last=$(grep -nE '^(Source|Patch)[0-9]*:' "$spec" | tail -1 | cut -d: -f1)
+sed -i "${last}a Patch50: toplevel-handle.patch" "$spec"
+sed -i '/^%setup/a %patch -P 50 -p1\ngrep -q "assert(window.foreign_toplevel_handle == null)" river/Window.zig' "$spec"
+grep -q '^%patch -P 50' "$spec"
+sed -i -E 's/^(Release:.*)$/\1.tamamo/' "$spec"
+
+dnf -y builddep "$spec"
+rpmbuild -bb --nocheck --noclean "$spec"
+find "$top/RPMS" -name 'river-[0-9]*.rpm' -exec cp {} "$out/" \;
+ls "$out"/river-*.rpm

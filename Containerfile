@@ -67,6 +67,10 @@ FROM quay.io/fedora/fedora:45 AS wlroots-build
 COPY build_files/wlroots /src
 RUN /src/build.sh /out
 
+FROM quay.io/fedora/fedora:45 AS river-build
+COPY build_files/river /src
+RUN /src/build.sh /out
+
 # Base Image
 FROM ${BASE_IMAGE}
 ## Other possible base images include:
@@ -104,6 +108,7 @@ RUN --mount=type=bind,source=build_files,target=/ctx \
     --mount=type=tmpfs,dst=/tmp \
     --mount=type=bind,from=akmods,source=/,target=/tmp/akmods \
     --mount=type=bind,from=wlroots-build,source=/out,target=/ctx-wlroots \
+    --mount=type=bind,from=river-build,source=/out,target=/ctx-river \
     /ctx/build.sh
 
 COPY --from=tamamo-build /out/bin/tamamo /usr/bin/tamamo
