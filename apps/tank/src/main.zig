@@ -882,22 +882,26 @@ pub fn main(init: std.process.Init) !void {
     printWalls(&walls);
 
     var drawn_at = last;
+    var rested: u64 = 0;
     while (flags.running) {
         var e: c.SDL_Event = undefined;
         if (flags.paused or flags.still) {
             const wait_start = c.SDL_GetTicksNS();
+            if (rested == 0) rested = wait_start;
             if (walls.holding()) {
-                if (!c.SDL_WaitEventTimeout(&e, rest_ms)) {
+                const past = (wait_start - rested) / std.time.ns_per_ms;
+                if (past >= rest_ms) {
                     _ = c.SDL_GL_MakeCurrent(walls.items[0].win, ctx);
                     walls.freeCanvases();
                     continue;
                 }
+                if (!c.SDL_WaitEventTimeout(&e, @intCast(rest_ms - past))) continue;
             } else if (!c.SDL_WaitEvent(&e)) continue;
             last = c.SDL_GetTicksNS();
             next_frame = last;
             stat_paused_ns += last - wait_start;
             handle(&e, &flags, as_wall);
-        }
+        } else rested = 0;
         while (c.SDL_PollEvent(&e)) handle(&e, &flags, as_wall);
         if (watcher) |w| if (w.take()) {
             water = waterColor(gpa, init.io) catch water;
@@ -1109,7 +1113,7 @@ pub fn main(init: std.process.Init) !void {
         }
 
         if (after - drawn_at > std.time.ns_per_s and for (walls.slice()) |*w| {
-            if (!w.waiting(after)) break false;
+            if (!w.waiting(after) and (w.full or !tracking or w.shown.len > 0)) break false;
         } else true) {
             _ = c.SDL_WaitEventTimeout(null, 1000);
             next_frame = c.SDL_GetTicksNS();

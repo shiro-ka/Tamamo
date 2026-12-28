@@ -179,6 +179,7 @@ fn outside(url: []const u8) bool {
     const after = url["https://".len..];
     const host = after[0 .. std.mem.findAny(u8, after, "/?#") orelse after.len];
     if (std.mem.findAny(u8, host, "@[:\\") != null) return false;
+    if (std.ascii.endsWithIgnoreCase(host, ".ts.net")) return false;
     const dot = std.mem.findScalarLast(u8, host, '.') orelse return false;
     const last = host[dot + 1 ..];
     if (last.len < 2) return false;
@@ -218,7 +219,7 @@ test "再生中の曲を読む" {
 
 test "外の住所だけを取りに行く" {
     try std.testing.expect(outside("https://i.scdn.co/image/ab67"));
-    for ([_][]const u8{ "http://a.com/x", "https://192.168.0.1/", "https://localhost/x", "https://nas/x", "https://nas.local/x", "https://[::1]/x", "https://a.com:8443/x", "https://a.com@10.0.0.1/", "https://127.1/x" }) |url| try std.testing.expect(!outside(url));
+    for ([_][]const u8{ "http://a.com/x", "https://192.168.0.1/", "https://localhost/x", "https://nas/x", "https://nas.local/x", "https://[::1]/x", "https://a.com:8443/x", "https://a.com@10.0.0.1/", "https://127.1/x", "https://nas.tail1234.ts.net/x" }) |url| try std.testing.expect(!outside(url));
 }
 
 test "画像の縦横を読む" {
