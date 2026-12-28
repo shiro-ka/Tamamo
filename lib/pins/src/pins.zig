@@ -178,6 +178,8 @@ pub const Matcher = struct {
     io: std.Io,
     home: []const u8,
     cache: std.StringHashMapUnmanaged(?Pin) = .empty,
+    known: []const Pin = &.{},
+    stamp: ?u64 = null,
 
     pub fn matches(self: *Matcher, pin: Pin, app_id: []const u8) bool {
         if (pin.matches(app_id)) return true;
@@ -187,13 +189,47 @@ pub const Matcher = struct {
 
     pub fn lookup(self: *Matcher, app_id: []const u8) ?Pin {
         if (app_id.len == 0) return null;
-        if (self.cache.get(app_id)) |hit| return hit;
-        const found = resolve(self.gpa, self.io, self.home, app_id);
+        if (self.cache.getPtr(app_id)) |hit| {
+            if (hit.* == null and self.renew()) hit.* = self.seek(app_id);
+            return hit.*;
+        }
+        _ = self.renew();
+        const found = self.seek(app_id);
         const key = self.gpa.dupe(u8, app_id) catch return found;
         self.cache.put(self.gpa, key, found) catch self.gpa.free(key);
         return found;
     }
+
+    fn renew(self: *Matcher) bool {
+        const now = appsStamp(self.home);
+        if (self.stamp == now) return false;
+        self.stamp = now;
+        self.known = listApps(self.gpa, self.io, self.home);
+        return true;
+    }
+
+    fn seek(self: *Matcher, app_id: []const u8) ?Pin {
+        return resolve(self.gpa, self.io, self.home, app_id) orelse named(self.known, app_id);
+    }
 };
+
+fn named(all: []const Pin, app_id: []const u8) ?Pin {
+    for (all) |p| if (p.wm_class.len > 0 and std.ascii.eqlIgnoreCase(p.wm_class, app_id)) return p;
+    for (all) |p| if (p.matches(app_id)) return p;
+    return null;
+}
+
+test "a window is found by the class its entry declares" {
+    const all = [_]Pin{
+        .{ .id = "com.example.spotify", .path = "", .name = "ほかのもの" },
+        .{ .id = "com.spotify.Client", .path = "", .name = "Spotify", .wm_class = "spotify" },
+        .{ .id = "org.gimp.GIMP", .path = "", .name = "GIMP" },
+    };
+    try std.testing.expectEqualStrings("Spotify", named(&all, "Spotify").?.name);
+    try std.testing.expectEqualStrings("Spotify", named(&all, "spotify").?.name);
+    try std.testing.expectEqualStrings("GIMP", named(&all, "gimp").?.name);
+    try std.testing.expectEqual(null, named(&all, "steam_app_1"));
+}
 
 pub fn execArgv(exec: []const u8, buf: [][]const u8) [][]const u8 {
     var n: usize = 0;

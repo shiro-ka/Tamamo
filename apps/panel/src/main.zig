@@ -463,7 +463,7 @@ fn picked(ic: icons.Icon, px: f32) void {
 
 fn appCell(g: *const Group, r: dvui.Rect, bi: usize, origin: [2]f32) ButtonResult {
     const first: ?*layer.Window = if (g.n > 0) g.wins[0] else null;
-    const icon = if (g.pin) |p| finder.find(p.icon, p.id) else finder.find(first.?.iconNameText(), first.?.appIdText());
+    const icon = if (g.pin) |p| finder.find(p.icon, p.id) else iconOf(first.?);
     const active = g.activeIndex() != null;
     var bw: dvui.ButtonWidget = undefined;
     cell(&bw, @src(), @truncate(std.hash.Wyhash.hash(0, g.key())), r);
@@ -633,6 +633,12 @@ fn buildGroups(wins: *layer.Windows, bi: usize, out: []Group) []Group {
         }
     }.before);
     return out[0..n];
+}
+
+fn iconOf(w: *const layer.Window) ?icons.Icon {
+    if (finder.find(w.iconNameText(), w.appIdText())) |ic| return ic;
+    const p = matcher.lookup(w.appIdText()) orelse return null;
+    return finder.find(p.icon, p.id);
 }
 
 fn findGroup(groups: []Group, key: *const Key) ?*Group {
@@ -1932,7 +1938,7 @@ fn switcherFrame(wins: *layer.Windows) void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = on, .style = if (on) .highlight else .window, .corners = .all(tamamo_theme.current.radius.control), .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 } });
         defer row.deinit();
         const size: dvui.Size = .all(28);
-        if (finder.find(w.iconNameText(), w.appIdText())) |ic| {
+        if (iconOf(w)) |ic| {
             _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 12 } });
         } else dvui.labelNoFmt(@src(), firstChar(w.titleText()), .{ .align_x = 0.5 }, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = size, .margin = .{ .w = 12 } });
         const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
@@ -2365,7 +2371,7 @@ fn tabsFrame(wins: *layer.Windows, t: *const link.Tabs) void {
             var inner = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
             defer inner.deinit();
             const size: dvui.Size = .all(18);
-            if (finder.find(w.iconNameText(), w.appIdText())) |ic| {
+            if (iconOf(w)) |ic| {
                 _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .gravity_y = 0.5, .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 7 } });
             } else dvui.labelNoFmt(@src(), firstChar(w.titleText()), .{ .align_x = 0.5 }, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = size, .margin = .{ .w = 7 } });
             const title = if (w.titleText().len > 0) w.titleText() else w.appIdText();
