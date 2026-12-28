@@ -358,7 +358,22 @@ pub fn easeOut(t: f32) f32 {
     return 1 - left * left * left;
 }
 
+pub fn more(side: anytype) [3]Spot {
+    return switch (side) {
+        .right => .{ .{ 2, -5 }, .{ -3, 0 }, .{ 2, 5 } },
+        .left => .{ .{ -2, -5 }, .{ 3, 0 }, .{ -2, 5 } },
+        .bottom => .{ .{ -5, 2 }, .{ 0, -3 }, .{ 5, 2 } },
+        .top => .{ .{ -5, -2 }, .{ 0, 3 }, .{ 5, -2 } },
+    };
+}
+
+pub var still = false;
+
 pub fn glide(id: dvui.Id, name: []const u8, target: f32, seconds: f32) f32 {
+    if (still) {
+        dvui.dataSet(null, id, name, target);
+        return target;
+    }
     var v = dvui.dataGet(null, id, name, f32) orelse target;
     if (v != target) {
         const step = @min(dvui.secondsSinceLastFrame(), 0.05) / seconds;

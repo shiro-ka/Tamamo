@@ -189,6 +189,7 @@ var left: ?Page = null;
 var since: i128 = 0;
 
 fn part(now: i128, delay_ms: i64, ms: i64) f32 {
+    if (look.still) return 1;
     const past: f32 = @floatFromInt(@divTrunc(now - since, std.time.ns_per_us));
     return std.math.clamp((past / 1000 - @as(f32, @floatFromInt(delay_ms))) / @as(f32, @floatFromInt(ms)), 0, 1);
 }
@@ -200,6 +201,7 @@ fn go(to: Page, now: i128) void {
     left = page;
     since = now;
     page = to;
+    unsettled = 3;
     run.say("");
     run.show(@backingInt(to));
 }
@@ -272,6 +274,7 @@ fn turning() bool {
 }
 
 var shift: f32 = 0;
+var unsettled: u8 = 0;
 
 fn frame() !dvui.App.Result {
     if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
@@ -280,6 +283,7 @@ fn frame() !dvui.App.Result {
     run.focus(tamamo_theme.app.focused());
     defer measure();
     const now = dvui.frameTimeNS();
+    look.still = !desk.moves();
     const moving = turning();
     const time = if (moving) orbit.now() else 0;
     orbit.begin(moving);
@@ -307,7 +311,11 @@ fn frame() !dvui.App.Result {
     const room = @max(0, dvui.parentGet().data().contentRect().w - 28 - 34 - 780);
     var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .x = 28 + 10 * (1 - come), .y = 6, .w = 34 + room, .h = 28 } });
     defer body.deinit();
-    const old = dvui.alpha(come);
+    const old = dvui.alpha(if (unsettled > 0) 0 else come);
+    if (unsettled > 0) {
+        unsettled -= 1;
+        dvui.refresh(null, @src(), null);
+    }
     defer dvui.alphaSet(old);
     var buf: [400]u8 = undefined;
     const message = run.message(&buf);

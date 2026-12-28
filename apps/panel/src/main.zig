@@ -491,7 +491,7 @@ fn appCell(g: *const Group, r: dvui.Rect, bi: usize, origin: [2]f32) ButtonResul
     const px = @min(@as(f32, @floatFromInt(set.icon_size)), @min(r.w, r.h));
     if (icon) |ic| picked(ic, px) else {
         const title = if (g.pin) |p| p.name else if (first.?.titleText().len > 0) first.?.titleText() else first.?.appIdText();
-        dvui.labelNoFmt(@src(), firstChar(title), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .color_text = if (active and set.indicator == .diamond) .{ .color = hud.plate_ink } else null });
+        dvui.labelNoFmt(@src(), firstChar(title), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .color_text = .{ .color = if (active and set.indicator == .diamond) hud.plate_ink else hud.ink } });
     }
     const out: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = alongRect(bw.data().borderRectScale().r), .id = bw.data().id };
     bw.deinit();
@@ -853,13 +853,7 @@ fn foldCell(b: *Bar, bi: usize, kind: Kind, r: dvui.Rect, n: usize, active: bool
     if (active) appMark(rs, 1, true) else opened(&bw, mine);
     const k = @min(1, @min(r.w, r.h) / 24);
     const p = hud.Pen.middle(rs).scaled(k);
-    const spots: [3]hud.Spot = switch (set.side) {
-        .right => .{ .{ 2, -5 }, .{ -3, 0 }, .{ 2, 5 } },
-        .left => .{ .{ -2, -5 }, .{ 3, 0 }, .{ -2, 5 } },
-        .bottom => .{ .{ -5, 2 }, .{ 0, -3 }, .{ 5, 2 } },
-        .top => .{ .{ -5, -2 }, .{ 0, 3 }, .{ 5, -2 } },
-    };
-    p.stroke(&spots, 2, if (plated) hud.plate_ink else hud.ink, false);
+    p.stroke(&hud.more(set.side), 2, if (plated) hud.plate_ink else hud.ink, false);
     if (bw.clicked()) {
         const was = mine and fold.?.pinned;
         closeMenus();
@@ -1100,7 +1094,7 @@ fn trayCell(it: *tray_mod.Item, i: usize, at: dvui.Rect, bi: usize, pos: ?f32) B
     bw.processEvents();
     opened(&bw, if (tray_menu) |m| m.bar == bi and m.item.eql(&it.address()) else false);
     if (trayIcon(it)) |ic| picked(ic, @min(@as(f32, @floatFromInt(set.tray_icon_size)), @min(at.w, at.h) - 2)) else {
-        dvui.labelNoFmt(@src(), firstChar(it.title.get()), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{} });
+        dvui.labelNoFmt(@src(), firstChar(it.title.get()), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .color_text = .{ .color = hud.ink } });
     }
     const y = pos orelse alongRect(bw.data().borderRectScale().r);
     const r: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = y, .id = bw.data().id };
@@ -1654,9 +1648,10 @@ fn arrangeButton(bi: usize, at: dvui.Rect) bool {
     bw.processEvents();
     opened(&bw, open);
     const rs = bw.data().contentRectScale();
-    const w = 18 * rs.s;
-    const h = 14 * rs.s;
-    picture(.{ .x = rs.r.x + (rs.r.w - w) / 2, .y = rs.r.y + (rs.r.h - h) / 2, .w = w, .h = h }, arrange_pictures[1][1], 2 * rs.s, hud.ink);
+    const k = rs.s * @min(1, @min(at.w, at.h) / 24);
+    const w = 18 * k;
+    const h = 14 * k;
+    picture(.{ .x = rs.r.x + (rs.r.w - w) / 2, .y = rs.r.y + (rs.r.h - h) / 2, .w = w, .h = h }, arrange_pictures[1][1], 2 * k, hud.ink);
     arrange_pos[bi] = alongRect(rs.r);
     if (bw.clicked()) {
         closeMenus();
@@ -1792,9 +1787,10 @@ fn bellButton(bi: usize, at: dvui.Rect) bool {
     bw.processEvents();
     opened(&bw, open);
     const r = bw.data().borderRectScale().r;
-    dvui.icon(@src(), "通知", dvui.entypo.bell, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .all(16) });
+    const k = @min(1, @min(at.w, at.h) / 24);
+    dvui.icon(@src(), "通知", dvui.entypo.bell, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .min_size_content = .all(16 * k), .color_text = .{ .color = hud.ink } });
     if (cc.unseen > 0) {
-        const d = 7 * bw.data().borderRectScale().s;
+        const d = 7 * k * bw.data().borderRectScale().s;
         (dvui.Rect.Physical{ .x = r.x + r.w * 0.5 + d * 0.6, .y = r.y + r.h * 0.5 - d * 1.4, .w = d, .h = d }).fill(.round(d / 2), .{ .color = .{ .color = dvui.themeGet().focus } });
     }
     history_pos[bi] = alongRect(r);

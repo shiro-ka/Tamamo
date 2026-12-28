@@ -205,7 +205,7 @@ fn picture(part: Part, rs: dvui.RectScale, u: f32, s: config.Settings) void {
         .launcher => if (!image("start-here-kde", "start-here", u / 2)) words("≡", u, look.ink),
         .apps => if (apps.len == 0 or !image(apps[0].icon, apps[0].id, u / 2)) words("A", u, look.ink),
         .tray => words("JA", u, look.accent),
-        .notes => look.icon(p, .notes, 20, look.ink),
+        .notes => dvui.icon(@src(), "通知", dvui.entypo.bell, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .min_size_content = .all(u / 3), .color_text = .{ .color = look.ink } }),
         .arrange => for ([_][4]f32{ .{ -9, -7, 10, 14 }, .{ 3, -7, 6, 6 }, .{ 3, 1, 6, 6 } }) |r| {
             p.fill(&.{ .{ r[0], r[1] }, .{ r[0], r[1] + r[3] }, .{ r[0] + r[2], r[1] + r[3] }, .{ r[0] + r[2], r[1] } }, look.ink);
         },
@@ -241,7 +241,8 @@ fn firstChar(text: []const u8) []const u8 {
     return text[0..@min(text.len, std.unicode.utf8ByteSequenceLength(text[0]) catch 1)];
 }
 
-fn appsIn(length: f32, u: f32, up: bool) void {
+fn appsIn(length: f32, u: f32, side: config.Side) void {
+    const up = side == .left or side == .right;
     const room: usize = @intFromFloat(@max(1, length + plates.slack));
     const all = apps.len <= room;
     const n = if (all) apps.len else room - 1;
@@ -251,7 +252,7 @@ fn appsIn(length: f32, u: f32, up: bool) void {
         defer box.deinit();
         if (i < n) {
             if (!image(apps[i].icon, apps[i].id, u / 2)) words(firstChar(apps[i].name), u, look.ink);
-        } else look.Pen.middle(box.data().contentRectScale()).scaled(u / 48).stroke(if (up) &.{ .{ 2, -5 }, .{ -3, 0 }, .{ 2, 5 } } else &.{ .{ -5, 2 }, .{ 0, -3 }, .{ 5, 2 } }, 2, look.ink, false);
+        } else look.Pen.middle(box.data().contentRectScale()).scaled(u / 48).stroke(&look.more(side), 2, look.ink, false);
     }
 }
 
@@ -296,9 +297,13 @@ fn drawStage(s: config.Settings, room: arrange.Room) void {
                 seen[seen_n] = .{ .r = hr.r, .plate = i, .item = j };
                 seen_n += 1;
             }
-            if (board.plate == i and board.item == j) hr.r.fill(.square, .{ .color = .{ .color = look.accent.opacity(0.16) } });
+            if (board.plate == i and board.item == j) {
+                const old = dvui.clip(hr.r);
+                defer dvui.clipSet(old);
+                pr.r.fill(.round(@min(u * 0.21 * scale, @min(pr.r.w, pr.r.h) / 2)), .{ .color = .{ .color = look.accent.opacity(0.16) } });
+            }
             if (it.part == .space) dashes(hr.r.insetAll(2 * scale), scale, look.off);
-            if (it.part == .apps) appsIn(in.length, u, up) else picture(it.part, hr, u, s);
+            if (it.part == .apps) appsIn(in.length, u, s.side) else picture(it.part, hr, u, s);
         }
         if (board.plate == i) {
             const out = pr.r.outsetAll(3 * scale);
@@ -422,8 +427,8 @@ pub fn frame(s: config.Settings) bool {
         const at = all.data().contentRectScale().rectFromPhysical(r);
         var ghost = dvui.overlay(@src(), .{ .rect = at, .background = true, .color_fill = .{ .color = look.bg }, .border = .all(1), .color_border = .{ .color = look.accent }, .corners = .all(8) });
         defer ghost.deinit();
-        const part = partOf(h.from) orelse .space;
-        if (part == .space) words("空き", 40, look.dim) else picture(part, ghost.data().contentRectScale(), 40, s);
+        const part = partOf(h.from);
+        if (part == null) words("パネル", 40, look.dim) else if (part == .space) words("空き", 40, look.dim) else picture(part.?, ghost.data().contentRectScale(), 40, s);
     };
     if (changed) {
         changed_once = true;

@@ -1031,7 +1031,7 @@ fn folderBox(l: Layout) void {
     }
     const font = dvui.themeGet().font_body.withSize(14);
     if (main.app_menu != null) return text(l, std.mem.sliceTo(&folder_name, 0), font, nameRect(l, f), true, hud.dim);
-    const te = dvui.textEntry(@src(), .{ .text = .{ .buffer = folder_name[0 .. folder_name.len - 1] } }, .{ .rect = nameRect(l, f), .margin = .{}, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 }, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.dim } });
+    const te = dvui.textEntry(@src(), .{ .text = .{ .buffer = folder_name[0 .. folder_name.len - 1] } }, .{ .rect = nameRect(l, f), .margin = .{}, .padding = .{ .x = @max(8, (nameRect(l, f).w - font.textSize(std.mem.sliceTo(&folder_name, 0)).w) / 2), .y = 3, .w = 4, .h = 3 }, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.dim } });
     te.deinit();
 }
 

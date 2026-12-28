@@ -55,7 +55,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
         read();
     } else if (dvui.frameTimeNS() - read_at > std.time.ns_per_s) read();
 
-    ui.heading("左下の名前", 1);
+    ui.heading("左下の名前", 0);
     var at: usize = @backingInt(saved.name);
     if (ui.choose("出す名前", 2, &name_labels, &at)) return write(null, @fromBackingInt(@intCast(at)));
 

@@ -119,6 +119,7 @@ const Slide = struct { from: f32, to: f32, t: f32 };
 
 fn slideTo(id: dvui.Id, name: []const u8, target: f32) f32 {
     var s = dvui.dataGet(null, id, name, Slide) orelse Slide{ .from = target, .to = target, .t = 1 };
+    if (look.still) s = .{ .from = target, .to = target, .t = 1 };
     const now = s.from + (s.to - s.from) * look.easeOut(s.t);
     if (s.to != target) s = .{ .from = now, .to = target, .t = 0 };
     if (s.t < 1) {
@@ -172,6 +173,10 @@ pub fn small(idx: usize) dvui.Options {
     return .{ .id_extra = idx, .gravity_y = 0.5, .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 }, .margin = .{ .x = theme.space.part, .w = theme.space.part } };
 }
 
+fn widthOf(text: []const u8) f32 {
+    return @ceil(dvui.themeGet().font_body.textSize(text).w);
+}
+
 pub fn slide(label: []const u8, idx: usize, comptime fmt: []const u8, value: *f32, min: f32, max: f32, step: f32) bool {
     var r = row(idx);
     defer r.deinit();
@@ -182,7 +187,9 @@ pub fn slide(label: []const u8, idx: usize, comptime fmt: []const u8, value: *f3
     const old = value.*;
     if (moved) value.* = std.math.clamp(@round((min + part * (max - min)) / step) * step, min, max);
     var buf: [48]u8 = undefined;
-    dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, fmt, .{value.*}) catch "", .{ .align_x = 1 }, .{ .gravity_y = 0.5, .padding = .{ .x = 14 }, .min_size_content = .{ .w = 74 } });
+    var wide: f32 = 74;
+    for ([_]f32{ min, max }) |v| wide = @max(wide, widthOf(std.fmt.bufPrint(&buf, fmt, .{v}) catch ""));
+    dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, fmt, .{value.*}) catch "", .{ .align_x = 1 }, .{ .gravity_y = 0.5, .padding = .{ .x = 14 }, .min_size_content = .{ .w = wide } });
     return value.* != old;
 }
 
@@ -198,7 +205,7 @@ pub fn notches(label: []const u8, idx: usize, stops: []const f32, value: f32, ra
     } else 1;
     var marks: [16]bool = undefined;
     for (stops, marks[0..stops.len]) |s, *m| m.* = s >= range[0] - 0.001 and s <= range[1] + 0.001;
-    const width = r.data().contentRect().w - 92 - 14 - 46;
+    const width = r.data().contentRect().w - @max(92, widthOf(label)) - 14 - 46;
     const moved = slider(@src(), &part, 1 / last, marks[0..stops.len], on, .{ .gravity_y = 0.5, .min_size_content = .{ .w = @max(80, width), .h = 24 } });
     var buf: [16]u8 = undefined;
     dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d}", .{value}) catch "", .{ .align_x = 1 }, .{ .gravity_y = 0.5, .padding = .{ .x = 10 }, .min_size_content = .{ .w = 36 } });

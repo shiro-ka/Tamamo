@@ -39,11 +39,14 @@ pub const Popup = struct {
     surf: layer.Surface,
     since: i128 = 0,
     leaving: bool = false,
+    away: f32 = 0,
+    from: f32 = 0,
     slide: [2]i32 = .{ 0, 0 },
 
     pub fn enter(self: *Popup, now: i128, slide: [2]i32) void {
         self.since = now;
         self.slide = slide;
+        self.away = 1;
         self.surf.fade(0);
         self.surf.shift(slide[0], slide[1]);
         self.surf.commit();
@@ -52,6 +55,7 @@ pub const Popup = struct {
     pub fn leave(self: *Popup, now: i128) void {
         self.since = now;
         self.leaving = true;
+        self.from = self.away;
         self.surf.letClicksThrough();
         self.surf.releaseKeyboard();
     }
@@ -61,10 +65,10 @@ pub const Popup = struct {
         const whole = @as(f32, @floatFromInt(@max(1, ms))) * std.time.ns_per_ms;
         const part = @min(1, @as(f32, @floatFromInt(now - self.since)) / whole);
         const rest = (1 - part) * (1 - part) * (1 - part);
-        const away = if (self.leaving) 1 - rest else rest;
-        const reach: f32 = if (self.leaving) 0.5 else 1;
-        self.surf.fade(1 - away);
-        self.surf.shift(moved(self.slide[0], away * reach), moved(self.slide[1], away * reach));
+        const far = if (self.leaving) self.from + (@max(0.5, self.from) - self.from) * (1 - rest) else rest;
+        self.away = if (self.leaving) self.from + (1 - self.from) * (1 - rest) else rest;
+        self.surf.fade(1 - self.away);
+        self.surf.shift(moved(self.slide[0], far), moved(self.slide[1], far));
         self.surf.commit();
         if (part < 1) return true;
         self.since = 0;
@@ -79,6 +83,8 @@ pub const Popup = struct {
         const self = gpa.create(Popup) catch return null;
         self.since = 0;
         self.leaving = false;
+        self.away = 0;
+        self.from = 0;
         self.slide = .{ 0, 0 };
         self.window = makeWindow(opts.width, opts.height, opts.namespace, transparent) orelse {
             gpa.destroy(self);

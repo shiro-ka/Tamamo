@@ -1,6 +1,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
-const tamamo_theme = @import("tamamo_theme");
+const hud = @import("tamamo_look");
 const config = @import("tamamo_panel");
 
 const Tm = extern struct {
@@ -38,9 +38,8 @@ fn fitted(font: dvui.Font, room: f32) dvui.Font {
     return f;
 }
 
-fn put(text: []const u8, idx: usize, font: dvui.Font, color: ?dvui.Color, vertical: bool, drop: f32) void {
-    var o: dvui.Options = .{ .id_extra = idx, .font = font, .padding = .{} };
-    if (color) |v| o.color_text = .{ .color = v };
+fn put(text: []const u8, idx: usize, font: dvui.Font, color: dvui.Color, vertical: bool, drop: f32) void {
+    var o: dvui.Options = .{ .id_extra = idx, .font = font, .padding = .{}, .color_text = .{ .color = color } };
     if (vertical) {
         o.gravity_x = 0.5;
     } else {
@@ -72,7 +71,7 @@ pub fn show(set: config.Settings, id: dvui.Id) void {
     const room: f32 = @as(f32, @floatFromInt(set.size)) - 8;
     const big = if (vertical and set.clock_way == .line) fitted(full, room) else full;
     const small = full.withSize(@max(7, full.size * 0.7));
-    const note = tamamo_theme.current.text_note;
+    const note = hud.dim;
 
     var box = dvui.box(@src(), .{ .dir = if (vertical) .vertical else .horizontal }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
     defer box.deinit();
@@ -80,9 +79,9 @@ pub fn show(set: config.Settings, id: dvui.Id) void {
     const drop = if (vertical) 0 else (big.textHeight() - small.textHeight()) * 0.6;
     if (half) |t| if (vertical and set.clock_mark == .above) put(t, 1, small, note, true, 0);
     if (vertical and set.clock_way == .stack) {
-        put(h, 0, big, null, true, 0);
-        put(m, 2, big, null, true, 0);
-    } else put(line, 0, big, null, vertical, 0);
+        put(h, 0, big, hud.ink, true, 0);
+        put(m, 2, big, hud.ink, true, 0);
+    } else put(line, 0, big, hud.ink, vertical, 0);
     if (half) |t| if (!vertical or set.clock_mark == .below) put(t, 3, small, note, vertical, drop);
     if (set.clock_date != .none) put(date, 4, small, note, vertical, drop);
     if (set.clock_date == .weekday) put(days[@intCast(tm.wday)], 5, small, note, vertical, drop);
@@ -97,7 +96,7 @@ pub fn showDate(set: config.Settings, id: dvui.Id) void {
     const date = std.fmt.bufPrint(&buf, "{d}/{d}", .{ @as(u32, @intCast(tm.mon + 1)), @as(u32, @intCast(tm.mday)) }) catch return;
     const full = dvui.themeGet().font_body.withSize(@floatFromInt(std.math.clamp(set.clock_size, 6, 64)));
     const room: f32 = @as(f32, @floatFromInt(set.size)) - 8;
-    dvui.labelNoFmt(@src(), date, .{}, .{ .font = if (set.vertical()) fitted(full, room) else full, .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{} });
+    dvui.labelNoFmt(@src(), date, .{}, .{ .font = if (set.vertical()) fitted(full, room) else full, .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .color_text = .{ .color = hud.ink } });
 }
 
 test "hour" {
