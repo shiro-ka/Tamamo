@@ -191,7 +191,7 @@ var menu: ?Menu = null;
 var fold: ?Fold = null;
 var order: Order = undefined;
 var windows: *layer.Windows = undefined;
-var grab: ?struct { key: Key, bar: usize, at: [2]f32, active: bool = false } = null;
+var grab: ?struct { key: Key, bar: usize, at: [2]f32, active: bool = false, in_fold: bool } = null;
 var launcher: ?usize = null;
 var power_view = false;
 var apps_stamp: u64 = 0;
@@ -475,7 +475,7 @@ fn appCell(g: *const Group, r: dvui.Rect, bi: usize, origin: [2]f32) ButtonResul
             e.handle(@src(), bw.data());
             right = true;
         } else if (m.action == .press and m.button.pointer()) {
-            grab = .{ .key = .of(g.key()), .bar = bi, .at = onScreen(m.p, origin) };
+            grab = .{ .key = .of(g.key()), .bar = bi, .at = onScreen(m.p, origin), .in_fold = dvui.currentWindow() != &bars[bi].p.win };
         } else if (m.action == .release and m.button.pointer()) grab = null;
     }
     bw.processEvents();
@@ -543,16 +543,18 @@ fn dragTo(bi: usize, at: [2]f32) void {
     const from = for (groups, 0..) |*g, i| {
         if (grab.?.key.eql(g.key())) break i;
     } else return;
+    const shown_n = @min(b.apps_n, groups.len);
+    const folded = b.apps_folded and groups.len > shown_n;
     const u = unit();
     var to: ?usize = null;
-    if (fold) |f| if (f.kind == .apps and f.bar == bi and b.apps_folded) {
-        const spot = foldSpot(f, groups.len - b.apps_n);
+    if (fold) |f| if (f.kind == .apps and f.bar == bi and folded) {
+        const spot = foldSpot(f, groups.len - shown_n);
         const x = at[0] - spot.r.x - fold_pad;
         const y = at[1] - spot.r.y - fold_pad;
         if (x >= 0 and y >= 0 and x < spot.r.w - 2 * fold_pad and y < spot.r.h - 2 * fold_pad) {
             const c2: usize = @intFromFloat(x / spot.pitch);
             const r2: usize = @intFromFloat(y / spot.pitch);
-            to = @min(b.apps_n + r2 * spot.cols + @min(c2, spot.cols - 1), groups.len - 1);
+            to = @min(shown_n + r2 * spot.cols + @min(c2, spot.cols - 1), groups.len - 1);
         }
     };
     const o = barOrigin(bi);
@@ -560,10 +562,10 @@ fn dragTo(bi: usize, at: [2]f32) void {
     const along = (if (set.vertical()) at[1] - o[1] else at[0] - o[0]) - b.apps_at;
     if (to == null and cross > -u / 4 and cross < u * 1.25 and along > -u) {
         const k: usize = @intFromFloat(@max(0, along) / u);
-        if (k < b.apps_n) to = k else if (b.apps_folded) {
-            if (k == b.apps_n) {
-                if (fold == null) fold = .{ .bar = bi, .kind = .apps, .y = b.apps_at + (@as(f32, @floatFromInt(k)) + 0.5) * u + @as(f32, @floatFromInt(set.float)), .n = groups.len - b.apps_n, .pinned = false };
-                to = @max(from, b.apps_n);
+        if (k < shown_n) to = k else if (folded) {
+            if (k == shown_n) {
+                if (fold == null) fold = .{ .bar = bi, .kind = .apps, .y = b.apps_at + (@as(f32, @floatFromInt(k)) + 0.5) * u + @as(f32, @floatFromInt(set.float)), .n = groups.len - shown_n, .pinned = false };
+                to = @max(from, shown_n);
             }
         } else if (along < u * @as(f32, @floatFromInt(groups.len + 1))) to = groups.len - 1;
     }
@@ -1236,6 +1238,9 @@ fn syncPopup(shell: *layer.Shell) void {
     popup_soft = motion_ms > 0 and shell.fades != null and std.meta.activeTag(want) != std.meta.activeTag(shown) and want != .ring;
     if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else drop(p);
     popup_win = null;
+    if (shown == .fold) if (grab) |g| if (g.in_fold) {
+        grab = null;
+    };
     const had_shots = shown == .tooltip and shown.tooltip.shot_n > 0;
     shown = want;
     tip_inside = false;
@@ -2427,11 +2432,7 @@ fn openBarMenu(wins: *layer.Windows) void {
     var buf: [64]Group = undefined;
     for (buildGroups(wins, bi, &buf)) |*g| for (g.wins[0..g.n]) |w| if (w.id == m.id) {
         const o, const output = displayAt(m.x, m.y) orelse .{ bars[bi].bounds, bars[bi].output };
-        launcher = null;
-        tray_menu = null;
-        history = null;
-        arranging = null;
-        clip_bar = null;
+        closeMenus();
         menu = .{ .bar = bi, .key = .of(g.key()), .y = 0, .at = .{ @floatFromInt(m.x - o.x), @floatFromInt(m.y - o.y) }, .one = m.id, .output = output };
         return;
     };
@@ -2449,21 +2450,13 @@ fn answer(wins: *layer.Windows) void {
     wins.ask_waiting = false;
     if (wins.ask.kind == .clipboard) {
         const shown_now = clip_bar != null;
-        menu = null;
-        tray_menu = null;
-        history = null;
-        arranging = null;
-        launcher = null;
+        closeMenus();
         if (clips != null and clip_set.on) clip_bar = if (shown_now) null else barAt(wins.ask.x, wins.ask.y);
         return;
     }
-    clip_bar = null;
     const wants_power = wins.ask.kind == .power;
     const open = launcher != null and power_view == wants_power;
-    menu = null;
-    tray_menu = null;
-    history = null;
-    arranging = null;
+    closeMenus();
     openPower(wants_power);
     launcher = if (open) null else barAt(wins.ask.x, wins.ask.y);
 }
@@ -3242,7 +3235,8 @@ pub fn main(init: std.process.Init) !void {
             wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(rest, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32)))));
         }
 
-        if (fold) |f| if (!f.pinned and f.left != 0 and !tip_inside) {
+        const dragging = if (grab) |g| g.active else false;
+        if (fold) |f| if (!f.pinned and !dragging and f.left != 0 and !tip_inside) {
             const rest = tip_grace_ns - (nowNs() - f.left);
             wait = @min(wait, @as(u32, @intCast(std.math.clamp(@divTrunc(rest, std.time.ns_per_us) + 1000, 0, std.math.maxInt(u32)))));
         };
