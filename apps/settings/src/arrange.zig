@@ -96,11 +96,19 @@ pub const Board = struct {
         return false;
     }
 
+    pub fn fit(self: *Board, room: Room) void {
+        for (self.list[0..self.n]) |*p| {
+            if (p.blank() or p.fill or p.length >= inner(p, room) - plates.slack) continue;
+            p.length = plates.fits(inner(p, room));
+        }
+    }
+
     fn settle(self: *Board, before: *const Board, room: Room) bool {
         if (self.chosen()) |p| if (!p.blank() and !p.fill and p.length < inner(p, room) - plates.slack) {
             p.length = plates.fits(inner(p, room));
         };
-        if (!self.over(room) or before.over(room)) return true;
+        if (!self.over(room)) return true;
+        if (before.over(room) and self.spare(room) >= before.spare(room) - plates.slack) return true;
         self.* = before.*;
         return false;
     }
@@ -320,6 +328,31 @@ test "taking apart and putting together" {
     try t.expect(b.list[1].blank() and b.list[1].fill);
     try t.expect(b.drop(.{ .plate = 0 }, .out, sample));
     try t.expect(!b.has(.clock));
+}
+
+test "a longer clock does not open the way past the edge" {
+    var b = started(sample);
+    b.plate = 1;
+    b.item = 0;
+    try t.expect(b.fillPlate(sample));
+    try t.expect(b.fillItem(sample));
+    var wide = sample;
+    wide.least.of.set(.clock, 1.5);
+    b.fit(wide);
+    try t.expectEqual(2, b.list[4].length);
+    while (b.itemRange(wide)[1] > b.chosenItem().?.length) try t.expect(b.setItem(b.itemRange(wide)[1], wide));
+    try t.expect(b.spare(wide) >= -0.01);
+    var small = wide;
+    small.total = 7;
+    b.fit(small);
+    const left = b.spare(small);
+    try t.expect(left < 0);
+    try t.expect(!b.setItem(10, small));
+    try t.expect(!b.drop(.{ .chip = .date }, .{ .at = 0 }, small));
+    try t.expectEqual(left, b.spare(small));
+    try t.expect(b.setItem(1, small));
+    try t.expect(b.setPlate(1, small));
+    try t.expect(b.spare(small) > left);
 }
 
 test "any order of moves keeps everything on the screen" {

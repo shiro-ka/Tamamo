@@ -2243,7 +2243,7 @@ fn runOp(s: *Seat) !void {
         const y = op.from[1] + op.dy;
         const over = outputAt(x, y);
         const near = op.bar and @max(@abs(op.dx), @abs(op.dy)) < carry_least;
-        const how = if (near and !(w.space.tiles.alone(w) and y <= w.space.tiles.whole.y + 1)) null else if (over) |o| landing(w, o, x, y) else null;
+        const how = if (near and !(w.space.tiles.alone(w) and op.dy <= -4 and y <= w.space.tiles.whole.y + 1)) null else if (over) |o| landing(w, o, x, y) else null;
         if (!op.released) {
             if (how) |h| ahead = foresee(w, over.?, h) catch null;
         } else {
@@ -2329,7 +2329,10 @@ fn landing(w: *Window, o: *Output, x: i32, y: i32) ?Landing {
         if (s.tiles.edgeAt(x, y, edge_reach, w)) |d| return .{ .edge = d };
         if (s.tiles.gapAt(x, y, gap, edge_reach)) |e| return e.landing(w);
     }
-    const near = target orelse return if (s == w.space and s.tiles.half == null) null else .{ .near = s.lastTile() };
+    const near = target orelse {
+        if (s.tiling) if (s.tiles.half) |side| if (!s.tiles.alone(w)) return .{ .edge = side.opposite() };
+        return if (s == w.space and s.tiles.half == null) null else .{ .near = s.lastTile() };
+    };
     if (near == w) return null;
     if (!on_tabs) if (dropSide(near.rect, x, y)) |d| return .{ .beside = .{ .target = near, .side = d } };
     if (n == s.tiles.find(w)) return null;

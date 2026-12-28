@@ -177,9 +177,13 @@ pub const Matcher = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     home: []const u8,
-    cache: std.StringHashMapUnmanaged(?Pin) = .empty,
+    cache: std.StringHashMapUnmanaged(Hit) = .empty,
+    round: u32 = 0,
+    due: bool = true,
     known: []const Pin = &.{},
     stamp: ?u64 = null,
+
+    const Hit = struct { pin: ?Pin, round: u32 };
 
     pub fn matches(self: *Matcher, pin: Pin, app_id: []const u8) bool {
         if (pin.matches(app_id)) return true;
@@ -190,22 +194,27 @@ pub const Matcher = struct {
     pub fn lookup(self: *Matcher, app_id: []const u8) ?Pin {
         if (app_id.len == 0) return null;
         if (self.cache.getPtr(app_id)) |hit| {
-            if (hit.* == null and self.renew()) hit.* = self.seek(app_id);
-            return hit.*;
+            if (hit.pin != null) return hit.pin;
+            self.check();
+            if (hit.round != self.round) hit.* = .{ .pin = self.seek(app_id), .round = self.round };
+            return hit.pin;
         }
-        _ = self.renew();
+        self.due = true;
+        self.check();
         const found = self.seek(app_id);
         const key = self.gpa.dupe(u8, app_id) catch return found;
-        self.cache.put(self.gpa, key, found) catch self.gpa.free(key);
+        self.cache.put(self.gpa, key, .{ .pin = found, .round = self.round }) catch self.gpa.free(key);
         return found;
     }
 
-    fn renew(self: *Matcher) bool {
+    fn check(self: *Matcher) void {
+        if (!self.due) return;
+        self.due = false;
         const now = appsStamp(self.home);
-        if (self.stamp == now) return false;
+        if (self.stamp == now) return;
         self.stamp = now;
         self.known = listApps(self.gpa, self.io, self.home);
-        return true;
+        self.round +%= 1;
     }
 
     fn seek(self: *Matcher, app_id: []const u8) ?Pin {

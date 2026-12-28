@@ -2,6 +2,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
 const config = @import("tamamo_panel");
+const shared = @import("tamamo_config");
+const run = @import("run.zig");
 const look = @import("tamamo_look");
 const ui = @import("ui.zig");
 const board = @import("board.zig");
@@ -9,6 +11,7 @@ const board = @import("board.zig");
 var gpa: std.mem.Allocator = undefined;
 var ready = false;
 var s: config.Settings = .{};
+var base: config.Loaded = undefined;
 
 var size: f32 = 0;
 var icon_size: f32 = 0;
@@ -119,26 +122,35 @@ fn toSettings() config.Settings {
 fn save() void {
     var current = config.load(gpa, dvui.io);
     defer current.deinit();
-    var next = toSettings();
-    next.pins = current.settings.pins;
-    board.follow(gpa, current.settings);
-    config.save(gpa, dvui.io, next) catch {};
+    const theirs = current.settings;
+    var mine = toSettings();
+    mine.pins = base.settings.pins;
+    const next = shared.merge(config.Settings, base.settings, mine, theirs);
+    const moved = !shared.same(config.Settings, base.settings, theirs);
+    board.follow(gpa, theirs);
+    config.save(gpa, dvui.io, next) catch return run.say("設定を保存できませんでした");
+    if (moved) take(next) catch {};
+    base.deinit();
+    base = config.load(gpa, dvui.io);
+}
+
+fn take(from: config.Settings) !void {
+    s = from;
+    board.open(gpa, from);
+    s.pins = null;
+    s.panels = null;
+    s.background = null;
+    s.accent = null;
+    if (from.background) |b| s.background = try gpa.dupe(u8, b);
+    if (from.accent) |a| s.accent = try gpa.dupe(u8, a);
+    fromSettings();
 }
 
 fn load(allocator: std.mem.Allocator) !void {
     if (ready) return;
     gpa = allocator;
-    var loaded = config.load(gpa, dvui.io);
-    defer loaded.deinit();
-    s = loaded.settings;
-    board.open(gpa, loaded.settings);
-    s.pins = null;
-    s.panels = null;
-    s.background = null;
-    s.accent = null;
-    if (loaded.settings.background) |b| s.background = try gpa.dupe(u8, b);
-    if (loaded.settings.accent) |a| s.accent = try gpa.dupe(u8, a);
-    fromSettings();
+    base = config.load(gpa, dvui.io);
+    try take(base.settings);
     ready = true;
 }
 
