@@ -13,11 +13,12 @@ rpm -i river-*.src.rpm
 
 top=$(rpm --eval '%{_topdir}')
 spec=$top/SPECS/river.spec
-cp "$here/toplevel-handle.patch" "$top/SOURCES/"
+cp "$here/toplevel-handle.patch" "$here/still-window.patch" "$top/SOURCES/"
 last=$(grep -nE '^(Source|Patch)[0-9]*:' "$spec" | tail -1 | cut -d: -f1)
-sed -i "${last}a Patch50: toplevel-handle.patch" "$spec"
-sed -i '/^%setup/a %patch -P 50 -p1\ngrep -q "assert(window.foreign_toplevel_handle == null)" river/Window.zig' "$spec"
+sed -i "${last}a Patch50: toplevel-handle.patch\nPatch51: still-window.patch" "$spec"
+sed -i '/^%setup/a %patch -P 50 -p1\n%patch -P 51 -p1\ngrep -q "assert(window.foreign_toplevel_handle == null)" river/Window.zig\ngrep -q "if (!still)" river/Window.zig' "$spec"
 grep -q '^%patch -P 50' "$spec"
+grep -q '^%patch -P 51' "$spec"
 sed -i -E 's/^(Release:.*)$/\1.tamamo/' "$spec"
 
 dnf -y builddep "$spec"

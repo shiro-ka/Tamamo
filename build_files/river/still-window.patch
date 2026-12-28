@@ -1,0 +1,54 @@
+--- a/river/Window.zig
++++ b/river/Window.zig
+@@ -944,7 +944,7 @@
+     };
+ }
+ 
+-pub fn renderFinish(window: *Window) void {
++pub fn renderFinish(window: *Window, reorder: bool) void {
+     const requested = &window.rendering_requested;
+ 
+     // Disable the scene nodes to avoid temporary, intermediate wlroots scene
+@@ -952,8 +952,18 @@
+     // scale events for a temporary state that will never be rendered.
+     //
+     // TODO(wlroots) provide a way to batch changes to the scene graph.
+-    window.tree.node.setEnabled(false);
+-    window.popup_tree.node.setEnabled(false);
++    const still = !reorder and
++        window.wm_requested.fullscreen == null and
++        window.tree.node.enabled and
++        !requested.hidden and
++        window.box.x == requested.x and
++        window.box.y == requested.y and
++        window.box.width == window.rendering_sent.width and
++        window.box.height == window.rendering_sent.height;
++    if (!still) {
++        window.tree.node.setEnabled(false);
++        window.popup_tree.node.setEnabled(false);
++    }
+ 
+     window.box.width = window.rendering_sent.width;
+     window.box.height = window.rendering_sent.height;
+--- a/river/WindowManager.zig
++++ b/river/WindowManager.zig
+@@ -494,7 +494,7 @@
+         while (it.next()) |node| {
+             switch (node.get()) {
+                 .window => |window| {
+-                    window.renderFinish();
++                    window.renderFinish(reorder);
+                     if (!reorder) continue;
+                     window.popup_tree.node.reparent(server.scene.layers.popups);
+                     if (renderedFullscreen(window)) {
+--- a/river/XdgToplevel.zig
++++ b/river/XdgToplevel.zig
+@@ -349,7 +349,7 @@
+                 old_geometry.y != toplevel.geometry.y)
+             {
+                 // We need to update the surface clip box to reflect the geometry change.
+-                window.renderFinish();
++                window.renderFinish(true);
+             }
+         },
+         // If the client has not yet acked our configure, we need to send a
