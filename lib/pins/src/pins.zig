@@ -102,8 +102,13 @@ pub fn resolve(gpa: std.mem.Allocator, io: std.Io, home: []const u8, id: []const
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     for (entry.folders) |folder| {
         const path = entry.pathOf(&path_buf, home, folder, id) orelse continue;
+        if ((std.Io.Dir.cwd().statFile(io, path, .{}) catch continue).kind != .file) continue;
         const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 16)) catch continue;
         const e = entry.parse(bytes, .current());
+        if (std.mem.eql(u8, folder, entry.steam) and !entry.isSteamGame(e.exec)) {
+            gpa.free(bytes);
+            continue;
+        }
         return .{
             .id = gpa.dupe(u8, id) catch return null,
             .path = gpa.dupe(u8, path) catch return null,

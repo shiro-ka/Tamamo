@@ -89,8 +89,10 @@ fn loadPango() ?*const Pango {
 pub fn step(text: []const u8) struct { usize, u32 } {
     const n = clusters.length(text);
     if (n > 0) if (idOf(text[0..n])) |id| return .{ n, id };
-    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch unreachable;
-    return .{ len, std.unicode.utf8Decode(text[0..len]) catch unreachable };
+    const broken = .{ 1, std.unicode.replacement_character };
+    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return broken;
+    if (len > text.len) return broken;
+    return .{ len, std.unicode.utf8Decode(text[0..len]) catch return broken };
 }
 
 fn idOf(text: []const u8) ?u32 {

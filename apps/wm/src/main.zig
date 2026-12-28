@@ -829,8 +829,8 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
         },
         .parent => |p| adopt(w, p.parent),
         .decoration_hint => |h| w.hint = h.hint,
-        .pointer_move_requested => |e| if (seatOf(e.seat)) |s| pressHead(s, w),
-        .show_window_menu_requested => if (seats.items.len > 0) askMenu(seats.items[0], w),
+        .pointer_move_requested => |e| if (seatOf(e.seat)) |s| pressHead(s, w, s.pointer),
+        .show_window_menu_requested => |e| askMenu(w, w.top[0] + e.x, w.top[1] + e.y),
         .pointer_resize_requested => |e| if (seatOf(e.seat)) |s| startOp(s, w, .resize),
         .maximize_requested => w.maximized = w.maximized or mayMaximize(w),
         .unmaximize_requested => w.maximized = false,
@@ -1728,6 +1728,7 @@ fn onSeat(_: *river.SeatV1, event: river.SeatV1.Event, s: *Seat) void {
         .op_delta => |d| if (s.op) |*op| {
             op.dx = d.dx;
             op.dy = d.dy;
+            if (@abs(d.dx) >= 4 or @abs(d.dy) >= 4) s.bar_tap = .{};
         },
         .op_release => if (s.op) |*op| {
             op.released = true;
@@ -1785,7 +1786,7 @@ fn onMouse(_: *wl.Pointer, event: wl.Pointer.Event, s: *Seat) void {
         },
         .button => |e| {
             if (e.button == btn_right) {
-                if (e.state == .pressed) if (s.on_bar) |w| askMenu(s, w);
+                if (e.state == .pressed) if (s.on_bar) |w| askMenu(w, w.top[0] + s.bar_x, w.top[1] - w.barHeight() + s.bar_y);
                 return;
             }
             if (e.button != btn_left) return;
@@ -1820,14 +1821,14 @@ fn pressBar(s: *Seat, w: *Window) void {
     s.bar_down = barButton(s, w);
     s.bar_from = w.id;
     if (s.bar_down != null) return;
-    pressHead(s, w);
+    pressHead(s, w, .{ s.bar_x, s.bar_y });
 }
 
-fn pressHead(s: *Seat, w: *Window) void {
+fn pressHead(s: *Seat, w: *Window, at: [2]i32) void {
     const now = nowNs();
-    const still = @abs(s.pointer[0] - s.bar_tap.x) < 4 and @abs(s.pointer[1] - s.bar_tap.y) < 4;
+    const still = @abs(at[0] - s.bar_tap.x) < 4 and @abs(at[1] - s.bar_tap.y) < 4;
     const twice = s.bar_tap.id == w.id and still and now - s.bar_tap.at < 400 * std.time.ns_per_ms;
-    s.bar_tap = if (twice) .{} else .{ .id = w.id, .at = now, .x = s.pointer[0], .y = s.pointer[1] };
+    s.bar_tap = if (twice) .{} else .{ .id = w.id, .at = now, .x = at[0], .y = at[1] };
     if (twice) {
         if (canMaximize(w)) w.maximized = !w.maximized;
         return;
@@ -1854,10 +1855,10 @@ fn canMaximize(w: *const Window) bool {
     return !w.fixed and w.parent == null;
 }
 
-fn askMenu(s: *Seat, w: *Window) void {
+fn askMenu(w: *const Window, x: i32, y: i32) void {
     if (locked) return;
     menu_seq +%= 1;
-    menu_for = .{ w.id, @intCast(s.pointer[0]), @intCast(s.pointer[1]) };
+    menu_for = .{ w.id, @intCast(x), @intCast(y) };
     publish() catch |err| std.log.err("publish: {}", .{err});
 }
 
@@ -3007,6 +3008,7 @@ fn glide(o: *Output, w: *Window) Rect {
             r.y += op.dy;
             w.goal = .{};
             w.since = 0;
+            w.rising = false;
             w.at = r;
             w.at_on = o;
             return r;
@@ -3018,7 +3020,10 @@ fn glide(o: *Output, w: *Window) Rect {
         w.from = w.at orelse r;
         w.since = if (may) now else 0;
     }
-    if (!may) w.since = 0;
+    if (!may) {
+        w.since = 0;
+        w.rising = false;
+    }
     if (w.since != 0) {
         const part = @as(f32, @floatFromInt(now - w.since)) / (@as(f32, @floatFromInt(glide_ms)) * std.time.ns_per_ms);
         if (part >= 1) {

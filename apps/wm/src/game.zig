@@ -3,6 +3,7 @@ const std = @import("std");
 const launchers = [_][]const u8{ "steam", "steamwebhelper", "com.valvesoftware.Steam" };
 
 pub fn slurp(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8) ?[]u8 {
+    if ((dir.statFile(io, path, .{}) catch return null).kind != .file) return null;
     const f = dir.openFile(io, path, .{}) catch return null;
     defer f.close(io);
     var all: std.ArrayList(u8) = .empty;

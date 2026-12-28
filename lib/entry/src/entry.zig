@@ -1,6 +1,22 @@
 const std = @import("std");
 
-pub const folders = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications", ".var/app/com.valvesoftware.Steam/.local/share/applications" };
+pub const steam = ".var/app/com.valvesoftware.Steam/.local/share/applications";
+pub const folders = [_][]const u8{ ".local/share/applications", ".local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/share/applications", steam };
+
+pub fn isSteamGame(exec: []const u8) bool {
+    const number = for ([_][]const u8{ "steam steam://rungameid/", "flatpak run com.valvesoftware.Steam steam://rungameid/" }) |head| {
+        if (std.mem.startsWith(u8, exec, head)) break exec[head.len..];
+    } else return false;
+    for (number) |x| if (!std.ascii.isDigit(x)) return false;
+    return number.len > 0;
+}
+
+test "only Steam's own shortcuts are taken from its folder" {
+    try std.testing.expect(isSteamGame("steam steam://rungameid/1234"));
+    try std.testing.expect(!isSteamGame("steam steam://rungameid/1234; rm x"));
+    try std.testing.expect(!isSteamGame("steam steam://rungameid/"));
+    try std.testing.expect(!isSteamGame("sh -c 'x'"));
+}
 
 pub const Entry = struct {
     name: []const u8 = "",
