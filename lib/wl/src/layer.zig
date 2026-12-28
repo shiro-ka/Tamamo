@@ -435,6 +435,15 @@ pub const Surface = struct {
         self.commit();
     }
 
+    pub fn reshape(self: *Surface, opts: SurfaceOptions) void {
+        self.margin = opts.margin;
+        self.request(1, &.{.{ .u = opts.anchor }});
+        self.request(2, &.{.{ .i = opts.exclusive }});
+        self.request(0, &.{ .{ .u = opts.width }, .{ .u = opts.height } });
+        self.shift(0, 0);
+        self.commit();
+    }
+
     pub fn releaseKeyboard(self: *Surface) void {
         self.request(4, &.{.{ .u = 0 }});
         self.commit();

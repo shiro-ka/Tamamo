@@ -2926,32 +2926,49 @@ fn createBars(shell: *layer.Shell) void {
     const ids = c.SDL_GetDisplays(&count) orelse return;
     defer c.SDL_free(ids);
     const primary = c.SDL_GetPrimaryDisplay();
-    const A = layer.Anchor;
-    const anchor: u32 = switch (set.side) {
-        .right => A.top | A.bottom | A.right,
-        .left => A.top | A.bottom | A.left,
-        .top => A.left | A.right | A.top,
-        .bottom => A.left | A.right | A.bottom,
-    };
-    const f: i32 = set.float;
     for (ids[0..@intCast(count)]) |id| {
         if (bar_n == max_bars) break;
         if (set.screens == .primary and id != primary) continue;
         var r: c.SDL_Rect = undefined;
         if (!c.SDL_GetDisplayBounds(id, &r)) continue;
         const output = c.SDL_GetPointerProperty(c.SDL_GetDisplayProperties(id), c.SDL_PROP_DISPLAY_WAYLAND_WL_OUTPUT_POINTER, null) orelse continue;
-        const p = popup.Popup.create(gpa, io, shell, .{
-            .layer = .top,
-            .namespace = "tamamo-panel",
-            .output = output,
-            .anchor = anchor,
-            .exclusive = set.size,
-            .width = if (set.vertical()) set.size else 0,
-            .height = if (set.vertical()) 0 else set.size,
-            .margin = .{ f, f, f, f },
-        }, &wakeLoop, true, bar_n) orelse continue;
+        const p = popup.Popup.create(gpa, io, shell, barShape(output), &wakeLoop, true, bar_n) orelse continue;
         bars[bar_n] = .{ .p = p, .display = id, .bounds = r, .output = output };
         bar_n += 1;
+    }
+}
+
+fn barShape(output: ?*anyopaque) layer.SurfaceOptions {
+    const A = layer.Anchor;
+    const f: i32 = set.float;
+    return .{
+        .layer = .top,
+        .namespace = "tamamo-panel",
+        .output = output,
+        .anchor = switch (set.side) {
+            .right => A.top | A.bottom | A.right,
+            .left => A.top | A.bottom | A.left,
+            .top => A.left | A.right | A.top,
+            .bottom => A.left | A.right | A.bottom,
+        },
+        .exclusive = set.size,
+        .width = if (set.vertical()) set.size else 0,
+        .height = if (set.vertical()) 0 else set.size,
+        .margin = .{ f, f, f, f },
+    };
+}
+
+fn reshapeBars() void {
+    closeMenus();
+    if (notes_win) |p| p.destroy(gpa);
+    notes_win = null;
+    cards_dirty = true;
+    grab = null;
+    for (bars[0..bar_n]) |*b| {
+        b.p.surf.reshape(barShape(b.output));
+        b.tip = null;
+        b.region_n = std.math.maxInt(usize);
+        dvui.refresh(&b.p.win, @src(), null);
     }
 }
 
@@ -3086,6 +3103,7 @@ pub fn main(init: std.process.Init) !void {
             loadWidgets();
             const next = config.load(gpa, io);
             const same = config.sameLook(gpa, set, next.settings);
+            const moved = next.settings.screens != set.screens;
             gpa.free(pinned);
             pinned = pins.load(gpa, io, home, next.settings.pins);
             if (loaded) |*old| old.deinit();
@@ -3097,10 +3115,11 @@ pub fn main(init: std.process.Init) !void {
                 power_icon = null;
                 cards_gen -%= 1;
             }
-            if (!same or dressed) {
+            if (moved or dressed) {
                 rebuild = true;
                 continue;
             }
+            if (!same) reshapeBars();
             for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
         };
         if (syncTray()) {
@@ -3110,6 +3129,7 @@ pub fn main(init: std.process.Init) !void {
         var wait: u32 = std.math.maxInt(u32);
         held_seen = false;
         for (bars[0..bar_n], 0..) |*b, bi| {
+            if (b.p.surf.ack()) |size| _ = c.SDL_SetWindowSize(b.p.window, @intCast(size[0]), @intCast(size[1]));
             try b.p.win.begin(nstime);
             for (events[0..n]) |*e| {
                 const target = c.SDL_GetWindowFromEvent(e);
