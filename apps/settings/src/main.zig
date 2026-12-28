@@ -124,12 +124,17 @@ fn hitTest(_: ?*sdl.SDL_Window, at: [*c]const sdl.SDL_Point, _: ?*anyopaque) cal
     return if (y < grip.h and x < grip.w - grip.buttons) sdl.SDL_HITTEST_DRAGGABLE else sdl.SDL_HITTEST_NORMAL;
 }
 
+fn covered() bool {
+    for (dvui.currentWindow().subwindows.stack.items[1..]) |w| if (w.used) return true;
+    return false;
+}
+
 fn measure() void {
     var w: c_int = 0;
     var h: c_int = 0;
     _ = sdl.SDL_GetWindowSize(dvui.currentWindow().backend.impl.window, &w, &h);
     const k = @as(f32, @floatFromInt(w)) / @max(1, dvui.windowRect().w);
-    grip = .{ .w = @floatFromInt(w), .h = head_height * k, .buttons = controls_width * k };
+    grip = .{ .w = @floatFromInt(w), .h = if (covered()) 0 else head_height * k, .buttons = controls_width * k };
 }
 
 fn flags() sdl.SDL_WindowFlags {
@@ -273,7 +278,7 @@ fn frame() !dvui.App.Result {
     if (tamamo_theme.app.wantsClose()) closing = true;
     screens.tick();
     run.focus(tamamo_theme.app.focused());
-    measure();
+    defer measure();
     const now = dvui.frameTimeNS();
     const moving = turning();
     const time = if (moving) orbit.now() else 0;
