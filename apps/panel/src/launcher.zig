@@ -42,6 +42,28 @@ const act_w = 88;
 const sheet_tip = 26;
 const Aim = union(enum) { before: usize, onto: usize };
 const Held = struct { place: shelf.Place, id: ?[]const u8, from: dvui.Point.Physical, now: dvui.Point.Physical, moving: bool = false };
+const Fade = struct {
+    on: bool = false,
+    since: i128 = 0,
+    from: f32 = 0,
+
+    fn turn(self: *Fade, on: bool) void {
+        if (self.on == on) return;
+        const from = self.at();
+        self.* = .{ .on = on, .from = from, .since = main.nowNs() };
+    }
+
+    fn at(self: *const Fade) f32 {
+        const to: f32 = if (self.on) 1 else 0;
+        if (!main.moving() or self.since == 0) return to;
+        const ms = main.motionMs() * @as(f32, if (self.on) 1.2 else 0.85);
+        const t = @as(f32, @floatFromInt(main.nowNs() - self.since)) / (ms * std.time.ns_per_ms);
+        if (t >= 1) return to;
+        dvui.refresh(null, @src(), null);
+        return self.from + (to - self.from) * hud.easeOut(t);
+    }
+};
+
 const Plate = struct { sel: Sel = .none, since: i128 = 0 };
 
 var store: std.heap.ArenaAllocator = undefined;
@@ -69,7 +91,11 @@ var thumbs: [preview.max]?preview.Thumb = @splat(null);
 var user: []const u8 = "";
 var song: ?media.Song = null;
 var sheet: Sheet = .none;
-var sheet_at: i128 = 0;
+var sheet_shown: Sheet = .power;
+var sheet_fade: Fade = .{};
+var folder_shown: usize = 0;
+var folder_fade: Fade = .{};
+var parting = false;
 var mouse: dvui.Point.Physical = .{};
 
 pub fn open(wins: *layer.Windows, window: *sdl.SDL_Window) void {
@@ -95,6 +121,9 @@ pub fn open(wins: *layer.Windows, window: *sdl.SDL_Window) void {
     if (fresh) keep();
     askShots(wins);
     sheet = .none;
+    sheet_fade = .{};
+    folder_fade = .{};
+    parting = false;
     media.start(main.io, &main.wakeLoop);
     density = @max(0.5, sdl.SDL_GetWindowPixelDensity(window));
     if (!main.moving()) return;
@@ -188,7 +217,7 @@ fn orbitAt(l: Layout) dvui.Point {
 }
 
 fn quiet() bool {
-    return main.settled() and held == null and main.app_menu == null and scroll == @as(f32, @floatFromInt(goal)) * row_h;
+    return main.settled() and !parting and held == null and main.app_menu == null and scroll == @as(f32, @floatFromInt(goal)) * row_h;
 }
 
 fn waterPlace(l: Layout) patch.Place {
@@ -199,7 +228,7 @@ fn orbitPlace(l: Layout) patch.Place {
     const o = orbitAt(l);
     const top = l.line + 26;
     const right = @min(o.x + art.reach, l.x + l.w + 20);
-    var place = placed(l, .{ .x = o.x - art.reach, .y = top, .w = right - o.x + art.reach, .h = l.body + body_h + 18 - top }, o.x, o.y, quiet() and folder == null);
+    var place = placed(l, .{ .x = o.x - art.reach, .y = top, .w = right - o.x + art.reach, .h = l.body + body_h + 18 - top }, o.x, o.y, quiet() and !folderSeen());
     for (0..cells().len) |i| {
         const r = l.cellRect(i);
         if (r.y + r.h <= l.grid.y or r.y >= l.grid.y + l.grid.h or r.x + r.w < o.x - art.reach) continue;
@@ -216,12 +245,18 @@ fn orbitPlace(l: Layout) patch.Place {
 }
 
 fn ticking() void {
-    if (main.moving() and !(water.live and (orbit.live or folder != null))) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
+    if (main.moving() and !(water.live and (orbit.live or folderSeen()))) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
 }
 
 pub fn rest() void {
     water.rest();
     orbit.rest();
+}
+
+pub fn settleLines() bool {
+    if (parting or !(water.live or orbit.live)) return false;
+    parting = true;
+    return true;
 }
 
 pub fn close() void {
@@ -530,6 +565,7 @@ fn drop(l: Layout, h: Held) void {
     const a = store.allocator();
     saveName();
     folder = null;
+    folder_fade = .{};
     focus = true;
     items = (switch (to) {
         .before => |i| shelf.move(a, items, h.place, i),
@@ -574,14 +610,16 @@ fn go(l: Layout, dx: i32, dy: i32) void {
 fn openSheet(s: Sheet) void {
     main.openPower(false);
     sheet = if (sheet == s) .none else s;
-    sheet_at = main.nowNs();
+    if (sheet != .none and sheet != sheet_shown) sheet_fade = .{};
+    if (sheet != .none) sheet_shown = sheet;
+    sheet_fade.turn(sheet != .none);
     pick(.none);
     if (sheet == .leave) main.power_armed = 2;
     dvui.refresh(null, @src(), null);
 }
 
 fn sheetActs() []const usize {
-    return switch (sheet) {
+    return switch (sheet_shown) {
         .none => &.{},
         .power => &acts,
         .leave => &.{2},
@@ -590,7 +628,7 @@ fn sheetActs() []const usize {
 
 fn sheetRect(l: Layout) Rect {
     const n: f32 = @floatFromInt(sheetActs().len);
-    const b = buttonRect(l, if (sheet == .leave) .leave else .power);
+    const b = buttonRect(l, if (sheet_shown == .leave) .leave else .power);
     const w = n * act_w + 2 * sheet_tip;
     return .{ .x = @max(l.x, b.x + b.w / 2 - w / 2), .y = b.y - 98, .w = w, .h = 90 };
 }
@@ -654,10 +692,8 @@ fn pickAct(a: usize) void {
 }
 
 fn drawSheet(l: Layout) void {
-    if (sheet == .none) return;
-    const age = @as(f32, @floatFromInt(main.nowNs() - sheet_at)) / (200 * std.time.ns_per_ms);
-    if (main.moving() and age < 1) dvui.refresh(null, @src(), null);
-    const t = if (main.moving()) hud.easeOut(@min(1, age)) else 1;
+    const t = sheet_fade.at();
+    if (t <= 0) return;
     const r = sheetRect(l);
     board(l.pen(r.x, r.y + 10 * (1 - t)), r.w, r.h, sheet_tip, t);
     const before = dvui.alpha(t);
@@ -669,7 +705,7 @@ fn drawSheet(l: Layout) void {
         const lit = plateAt(.{ .act = a });
         if (lit) |v| p.scaled(v[0]).fill(&hud.pointed(plate_w, plate_h), hud.plate.opacity(v[1]));
         actIcon(p, a, if (lit) |v| hud.ink.lerp(hud.plate_ink, @min(1, v[1])) else hud.ink);
-        const armed = main.power_armed == a;
+        const armed = if (sheet == .none) sheet_shown == .leave else main.power_armed == a;
         text(l, if (armed and sheet == .power) "もう一度押す" else main.power_items[a].label, dvui.themeGet().font_body.withSize(12), .{ .x = c.x, .y = y + label_y, .w = c.w, .h = 17 }, true, if (armed) hud.accent else hud.ink);
     }
 }
@@ -723,7 +759,10 @@ fn knobAt(l: Layout, p: dvui.Point.Physical) ?Knob {
 fn player(l: Layout) void {
     media.take(main.io, &song);
     const s = song orelse return;
-    if (sheet != .none) return;
+    const clear = 1 - 2 * sheet_fade.at();
+    if (clear <= 0) return;
+    const before = dvui.alpha(clear);
+    defer dvui.alphaSet(before);
     const y = l.body + row_h + row_h / 2 - 21;
     const box = l.phys(.{ .x = l.x, .y = y, .w = 42, .h = 42 });
     const shown = if (s.cover) |bytes| if (dvui.renderImage(.{ .imageFile = .{ .bytes = bytes, .name = "cover", .invalidation = .bytes } }, .{ .r = box, .s = l.rs.s }, .{ .corners = .all(5) })) |_| true else |_| false else false;
@@ -742,7 +781,7 @@ fn player(l: Layout) void {
     }
     for (std.enums.values(Knob)) |k| {
         const r = knobRect(l, k);
-        if (l.phys(r).contains(mouse) and held == null) l.phys(r).fill(.round(6 * l.rs.s), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 28 } } });
+        if (l.phys(r).contains(mouse) and held == null and sheet == .none) l.phys(r).fill(.round(6 * l.rs.s), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 28 } } });
         const p = l.pen(r.x + 7, r.y + 9);
         switch (k) {
             .play => if (s.playing) {
@@ -1032,11 +1071,11 @@ fn overFolder(l: Layout, p: dvui.Point.Physical) bool {
 var opened_at: i128 = 0;
 
 fn openness(away: bool) f32 {
-    if (folder == null or away) return 0;
-    if (!main.moving()) return 1;
-    const t = @as(f32, @floatFromInt(main.nowNs() - opened_at)) / (240 * std.time.ns_per_ms);
-    if (t < 1) dvui.refresh(null, @src(), null);
-    return hud.easeOut(t);
+    return if (away) 0 else folder_fade.at();
+}
+
+fn folderSeen() bool {
+    return folder != null or folder_fade.at() > 0;
 }
 
 fn mix(a: f32, b: f32, t: f32) f32 {
@@ -1044,9 +1083,10 @@ fn mix(a: f32, b: f32, t: f32) f32 {
 }
 
 fn folderBox(l: Layout) void {
-    const f = folder orelse return;
-    if (held) |h| if (h.moving and !overFolder(l, h.now)) return;
     const t = openness(false);
+    if (t <= 0) return;
+    const f = folder orelse folder_shown;
+    if (held) |h| if (h.moving and !overFolder(l, h.now)) return;
     const r = l.folderRect(f);
     board(l.pen(r.x, r.y), r.w, r.h, board_tip, t);
     const from = l.cellRect(f);
@@ -1057,7 +1097,7 @@ fn folderBox(l: Layout) void {
         drawCell(l, .{ .app = id }, now, .{ .inner = i }, false, if (gone) 0.25 else t);
     }
     const font = dvui.themeGet().font_body.withSize(14);
-    if (main.app_menu != null) return text(l, std.mem.sliceTo(&folder_name, 0), font, nameRect(l, f), true, hud.dim);
+    if (main.app_menu != null or folder == null) return text(l, std.mem.sliceTo(&folder_name, 0), font, nameRect(l, f), true, hud.dim.opacity(t));
     const te = dvui.textEntry(@src(), .{ .text = .{ .buffer = folder_name[0 .. folder_name.len - 1] } }, .{ .rect = nameRect(l, f), .margin = .{}, .padding = .{ .x = @max(8, (nameRect(l, f).w - font.textSize(std.mem.sliceTo(&folder_name, 0)).w) / 2), .y = 3, .w = 4, .h = 3 }, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.dim } });
     te.deinit();
 }
@@ -1216,6 +1256,9 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     if (folder) |f| if (f >= items.len or !items[f].isFolder()) {
         folder = null;
     };
+    if (folder) |f| folder_shown = f;
+    folder_fade.turn(folder != null);
+    if (folder_shown >= items.len or !items[folder_shown].isFolder()) folder_fade = .{};
     const menu = main.app_menu != null;
     var on = true;
     const chosen = if (menu) null else pressed(l);
@@ -1235,7 +1278,7 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
         defer dvui.clipSet(old);
         const p = l.pen(orbitAt(l).x, orbitAt(l).y);
         hud.ornament(p);
-        if (folder == null) still = now;
+        if (!folderSeen()) still = now;
         orbit.show(orbitPlace(l), still);
     }
     windowsRow(l, wins);

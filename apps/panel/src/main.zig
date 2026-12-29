@@ -1257,6 +1257,7 @@ fn stepMotion() bool {
 fn syncPopup(shell: *layer.Shell) void {
     if (sameWant(want, shown) or nowNs() < popup_after) return;
     popup_soft = motion_ms > 0 and shell.fades != null and std.meta.activeTag(want) != std.meta.activeTag(shown) and want != .ring;
+    if (popup_soft and shown == .launcher and launcher_view.settleLines()) return;
     if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else drop(p);
     popup_win = null;
     if (shown == .launcher) launcher_view.close();
@@ -2563,6 +2564,10 @@ pub fn settled() bool {
 
 pub fn moving() bool {
     return motion_ms > 0;
+}
+
+pub fn motionMs() f32 {
+    return @floatFromInt(@max(1, motion_ms));
 }
 
 pub fn appMenuFrame(wins: *layer.Windows) bool {
