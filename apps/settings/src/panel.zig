@@ -35,6 +35,7 @@ var accent_text: [9]u8 = undefined;
 var side: usize = 0;
 var indicator: usize = 0;
 var screens: usize = 0;
+var apps_from: usize = 0;
 var clock_form: usize = 0;
 var clock_way: usize = 0;
 var clock_mark: usize = 0;
@@ -66,6 +67,7 @@ fn fromSettings() void {
     side = @backingInt(s.side);
     indicator = @backingInt(s.indicator);
     screens = @backingInt(s.screens);
+    apps_from = @backingInt(s.apps_from);
     clock_form = @backingInt(s.clock_form);
     clock_way = @backingInt(s.clock_way);
     clock_mark = @backingInt(s.clock_mark);
@@ -108,6 +110,7 @@ fn toSettings() config.Settings {
     out.side = @fromBackingInt(@intCast(side));
     out.indicator = @fromBackingInt(@intCast(indicator));
     out.screens = @fromBackingInt(@intCast(screens));
+    out.apps_from = @fromBackingInt(@intCast(apps_from));
     out.clock_form = @fromBackingInt(@intCast(clock_form));
     out.clock_way = @fromBackingInt(@intCast(clock_way));
     out.clock_mark = @fromBackingInt(@intCast(clock_mark));
@@ -176,6 +179,7 @@ pub fn frame(allocator: std.mem.Allocator) void {
         if (ui.slide("画面の縁からの距離", 3, "{d:.0} px", &float, 0, 32, 1)) changed = true;
         if (ui.slide("パネルの角の丸み", 4, "{d:.0} px", &radius, 0, 32, 1)) changed = true;
         if (ui.slide("パネルの間", 6, "{d:.0} px", &plate_gap, 0, 32, 1)) changed = true;
+        if (ui.choose("アプリの位置", 7, if (side < 2) &.{ "上から", "中央" } else &.{ "左から", "中央" }, &apps_from)) changed = true;
         if (ui.choose("出す画面", 5, &screen_labels, &screens)) changed = true;
 
         ui.heading("ボタン", 10);

@@ -241,18 +241,20 @@ fn firstChar(text: []const u8) []const u8 {
     return text[0..@min(text.len, std.unicode.utf8ByteSequenceLength(text[0]) catch 1)];
 }
 
-fn appsIn(length: f32, u: f32, side: config.Side) void {
-    const up = side == .left or side == .right;
+fn appsIn(length: f32, u: f32, s: config.Settings) void {
+    const up = s.vertical();
     const room: usize = @intFromFloat(@max(1, length + plates.slack));
     const all = apps.len <= room;
     const n = if (all) apps.len else room - 1;
-    for (0..n + @as(usize, if (all) 0 else 1)) |i| {
-        const x = u * @as(f32, @floatFromInt(i));
+    const cells = n + @as(usize, if (all) 0 else 1);
+    const lead = if (s.apps_from == .middle) @max(0, (length - @as(f32, @floatFromInt(cells))) / 2) else 0;
+    for (0..cells) |i| {
+        const x = u * (lead + @as(f32, @floatFromInt(i)));
         var box = dvui.overlay(@src(), .{ .id_extra = i, .rect = if (up) .{ .y = x, .w = u, .h = u } else .{ .x = x, .w = u, .h = u } });
         defer box.deinit();
         if (i < n) {
             if (!image(apps[i].icon, apps[i].id, u / 2)) words(firstChar(apps[i].name), u, look.ink);
-        } else look.Pen.middle(box.data().contentRectScale()).scaled(u / 48).stroke(&look.more(side), 2, look.ink, false);
+        } else look.Pen.middle(box.data().contentRectScale()).scaled(u / 48).stroke(&look.more(s.side), 2, look.ink, false);
     }
 }
 
@@ -303,7 +305,7 @@ fn drawStage(s: config.Settings, room: arrange.Room) void {
                 pr.r.fill(.round(@min(u * 0.21 * scale, @min(pr.r.w, pr.r.h) / 2)), .{ .color = .{ .color = look.accent.opacity(0.16) } });
             }
             if (it.part == .space) dashes(hr.r.insetAll(2 * scale), scale, look.off);
-            if (it.part == .apps) appsIn(in.length, u, s.side) else picture(it.part, hr, u, s);
+            if (it.part == .apps) appsIn(in.length, u, s) else picture(it.part, hr, u, s);
         }
         if (board.plate == i) {
             const out = pr.r.outsetAll(3 * scale);

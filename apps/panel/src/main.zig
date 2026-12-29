@@ -759,15 +759,20 @@ fn closeMenus() void {
     clip_bar = null;
 }
 
-fn appsPart(wins: *layer.Windows, bi: usize, at: dvui.Rect, start: f32) bool {
+fn appsPart(wins: *layer.Windows, bi: usize, whole: dvui.Rect, start: f32) bool {
     const b = &bars[bi];
     var buf: [64]Group = undefined;
     const groups = buildGroups(wins, bi, &buf);
     const u = unit();
-    const room: usize = @intFromFloat(@max(1, (if (set.vertical()) at.h else at.w) / u + plates.slack));
+    const length = if (set.vertical()) whole.h else whole.w;
+    const room: usize = @intFromFloat(@max(1, length / u + plates.slack));
     b.apps_folded = groups.len > room;
     b.apps_n = if (b.apps_folded) room - 1 else groups.len;
-    b.apps_at = start;
+    const cells: f32 = @floatFromInt(@min(groups.len, room));
+    const lead = if (set.apps_from == .middle) @max(0, @floor((length - cells * u) / 2)) else 0;
+    b.apps_at = start + lead;
+    var at = whole;
+    if (set.vertical()) at.y += lead else at.x += lead;
     var hovered_any = false;
     for (groups[0..b.apps_n], 0..) |*g, i| {
         const r = appCell(g, cellAt(at, u, i), bi, barOrigin(bi));
