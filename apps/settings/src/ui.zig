@@ -103,7 +103,7 @@ fn segments(entries: []const []const u8, choice: *usize) bool {
         var bw: dvui.ButtonWidget = undefined;
         bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .background = false, .margin = .{}, .padding = .{}, .min_size_content = .{ .w = @ceil(f.textSize(e).w) + 2 * cell_pad, .h = 30 } });
         bw.processEvents();
-        const lit = look.glide(bw.data().id, "lit", if (bw.hovered() or bw.focused()) 1 else 0, 0.15);
+        const lit = look.glide(bw.data().id, "lit", if (look.aimed(&bw)) 1 else 0, 0.15);
         const on = look.glide(bw.data().id, "on", if (i == choice.*) 1 else 0, 0.15);
         dvui.labelNoFmt(@src(), e, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .font = f, .color_text = .{ .color = look.dim.lerp(look.ink, lit).lerp(look.plate_ink, on) } });
         if (bw.clicked() and i != choice.*) {
@@ -142,7 +142,7 @@ pub fn check(label: []const u8, idx: usize, value: *bool) bool {
     words(label);
     const place = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 51.3, .h = 22 }, .gravity_y = 0.5 }).contentRectScale();
     const id = bw.data().id;
-    const lit = look.glide(id, "lit", if (bw.hovered() or bw.focused()) 1 else 0, 0.15);
+    const lit = look.glide(id, "lit", if (look.aimed(&bw)) 1 else 0, 0.15);
     look.toggle(.middle(place), slideTo(id, "on", if (value.*) 1 else 0), lit);
     return click;
 }
@@ -156,7 +156,7 @@ pub fn pick(label: []const u8, on: bool) bool {
     defer r.deinit();
     const p = look.Pen.middle(dvui.spacer(@src(), .{ .min_size_content = .{ .w = 18, .h = 18 }, .gravity_y = 0.5, .margin = .{ .w = 10 } }).contentRectScale());
     const id = bw.data().id;
-    const lit = look.glide(id, "lit", if (bw.hovered() or bw.focused()) 1 else 0, 0.15);
+    const lit = look.glide(id, "lit", if (look.aimed(&bw)) 1 else 0, 0.15);
     const t = look.glide(id, "on", if (on) 1 else 0, 0.16);
     const q = 8;
     p.stroke(&.{ .{ 0, -q }, .{ -q, 0 }, .{ 0, q }, .{ q, 0 } }, 1.7, look.off.lerp(look.off_lit, lit).lerp(look.accent, t), true);
@@ -266,7 +266,7 @@ fn slider(src: std.lang.SourceLocation, part: *f32, step: f32, marks: []const bo
             else => {},
         }
     }
-    const lit = look.glide(id, "lit", if (over or dvui.captured(id) or dvui.focusedWidgetId() == id) 1 else 0, 0.16);
+    const lit = look.glide(id, "lit", if (over or dvui.captured(id) or look.keyed(id)) 1 else 0, 0.16);
     const p: look.Pen = .{ .x = from, .y = rs.r.y + rs.r.h / 2, .s = rs.s };
     const w = len / rs.s;
     const x = w * part.*;

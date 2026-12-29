@@ -58,7 +58,7 @@ pub fn small(src: std.lang.SourceLocation, which: Glyph, name: []const u8, on: b
     bw.init(src, .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = size, .gravity_y = 0.5, .label = .{ .text = name } });
     defer bw.deinit();
     if (on) bw.processEvents();
-    if (on and (bw.hovered() or bw.focused())) bw.data().borderRectScale().r.fill(.all(4 * bw.data().borderRectScale().s), .{ .color = .{ .color = white(0.08) }, .fade = 1 });
+    if (on and look.aimed(&bw)) bw.data().borderRectScale().r.fill(.all(4 * bw.data().borderRectScale().s), .{ .color = .{ .color = white(0.08) }, .fade = 1 });
     glyph(@src(), which, icon, look.ink.opacity(if (on) 1 else 0.28), .{ .gravity_x = 0.5 });
     return on and bw.clicked();
 }
@@ -70,7 +70,7 @@ pub fn plus(src: std.lang.SourceLocation, name: []const u8) bool {
     bw.processEvents();
     const rs = bw.data().borderRectScale();
     look.frame.solid(rs.r);
-    const lit = bw.hovered() or bw.focused();
+    const lit = look.aimed(&bw);
     if (lit) rs.r.fill(.all(4 * rs.s), .{ .color = .{ .color = white(0.08) }, .fade = 1 });
     const p = look.Pen.middle(rs);
     const c = if (lit) look.ink else look.dim;
@@ -102,9 +102,9 @@ pub fn tab(idx: usize, name: []const u8, which: Glyph, on: bool, alone: bool, wi
         bw.init(@src(), .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = .all(20), .gravity_x = 1, .gravity_y = 0.5, .label = .{ .text = "タブを閉じる" } });
         defer bw.deinit();
         bw.processEvents();
-        if (on or hovered or bw.focused()) {
+        if (on or hovered or look.keyed(bw.data().id)) {
             const p = look.Pen.middle(bw.data().contentRectScale());
-            const lit = bw.hovered() or bw.focused();
+            const lit = look.aimed(&bw);
             if (lit) p.dot(0, 0, 10, white(0.14));
             const c = look.ink.opacity(if (lit) 1 else 0.75);
             p.stroke(&.{ .{ -3.4, -3.4 }, .{ 3.4, 3.4 } }, 1.1, c, false);
@@ -228,7 +228,7 @@ pub fn choose(src: std.lang.SourceLocation, names: []const []const u8, on: ?usiz
         bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .background = false, .margin = .{}, .padding = .{}, .min_size_content = .{ .w = cellWidth(font, n), .h = 30 }, .label = .{ .text = n } });
         defer bw.deinit();
         bw.processEvents();
-        const lit = bw.hovered() or bw.focused();
+        const lit = look.aimed(&bw);
         dvui.labelNoFmt(@src(), n, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .font = font, .color_text = .{ .color = if (on == i) look.plate_ink else if (lit) look.ink else look.dim } });
         if (bw.clicked()) chosen = i;
     }

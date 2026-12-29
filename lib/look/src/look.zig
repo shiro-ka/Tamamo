@@ -7,6 +7,30 @@ pub const kit = @import("kit.zig");
 
 const Color = dvui.Color;
 const Point = dvui.Point.Physical;
+
+var by_key = false;
+
+pub fn watchKeys() void {
+    for (dvui.events()) |*e| switch (e.evt) {
+        .key => |k| if (k.action != .up) switch (k.code) {
+            .tab, .up, .down, .left, .right => by_key = true,
+            else => {},
+        },
+        .mouse => |m| if (m.action == .press) {
+            by_key = false;
+        },
+        else => {},
+    };
+}
+
+pub fn keyed(id: dvui.Id) bool {
+    return by_key and dvui.focusedWidgetId() == id;
+}
+
+pub fn aimed(bw: *dvui.ButtonWidget) bool {
+    return bw.hovered() or keyed(bw.data().id);
+}
+
 pub const Spot = [2]f32;
 
 fn hex(comptime v: u24) Color {

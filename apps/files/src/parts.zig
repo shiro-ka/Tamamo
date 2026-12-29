@@ -62,7 +62,7 @@ fn crumb(src: std.lang.SourceLocation, idx: usize, name: []const u8, which: Glyp
     bw.init(src, .{ .draw_focus = false }, (dvui.Options{ .id_extra = idx, .background = false, .margin = .{}, .padding = .{ .w = 5 }, .min_size_content = .{ .w = hive + 5 + text, .h = 34 }, .max_size_content = .width(hive + 5 + text), .gravity_y = 0.5, .label = .{ .text = name } }).override(opts));
     defer bw.deinit();
     bw.processEvents();
-    const lit = bw.hovered() or bw.focused();
+    const lit = look.aimed(&bw);
     var inner = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer inner.deinit();
     {
@@ -126,7 +126,7 @@ fn folded(list: []const Crumb) ?usize {
     bw.init(@src(), .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = .all(hive), .gravity_y = 0.5, .label = .{ .text = "たたんだフォルダー" } });
     bw.processEvents();
     const rs = bw.data().contentRectScale();
-    const lit = bw.hovered() or bw.focused() or folded_open;
+    const lit = look.aimed(&bw) or folded_open;
     cell(.middle(rs), null, false, if (lit) 1 else 0);
     if (bw.clicked()) folded_open = !folded_open;
     bw.deinit();
@@ -189,7 +189,7 @@ pub fn place(src: std.lang.SourceLocation, idx: usize, name: []const u8, which: 
     defer bw.deinit();
     bw.processEvents();
     const rs = bw.data().borderRectScale();
-    const lit = bw.hovered() or bw.focused();
+    const lit = look.aimed(&bw);
     if (on or lit) look.Pen.middle(rs).fill(&wide(rs.r.w / rs.s / 2, 16.5, 9), if (on) look.plate else white(0.07));
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer line.deinit();
@@ -221,7 +221,7 @@ pub fn views(grid: bool) ?bool {
         bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .background = false, .margin = .{}, .padding = .{}, .min_size_content = .{ .w = 46, .h = 30 }, .label = .{ .text = name } });
         defer bw.deinit();
         bw.processEvents();
-        glyph(@src(), g, 18, if (v == grid) look.plate_ink else if (bw.hovered() or bw.focused()) look.ink else look.dim, .{ .gravity_x = 0.5 });
+        glyph(@src(), g, 18, if (v == grid) look.plate_ink else if (look.aimed(&bw)) look.ink else look.dim, .{ .gravity_x = 0.5 });
         if (bw.clicked() and v != grid) chosen = v;
     }
     return chosen;

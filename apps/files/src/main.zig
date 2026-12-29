@@ -2681,7 +2681,7 @@ fn headCell(gpa: std.mem.Allocator, key: ?SortKey, text: []const u8, width: ?f32
     defer bw.deinit();
     if (key != null) bw.processEvents();
     const on = key != null and key.? == sort_key;
-    const lit = key != null and (bw.hovered() or bw.focused());
+    const lit = key != null and look.aimed(&bw);
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = align_x, .gravity_y = 0.5 });
     defer line.deinit();
     dvui.labelNoFmt(@src(), text, .{}, .{ .font = font, .padding = .{}, .gravity_y = 0.5, .color_text = .{ .color = if (on or lit) look.ink else look.dim } });

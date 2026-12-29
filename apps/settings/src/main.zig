@@ -170,7 +170,7 @@ fn side(now: i128, time: i128) void {
         bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .background = false, .margin = .{ .h = step - 44 }, .padding = .{}, .min_size_content = .{ .w = 44, .h = 44 }, .gravity_x = 0.5, .label = .{ .text = p.label() }, .role = .tab });
         bw.processEvents();
         pens[i] = .middle(bw.data().contentRectScale());
-        lit[i] = look.glide(bw.data().id, "lit", if (bw.hovered() or bw.focused()) 1 else 0, 0.18);
+        lit[i] = look.glide(bw.data().id, "lit", if (look.aimed(&bw)) 1 else 0, 0.18);
         if (bw.clicked()) next = p;
         bw.deinit();
     }
