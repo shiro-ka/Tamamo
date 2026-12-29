@@ -38,7 +38,7 @@ diff -ruN a/protocol/tamamo-farewell-v1.xml b/protocol/tamamo-farewell-v1.xml
 diff -ruN a/river/Farewell.zig b/river/Farewell.zig
 --- a/river/Farewell.zig	1970-01-01 09:00:00.000000000 +0900
 +++ b/river/Farewell.zig	2026-12-29 08:20:25.920818016 +0900
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,170 @@
 +// SPDX-FileCopyrightText: © 2026 The Tamamo Developers
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -113,7 +113,6 @@ diff -ruN a/river/Farewell.zig b/river/Farewell.zig
 +    return @as(i64, ts.sec) * std.time.ns_per_s + ts.nsec;
 +}
 +
-+/// The copy is drawn above every window, so a window behind another one must not get one.
 +fn covered(window: *Window) bool {
 +    var above = false;
 +    var it = server.wm.rendering_requested.list.iterator(.forward);
@@ -134,7 +133,6 @@ diff -ruN a/river/Farewell.zig b/river/Farewell.zig
 +    return false;
 +}
 +
-+/// Leave a fading copy of what the window shows right now in its place.
 +pub fn depart(farewell: *Farewell, window: *Window) void {
 +    if (farewell.ms == 0) return;
 +    if (server.lock_manager.state != .unlocked) return;

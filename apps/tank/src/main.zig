@@ -209,10 +209,14 @@ fn buildDots(gpa: std.mem.Allocator, n: u32) ![]Vertex {
     return verts;
 }
 
+var clear_term = false;
+
 fn wantedTank(gpa: std.mem.Allocator, io: std.Io) desktop.Tank {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    return desktop.load(arena.allocator(), io).tank;
+    const all = desktop.load(arena.allocator(), io);
+    clear_term = all.term.see_through > 0;
+    return all.tank;
 }
 
 const Vertex = gltf.Vertex;
@@ -907,6 +911,7 @@ pub fn main(init: std.process.Init) !void {
             water = waterColor(gpa, init.io) catch water;
             for (walls.slice()) |*wall| wall.full = true;
             const wanted = wantedTank(gpa, init.io);
+            wins.changed = true;
             beside_game = wanted.beside_game;
             const name = wanted.look;
             if (name != scene.name and walls.len > 0) {
@@ -1166,8 +1171,16 @@ fn waterColor(gpa: std.mem.Allocator, io: std.Io) ![3]f32 {
     return .{ unit(w.r), unit(w.g), unit(w.b) };
 }
 
-fn sheer(w: anytype) bool {
-    return std.mem.eql(u8, std.mem.sliceTo(&w.app_id, 0), "tamamo-settings");
+const Cover = enum { solid, thin, clear };
+
+fn coverOf(id: []const u8) Cover {
+    if (std.mem.eql(u8, id, "tamamo-settings")) return .thin;
+    if (clear_term and std.mem.eql(u8, id, "tamamo-term")) return .clear;
+    return .solid;
+}
+
+fn covers(w: anytype, how: Cover) bool {
+    return coverOf(std.mem.sliceTo(&w.app_id, 0)) == how;
 }
 
 fn keep(out: *Shown, from: visible.Region, r: visible.Rect) void {
@@ -1199,14 +1212,14 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
         var region = visible.Region.init(r);
         if (!wins.show_desktop) {
             for (wins.list.items) |w| {
-                if (w.minimized or w.w == 0 or w.helper() or !w.onDesktop(wins.current) or sheer(w)) continue;
+                if (w.minimized or w.w == 0 or w.helper() or !w.onDesktop(wins.current) or !covers(w, .solid)) continue;
                 region.subtract(.{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) });
             }
         }
         const area = if (region.overflow) r.area() else region.area();
         var open = region;
         if (!wins.show_desktop) for (wins.list.items) |w| {
-            if (w.minimized or w.w == 0 or !sheer(w) or !w.onDesktop(wins.current)) continue;
+            if (w.minimized or w.w == 0 or !covers(w, .thin) or !w.onDesktop(wins.current)) continue;
             open.subtract(.{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) });
         };
         bare += if (open.overflow) r.area() else open.area();
@@ -1247,4 +1260,13 @@ fn handle(e: *const c.SDL_Event, flags: *Flags, as_wall: bool) void {
     } else if (t == ev(c.SDL_EVENT_WINDOW_EXPOSED) or t == ev(c.SDL_EVENT_WINDOW_RESTORED) or t == ev(c.SDL_EVENT_WINDOW_SHOWN)) {
         flags.paused = false;
     }
+}
+
+test "the water is drawn behind a see-through terminal" {
+    clear_term = true;
+    try std.testing.expectEqual(Cover.clear, coverOf("tamamo-term"));
+    clear_term = false;
+    try std.testing.expectEqual(Cover.solid, coverOf("tamamo-term"));
+    try std.testing.expectEqual(Cover.thin, coverOf("tamamo-settings"));
+    try std.testing.expectEqual(Cover.solid, coverOf("tamamo-files"));
 }

@@ -2745,7 +2745,6 @@ fn listHead(gpa: std.mem.Allocator, room: f32, small: dvui.Font) void {
     headCell(gpa, if (folder) .name else null, "名前", null, 0, small);
 }
 
-/// Rows are hit by position, so what a menu or a window above them covers must be left out.
 fn onTop(p: dvui.Point.Physical) bool {
     return dvui.currentWindow().subwindows.windowFor(p) == dvui.subwindowCurrentId();
 }
