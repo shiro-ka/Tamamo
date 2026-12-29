@@ -4,29 +4,13 @@ const look = @import("tamamo_look");
 
 const Color = dvui.Color;
 const Spot = look.Spot;
-
-pub const Glyph = enum { home, desk, doc, down, music, image, video, code, tmpl, share, trash, drive, zip, file, folder, back, fwd, search, list, grid };
-
-const drawings = blk: {
-    var out: [std.enums.values(Glyph).len][]const u8 = undefined;
-    for (std.enums.values(Glyph), &out) |g, *o| o.* = @embedFile("icons/" ++ @tagName(g) ++ ".svg");
-    break :blk out;
-};
-var ready: [drawings.len]?[]const u8 = @splat(null);
-
-pub fn glyph(src: std.lang.SourceLocation, which: Glyph, size: f32, color: Color, opts: dvui.Options) void {
-    const i = @backingInt(which);
-    const bytes = ready[i] orelse made: {
-        const tvg = dvui.svgToTvg(std.heap.c_allocator, drawings[i]) catch return;
-        ready[i] = tvg;
-        break :made tvg;
-    };
-    dvui.icon(src, @tagName(which), bytes, .{ .fill_color = .{ .color = color } }, (dvui.Options{ .min_size_content = .all(size), .padding = .{}, .margin = .{}, .gravity_y = 0.5 }).override(opts));
-}
-
-pub fn white(part: f32) Color {
-    return (Color{ .r = 255, .g = 255, .b = 255, .a = 255 }).opacity(part);
-}
+const kit = look.kit;
+const Glyph = kit.Glyph;
+const glyph = kit.glyph;
+const white = kit.white;
+const corner = kit.corner;
+const hair = kit.hair;
+const wide = kit.wide;
 
 pub fn hexagon(r: f32) [6]Spot {
     var out: [6]Spot = undefined;
@@ -35,92 +19,6 @@ pub fn hexagon(r: f32) [6]Spot {
         p.* = .{ r * @cos(a), r * @sin(a) };
     }
     return out;
-}
-
-pub fn wide(w: f32, h: f32, tip: f32) [6]Spot {
-    return .{ .{ -w + tip, -h }, .{ -w, 0 }, .{ -w + tip, h }, .{ w - tip, h }, .{ w, 0 }, .{ w - tip, -h } };
-}
-
-fn corner(rs: dvui.RectScale) look.Pen {
-    return .{ .x = rs.r.x, .y = rs.r.y, .s = rs.s };
-}
-
-fn hair(p: look.Pen) f32 {
-    return @max(1, @round(p.s)) / p.s;
-}
-
-pub fn row(wd: *dvui.WidgetData, on: bool, hovered: bool) void {
-    if (!on and !hovered) return;
-    const rs = wd.borderRectScale();
-    rs.r.fill(.all(0), .{ .color = .{ .color = white(if (on) 0.12 else 0.05) } });
-    if (!on) return;
-    var edge = rs.r;
-    edge.w = @max(1, @round(2 * rs.s));
-    edge.fill(.all(0), .{ .color = .{ .color = look.accent } });
-}
-
-pub fn small(src: std.lang.SourceLocation, which: Glyph, name: []const u8, on: bool, size: dvui.Size, icon: f32) bool {
-    var bw: dvui.ButtonWidget = undefined;
-    bw.init(src, .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = size, .gravity_y = 0.5, .label = .{ .text = name } });
-    defer bw.deinit();
-    if (on) bw.processEvents();
-    if (on and (bw.hovered() or bw.focused())) bw.data().borderRectScale().r.fill(.all(4 * bw.data().borderRectScale().s), .{ .color = .{ .color = white(0.08) }, .fade = 1 });
-    glyph(@src(), which, icon, look.ink.opacity(if (on) 1 else 0.28), .{ .gravity_x = 0.5 });
-    return on and bw.clicked();
-}
-
-pub fn plus(src: std.lang.SourceLocation, name: []const u8) bool {
-    var bw: dvui.ButtonWidget = undefined;
-    bw.init(src, .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = .all(30), .gravity_y = 0.5, .label = .{ .text = name } });
-    defer bw.deinit();
-    bw.processEvents();
-    const rs = bw.data().borderRectScale();
-    look.frame.solid(rs.r);
-    const lit = bw.hovered() or bw.focused();
-    if (lit) rs.r.fill(.all(4 * rs.s), .{ .color = .{ .color = white(0.08) }, .fade = 1 });
-    const p = look.Pen.middle(rs);
-    const c = if (lit) look.ink else look.dim;
-    p.stroke(&.{ .{ -6, 0 }, .{ 6, 0 } }, 1.2, c, false);
-    p.stroke(&.{ .{ 0, -6 }, .{ 0, 6 } }, 1.2, c, false);
-    return bw.clicked();
-}
-
-pub var last_tab: dvui.Rect.Physical = .{};
-
-pub const TabHit = enum { none, pick, close };
-
-pub fn tab(idx: usize, name: []const u8, which: Glyph, on: bool, alone: bool, width: f32) TabHit {
-    var box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = idx, .min_size_content = .{ .w = width - 17, .h = 32 }, .max_size_content = .width(width - 17), .padding = .{ .x = 11, .w = 6 }, .margin = .{ .w = 4 }, .gravity_y = 0.5, .role = .tab, .label = .{ .text = name } });
-    defer box.deinit();
-    const rs = box.data().borderRectScale();
-    last_tab = rs.r;
-    if (!alone) look.frame.solid(rs.r);
-    var hovered = false;
-    if (!alone) {
-        const mouse = dvui.currentWindow().mouse_pt;
-        hovered = rs.r.contains(mouse);
-        if (on or hovered) rs.r.fill(.all(4 * rs.s), .{ .color = .{ .color = white(if (on) 0.12 else 0.05) }, .fade = 1 });
-    }
-    glyph(@src(), which, 17, if (on) look.accent else look.dim, .{ .margin = .{ .w = 9 } });
-    var hit: TabHit = .none;
-    if (!alone and width > 60) {
-        var bw: dvui.ButtonWidget = undefined;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = .all(20), .gravity_x = 1, .gravity_y = 0.5, .label = .{ .text = "タブを閉じる" } });
-        defer bw.deinit();
-        bw.processEvents();
-        if (on or hovered or bw.focused()) {
-            const p = look.Pen.middle(bw.data().contentRectScale());
-            const lit = bw.hovered() or bw.focused();
-            if (lit) p.dot(0, 0, 10, white(0.14));
-            const c = look.ink.opacity(if (lit) 1 else 0.75);
-            p.stroke(&.{ .{ -3.4, -3.4 }, .{ 3.4, 3.4 } }, 1.1, c, false);
-            p.stroke(&.{ .{ 3.4, -3.4 }, .{ -3.4, 3.4 } }, 1.1, c, false);
-        }
-        if (bw.clicked()) hit = .close;
-    }
-    dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{}, .expand = .horizontal, .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = if (on or hovered) look.ink else look.dim } });
-    if (hit == .none and !alone and dvui.clicked(box.data(), .{ .hover_cursor = null })) hit = .pick;
-    return hit;
 }
 
 pub const Crumb = struct { name: []const u8, path: []const u8, glyph: Glyph };
@@ -327,15 +225,6 @@ pub fn views(grid: bool) ?bool {
         if (bw.clicked() and v != grid) chosen = v;
     }
     return chosen;
-}
-
-pub fn filterBack(wd: *dvui.WidgetData) void {
-    const rs = wd.borderRectScale();
-    const p = corner(rs);
-    const w = rs.r.w / rs.s;
-    const h = rs.r.h / rs.s;
-    p.fill(&.{ .{ 12, 0 }, .{ 0, h }, .{ w - 12, h }, .{ w, 0 } }, white(0.09));
-    p.stroke(&.{ .{ 0, h }, .{ 12, 0 } }, 1.6, look.accent, false);
 }
 
 pub fn shadow(wd: *dvui.WidgetData, on: bool, hovered: bool) void {

@@ -1,5 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const look = @import("tamamo_look");
+const kit = look.kit;
 const tamamo_theme = @import("tamamo_theme");
 const lib = @import("lib.zig");
 const docs = @import("doc.zig");
@@ -7,12 +9,13 @@ const engine = @import("engine.zig");
 const folder = @import("folder.zig");
 
 const sdl = dvui.backend.c;
-const entypo = dvui.entypo;
 const Physical = dvui.Rect.Physical;
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 1000, .h = 760 },
+        .transparent = true,
+        .hidden = true,
         .title = "Tamamo View",
         .org = "shiro-ka",
         .app = "tamamo-view",
@@ -120,6 +123,7 @@ fn init(win: *dvui.Window) !void {
         defer gpa.free(abs);
         openPath(abs);
     }
+    kit.dress(win);
 }
 
 fn deinit(_: *dvui.Window) void {
@@ -424,16 +428,18 @@ fn updateSelection() void {
 }
 
 fn frame() !dvui.App.Result {
-    _ = tamamo_theme.follow();
     const closing = tamamo_theme.app.wantsClose();
     takeDrop();
     sync();
-    var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window });
-    defer all.deinit();
-    if (!full) toolbar();
+    const all = kit.begin(@src());
+    defer kit.end(all);
+    if (!full) {
+        kit.title(if (is_pdf) .doc else .image, if (path.len == 0) "Tamamo View" else std.fs.path.basename(path));
+        toolbar();
+    }
     if (searching and is_pdf) searchBar();
     {
-        var box = dvui.box(@src(), .{}, .{ .expand = .both, .background = true, .style = .content });
+        var box = dvui.box(@src(), .{}, .{ .expand = .both });
         defer box.deinit();
         area = box.data().contentRectScale().r;
         unit = box.data().contentRectScale().s;
@@ -471,8 +477,8 @@ fn frame() !dvui.App.Result {
     return if (closing) .close else keys();
 }
 
-fn icon(src: std.lang.SourceLocation, name: []const u8, svg: []const u8) bool {
-    return letGo(dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(18), .padding = .all(tamamo_theme.current.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(tamamo_theme.current.radius.part) }));
+fn act(src: std.lang.SourceLocation, which: kit.Glyph, name: []const u8) bool {
+    return letGo(kit.act(src, which, name));
 }
 
 fn letGo(clicked: bool) bool {
@@ -481,41 +487,45 @@ fn letGo(clicked: bool) bool {
 }
 
 fn toolbar() void {
-    const small = dvui.themeGet().font_body;
-    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.part + 2) });
-    defer bar.deinit();
     if (path.len == 0) return;
+    var bar = kit.tools(@src());
+    defer bar.deinit();
     if (!is_pdf) {
-        if (icon(@src(), "前の画像", entypo.chevron_left)) step(-1);
-        if (icon(@src(), "次の画像", entypo.chevron_right)) step(1);
+        if (act(@src(), .back, "前の画像")) step(-1);
+        if (act(@src(), .fwd, "次の画像")) step(1);
     }
-    if (icon(@src(), "回す", entypo.cw)) rotate();
-    if (is_pdf and icon(@src(), "探す", entypo.magnifying_glass)) openSearch();
-    if (icon(@src(), "小さく", entypo.minus)) {
+    if (act(@src(), .turn, "回す")) rotate();
+    if (is_pdf and act(@src(), .search, "探す")) openSearch();
+    if (act(@src(), .minus, "小さく")) {
         fit = .free;
         zoomTo(k / 1.25, middle());
     }
     var buf: [32]u8 = undefined;
     const percent = std.fmt.bufPrint(&buf, "{d:.0} %", .{k / onePercent() * 100}) catch "";
-    if (letGo(dvui.button(@src(), percent, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 64 }, .font = small, .margin = .{ .x = 2, .w = 2 } }))) {
+    if (letGo(dvui.button(@src(), percent, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 48 }, .font = look.font(14), .background = false, .margin = .{}, .padding = .{ .x = 4, .y = 5, .w = 4, .h = 5 } }))) {
         fit = .free;
         zoomTo(onePercent(), middle());
     }
-    if (icon(@src(), "大きく", entypo.plus)) {
+    if (act(@src(), .plus, "大きく")) {
         fit = .free;
         zoomTo(k * 1.25, middle());
     }
     if (is_pdf) {
-        if (letGo(tamamo_theme.ui.choice(@src(), "幅に合わせる", fit == .width))) fit = .width;
-        if (letGo(tamamo_theme.ui.choice(@src(), "1ページ", fit == .page))) fit = .page;
-    } else if (letGo(tamamo_theme.ui.choice(@src(), "全体", fit == .page))) fit = .page;
+        if (kit.choose(@src(), &.{ "幅に合わせる", "1ページ" }, switch (fit) {
+            .width => 0,
+            .page => 1,
+            else => null,
+        }, .{ .margin = .{ .x = 10 } })) |i| {
+            fit = if (i == 0) .width else .page;
+            _ = letGo(true);
+        }
+    } else if (letGo(kit.button(@src(), "全体", fit == .page, .{}))) fit = .page;
     var where: [48]u8 = undefined;
     const text = if (!is_pdf and around.names.items.len == 0) "" else if (is_pdf)
         std.fmt.bufPrint(&where, "{d} / {d}", .{ if (sizes.len == 0) 0 else currentPage() + 1, sizes.len }) catch ""
     else
         std.fmt.bufPrint(&where, "{d} / {d}", .{ @min(around.placeOf(path) + 1, around.names.items.len), around.names.items.len }) catch "";
-    dvui.labelNoFmt(@src(), text, .{ .align_x = 1 }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 80 } });
-    dvui.labelNoFmt(@src(), std.fs.path.basename(path), .{}, .{ .gravity_y = 0.5, .expand = .horizontal });
+    dvui.labelNoFmt(@src(), text, .{ .align_x = 1 }, .{ .gravity_x = 1, .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = look.dim } });
 }
 
 fn openSearch() void {
@@ -532,29 +542,25 @@ fn closeSearch() void {
 }
 
 fn searchBar() void {
-    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 8, .y = 0, .w = 8, .h = 6 } });
+    var bar = kit.tools(@src());
     defer bar.deinit();
-    if (icon(@src(), "閉じる", entypo.cross)) return closeSearch();
-    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = search_buf[0 .. search_buf.len - 1] }, .placeholder = "探す" }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 260, .h = dvui.themeGet().font_body.lineHeight() } });
-    if (search_focus) {
-        search_focus = false;
-        dvui.focusWidget(te.data().id, null, null);
-    }
-    const changed = te.text_changed;
-    const entered = te.enter_pressed;
-    const text = te.getText();
+    if (act(@src(), .cross, "閉じる")) return closeSearch();
+    const f = kit.field(@src(), .search, &search_buf, "探す", 280, if (search_focus) .{ 0, search_buf.len } else null, .{});
+    search_focus = false;
+    const changed = f.changed;
+    const entered = f.entered;
+    const text = std.mem.sliceTo(&search_buf, 0);
     if (changed) {
         hits.clearRetainingCapacity();
         hit_at = null;
         eng.search(text, currentPage());
     } else if (entered) nextHit(if (sdl.SDL_GetModState() & sdl.SDL_KMOD_SHIFT != 0) -1 else 1);
     const empty = text.len == 0;
-    te.deinit();
-    if (icon(@src(), "前", entypo.chevron_up)) nextHit(-1);
-    if (icon(@src(), "次", entypo.chevron_down)) nextHit(1);
+    if (act(@src(), .up, "前")) nextHit(-1);
+    if (act(@src(), .below, "次")) nextHit(1);
     var buf: [48]u8 = undefined;
     const count = if (empty) "" else if (hits.items.len == 0) (if (hits_done) "見つかりません" else "探しています") else std.fmt.bufPrint(&buf, "{d} / {d}{s}", .{ (hit_at orelse 0) + 1, hits.items.len, if (hits_done) "" else "+" }) catch "";
-    dvui.labelNoFmt(@src(), count, .{}, .{ .gravity_y = 0.5 });
+    dvui.labelNoFmt(@src(), count, .{}, .{ .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = look.dim } });
 }
 
 fn askPassword() void {

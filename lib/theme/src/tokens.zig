@@ -195,6 +195,7 @@ test "a theme file changes only what it names" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const plain = try parse(Sample, t.allocator, a, default_source, "default.zon");
     var theme = try parse(Sample, t.allocator, a, default_source, "default.zon");
     var diagnostics: std.zon.parse.Diagnostics = undefined;
     try std.zon.parse.updateFromSlice(Sample, &theme, .{ .diagnostics = &diagnostics, .gpa = t.allocator, .arena = a, .source = ".{ .code = .{ .number = .{ .r = 1, .g = 2, .b = 3 } }, .radius = .{ .card = 1 } }", .ignore_unknown_fields = true });
@@ -202,5 +203,5 @@ test "a theme file changes only what it names" {
     try t.expectEqual(0x9f, theme.code.string.r);
     try t.expectEqual(1, theme.radius.card);
     try t.expectEqual(6, theme.radius.control);
-    try t.expectEqual(17, theme.bg.r);
+    try t.expectEqual(plain.bg, theme.bg);
 }

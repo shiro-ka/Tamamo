@@ -65,11 +65,13 @@ pub fn build(t: Tokens) dvui.Theme {
             .text = t.text,
         },
         .highlight = .{
-            .fill = t.accent_tint,
-            .fill_hover = t.accent_tint.lerp(t.accent, 0.15),
-            .fill_press = t.accent_tint.lerp(t.accent, 0.3),
-            .text = t.text,
-            .border = t.accent,
+            .fill = t.text,
+            .fill_hover = t.text,
+            .fill_press = t.text_control,
+            .text = t.bg,
+            .text_hover = t.bg,
+            .text_press = t.bg,
+            .border = t.text,
         },
         .err = .{
             .fill = t.err_tint,

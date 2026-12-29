@@ -76,6 +76,12 @@ pub fn controls() bool {
     return control(.close, "閉じる", 2);
 }
 
+pub fn askClose() void {
+    var e: sdl.SDL_Event = std.mem.zeroes(sdl.SDL_Event);
+    e.window = .{ .type = sdl.SDL_EVENT_WINDOW_CLOSE_REQUESTED, .windowID = sdl.SDL_GetWindowID(handle) };
+    _ = sdl.SDL_PushEvent(&e);
+}
+
 pub fn menu(over: *dvui.WidgetData) void {
     for (dvui.events()) |*e| {
         if (e.handled or e.evt != .mouse or e.evt.mouse.action != .press or e.evt.mouse.button != .right) continue;

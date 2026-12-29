@@ -13,6 +13,7 @@ const moving = @import("transfer.zig");
 const look = @import("tamamo_look");
 const desktop = @import("tamamo_desktop");
 const hud = @import("parts.zig");
+const kit = look.kit;
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
@@ -2453,7 +2454,7 @@ fn clickRow(i: usize, mod: dvui.enums.Mod) Action {
     return .none;
 }
 
-fn dirGlyph(rank: usize) hud.Glyph {
+fn dirGlyph(rank: usize) kit.Glyph {
     return if (rank < 9) @fromBackingInt(@intCast(rank + 1)) else .folder;
 }
 
@@ -2466,7 +2467,7 @@ fn hasExt(name: []const u8, exts: []const []const u8) bool {
     return false;
 }
 
-fn entryGlyph(entry: Entry) hud.Glyph {
+fn entryGlyph(entry: Entry) kit.Glyph {
     if (entry.is_dir) return if (entry.user_dir) |d| dirGlyph(d.rank) else .folder;
     if (hasExt(entry.name, &.{ "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "jxl" })) return .image;
     if (hasExt(entry.name, &.{ "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac" })) return .music;
@@ -2477,7 +2478,7 @@ fn entryGlyph(entry: Entry) hud.Glyph {
     return .file;
 }
 
-fn pathGlyph(path: []const u8) hud.Glyph {
+fn pathGlyph(path: []const u8) kit.Glyph {
     if (std.mem.eql(u8, path, home_path)) return .home;
     if (userdirs.find(labels, path)) |l| return dirGlyph(l.rank);
     if (std.mem.eql(u8, path, "/")) return .drive;
@@ -2872,13 +2873,13 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                     const fh: f32 = @floatFromInt(t.height);
                     const k = @min(1.0, @min(80 / fw, 68 / fh));
                     _ = dvui.image(@src(), .{ .source = .{ .texture = t } }, .{ .label = .{ .text = shown }, .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .{ .w = fw * k, .h = fh * k } });
-                } else hud.glyph(@src(), entryGlyph(entry), 46, if (entry.is_dir) look.accent else look.dim, .{ .gravity_x = 0.5 });
+                } else kit.glyph(@src(), entryGlyph(entry), 46, if (entry.is_dir) look.accent else look.dim, .{ .gravity_x = 0.5 });
                 pic.deinit();
                 dvui.label(@src(), "{s}", .{shown}, .{ .font = look.font(13), .gravity_x = 0.5, .padding = .{ .x = 2, .y = 4, .w = 2, .h = 4 } });
                 continue;
             }
-            hud.row(row.data(), is_marked, hovered);
-            hud.glyph(@src(), entryGlyph(entry), 21, if (entry.is_dir) look.accent else look.dim, .{ .margin = .{ .x = 2, .w = 15 } });
+            kit.row(row.data(), is_marked, hovered);
+            kit.glyph(@src(), entryGlyph(entry), 21, if (entry.is_dir) look.accent else look.dim, .{ .margin = .{ .x = 2, .w = 15 } });
             var buf_a: [64]u8 = undefined;
             var buf_b: [64]u8 = undefined;
             const wide = columns(row.data().contentRect().w);
@@ -2989,48 +2990,19 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     if (left_p != null) dvui.focusWidget(null, null, null);
 }
 
-const head_height = 44;
-
-fn header(gpa: std.mem.Allocator, action: *Action) bool {
-    ensureTabs(gpa) catch return false;
+fn header(gpa: std.mem.Allocator, action: *Action) void {
+    ensureTabs(gpa) catch return;
     saveTab();
-    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = head_height }, .padding = .{ .x = 14, .w = 6 } });
-    defer bar.deinit();
-    for (dvui.events()) |*e| {
-        if (e.handled or e.evt != .mouse) continue;
-        const me = e.evt.mouse;
-        if (me.action == .press and me.button == .middle and bar.data().borderRectScale().r.contains(me.p)) middle_tab = me.p;
-    }
-    defer middle_tab = null;
-    const close = look.frame.controls();
-    const n = tabs.items.len;
-    const room = bar.data().contentRect().w - 96 - 70 - 34;
-    const width = std.math.clamp(room / @as(f32, @floatFromInt(n)) - 4, 36, 176);
-    for (tabs.items, 0..) |t, i| {
-        const title = tabTitle(t);
-        const icon: hud.Glyph = if (t.view == .trash) .trash else pathGlyph(t.current_path);
-        switch (hud.tab(t.uid, title, icon, i == tab_index, n == 1, if (n == 1) std.math.clamp(look.font(14).textSize(title).w + 46, 60, @max(60, room)) else width)) {
-            .none => {},
-            .pick => {
-                tab_choice = i;
-                action.* = .select_tab;
-            },
-            .close => {
-                tab_choice = i;
-                action.* = .close_tab;
-            },
-        }
-        if (n > 1 and hud.last_tab.contains(middle_tab orelse continue)) {
+    var strip: kit.Strip = .begin(@src(), tabs.items.len);
+    for (tabs.items, 0..) |t, i| switch (strip.item(t.uid, tabTitle(t), if (t.view == .trash) .trash else pathGlyph(t.current_path), i == tab_index)) {
+        .none => {},
+        .pick, .close => |hit| {
             tab_choice = i;
-            action.* = .close_tab;
-        }
-    }
-    if (hud.plus(@src(), "新しいタブ")) action.* = .new_tab;
-    look.frame.menu(bar.data());
-    return close;
+            action.* = if (hit == .pick) .select_tab else .close_tab;
+        },
+    };
+    if (strip.end("新しいタブ")) action.* = .new_tab;
 }
-
-var middle_tab: ?dvui.Point.Physical = null;
 
 fn nameField(action: *Action, small: dvui.Font, wide: bool) void {
     var opts: dvui.Options = .{ .font = small, .gravity_y = 0.5, .expand = .horizontal, .margin = .{ .x = 6, .w = 6 }, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 } };
@@ -3054,8 +3026,8 @@ fn rowButton(src: std.lang.SourceLocation, text: []const u8, side: f32) bool {
 fn pathRow(gpa: std.mem.Allocator, action: *Action, next_path: *?[]const u8, small: dvui.Font) !void {
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = 34 }, .padding = .{ .x = 13, .y = 7, .w = 18, .h = 11 } });
     defer line.deinit();
-    if (hud.small(@src(), .back, "戻る", history_back.items.len > 0, .{ .w = 27, .h = 30 }, 18)) action.* = .back;
-    if (hud.small(@src(), .fwd, "進む", history_fwd.items.len > 0, .{ .w = 27, .h = 30 }, 18)) action.* = .forward;
+    if (kit.small(@src(), .back, "戻る", history_back.items.len > 0, .{ .w = 27, .h = 30 }, 18)) action.* = .back;
+    if (kit.small(@src(), .fwd, "進む", history_fwd.items.len > 0, .{ .w = 27, .h = 30 }, 18)) action.* = .forward;
     _ = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 8 } });
 
     if (view == .folder) if (hud.views(layout == .grid)) |grid| {
@@ -3110,33 +3082,12 @@ fn pathRow(gpa: std.mem.Allocator, action: *Action, next_path: *?[]const u8, sma
 fn filterField(action: *Action) void {
     if (mode != .browse) return;
     const wide = std.math.clamp(dvui.windowRect().w * 0.19, 110, 200);
-    var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .gravity_y = 0.5, .margin = .{ .x = 12 }, .padding = .{ .x = 20, .w = 18 }, .min_size_content = .{ .w = wide - 38, .h = 32 }, .max_size_content = .width(wide - 38) });
-    defer field.deinit();
-    hud.filterBack(field.data());
-    if (filterText().len == 0) {
-        hud.glyph(@src(), .search, 15, look.ink.opacity(0.5), .{ .gravity_x = 1 });
-    } else if (dvui.buttonIcon(@src(), "絞り込みをやめる", dvui.entypo.cross, .{ .draw_focus = false }, .{ .fill_color = .{ .color = look.dim } }, .{ .background = false, .gravity_x = 1, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .min_size_content = .all(15) })) action.* = .clear_filter;
-    var te: dvui.TextEntryWidget = undefined;
-    te.init(@src(), .{ .text = .{ .buffer = filter_buf[0 .. filter_buf.len - 1] } }, .{ .id_extra = tab_uid, .font = look.font(14), .expand = .horizontal, .gravity_y = 0.5, .background = false, .border = .{}, .padding = .{}, .margin = .{}, .min_size_content = .{ .w = 20, .h = 20 } });
-    te.processEvents();
-    te.drawBeforeText();
-    if (te.len == 0) te.textLayout.addText("絞り込み", .{ .color_text = .{ .color = look.ink.opacity(0.5) } });
-    te.textLayout.addText(te.text[0..te.len], te.data().options.strip());
-    te.textLayout.addTextDone(te.data().options.strip());
-    if (dvui.focusedWidgetId() == te.data().id) te.drawCursor();
-    dvui.clipSet(te.prevClip);
-    filter_id = te.data().id;
-    if (filter_focus) {
-        dvui.focusWidget(te.data().id, null, null);
-        const end = filterText().len;
-        te.textLayout.selection.start = end;
-        te.textLayout.selection.end = end;
-        te.textLayout.selection.cursor = end;
-        filter_focus = false;
-    }
-    const entered = te.enter_pressed;
-    te.deinit();
+    const field = kit.field(@src(), .search, &filter_buf, "絞り込み", wide, if (filter_focus) .{ filter_buf.len, filter_buf.len } else null, .{ .id_extra = tab_uid, .gravity_x = 1, .margin = .{ .x = 12 } });
+    filter_focus = false;
+    filter_id = field.id;
     filter_on = filterText().len > 0;
+    if (field.cleared) action.* = .clear_filter;
+    const entered = field.entered;
     if (entered) {
         if (cursor == null or !visible(cursor.?)) if (firstVisible()) |i| markOnly(i);
         if (cursor != null) action.* = .enter;
@@ -3303,8 +3254,8 @@ fn footer() void {
 fn frame() !dvui.App.Result {
     if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
     look.frame.begin();
-    defer look.frame.end(head_height);
-    var closing = mode == .browse and tamamo_theme.app.takeCtrl(.q);
+    defer look.frame.end(kit.head_height);
+    const closing = mode == .browse and tamamo_theme.app.takeCtrl(.q);
     const tab_closing = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.w);
     const tab_opening = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.t);
     const gpa = dvui.currentWindow().gpa;
@@ -3327,7 +3278,7 @@ fn frame() !dvui.App.Result {
         defer box.deinit();
         hud.hexes(box.data().contentRectScale(), glow.level, glowStrength());
 
-        if (header(gpa, &action)) closing = true;
+        header(gpa, &action);
         try pathRow(gpa, &action, &next_path, small);
 
         {

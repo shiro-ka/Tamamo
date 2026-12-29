@@ -1,5 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const look = @import("tamamo_look");
+const kit = look.kit;
 const tamamo_theme = @import("tamamo_theme");
 const ui = tamamo_theme.ui;
 const catalog = @import("catalog.zig");
@@ -8,11 +10,12 @@ const work = @import("work.zig");
 const App = catalog.App;
 
 const sdl = dvui.backend.c;
-const entypo = dvui.entypo;
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 940, .h = 740 },
+        .transparent = true,
+        .hidden = true,
         .title = "Tamamo Store",
         .org = "shiro-ka",
         .app = "tamamo-store",
@@ -70,6 +73,7 @@ fn init(win: *dvui.Window) !void {
     snap = .init(gpa);
     back = .{ .gpa = std.heap.c_allocator, .io = dvui.io, .win = win };
     try back.start();
+    kit.dress(win);
 }
 
 fn sync() void {
@@ -177,7 +181,6 @@ fn search() void {
 var search_asked = false;
 
 fn frame() !dvui.App.Result {
-    _ = tamamo_theme.follow();
     var closing = tamamo_theme.app.wantsClose();
     for (dvui.events()) |*e| {
         const leave = switch (e.evt) {
@@ -191,8 +194,11 @@ fn frame() !dvui.App.Result {
     }
     search_asked = tamamo_theme.app.takeCtrl(.f);
     sync();
-    var all = ui.page(@src());
-    defer all.deinit();
+    const all = kit.begin(@src());
+    defer kit.end(all);
+    kit.title(.store, "Store");
+    var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .padding = .{ .x = 16, .w = 16, .h = 14 } });
+    defer body.deinit();
     const working = current != null or waiting.len > 0;
     if (closing and working) {
         asking_close = true;
@@ -222,28 +228,21 @@ fn close() void {
 }
 
 fn top() void {
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .h = 4 } });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .h = 10 } });
     defer row.deinit();
-    if (detail != null and dvui.buttonIcon(@src(), "戻る", entypo.chevron_left, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(18), .padding = .all(7), .margin = .{ .x = 2, .w = 2 } })) close();
-    if (ui.choice(@src(), "探す", detail == null and page == .find)) {
-        page = .find;
-        close();
-    }
+    if (detail != null and kit.act(@src(), .back, "戻る")) close();
     var buf: [64]u8 = undefined;
     const text = if (updates > 0) std.fmt.bufPrint(&buf, "入っているもの(更新 {d})", .{updates}) catch "" else "入っているもの";
-    if (ui.choice(@src(), text, detail == null and page == .installed)) {
-        page = .installed;
+    if (kit.choose(@src(), &.{ "探す", text }, if (detail != null) null else if (page == .find) 0 else 1, .{})) |i| {
+        page = if (i == 0) .find else .installed;
         close();
     }
-    const h = dvui.themeGet().font_body.lineHeight();
-    const w = std.math.clamp(dvui.windowRect().w - 460, 100, 320);
-    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = query[0 .. query.len - 1] }, .placeholder = "名前や説明で探す" }, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = w, .h = h }, .max_size_content = .{ .w = w, .h = h + 20 } });
-    if (dvui.firstFrame(te.data().id) or search_asked) dvui.focusWidget(te.data().id, null, null);
-    if (te.text_changed) {
+    const w = std.math.clamp(dvui.windowRect().w - 420, 140, 320);
+    const f = kit.field(@src(), .search, &query, "名前や説明で探す", w, if (dvui.firstFrame(row.data().id) or search_asked) .{ 0, query.len } else null, .{ .gravity_x = 1 });
+    if (f.changed) {
         page = .find;
         close();
     }
-    te.deinit();
 }
 
 fn nameOf(ref: []const u8) []const u8 {
@@ -260,11 +259,11 @@ fn closeBar() void {
     if (leaving) return;
     var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer group.deinit();
-    if (ui.choice(@src(), "やめて閉じる", false)) {
+    if (kit.button(@src(), "やめて閉じる", false, .{})) {
         leaving = true;
         back.stopAll();
     }
-    if (ui.choice(@src(), "続ける", true)) asking_close = false;
+    if (kit.button(@src(), "続ける", true, .{})) asking_close = false;
 }
 
 fn progress() void {
@@ -279,7 +278,7 @@ fn progress() void {
         };
         const a = dvui.currentWindow().arena();
         const more = if (waiting.len > 0) a.print("・あと {d} 件", .{waiting.len}) catch "" else "";
-        if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5 })) back.stop();
+        if (kit.button(@src(), "やめる", false, .{ .gravity_x = 1 })) back.stop();
         dvui.labelNoFmt(@src(), a.print("{s} {s}{s}", .{ nameOf(j.ref), what, more }) catch "", .{}, .{ .gravity_y = 0.5 });
         dvui.progress(@src(), .{ .percent = @as(f32, @floatFromInt(total % 100)) / 100 }, .{ .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 80, .h = 8 }, .margin = .{ .x = 10, .w = 10 } });
     }
@@ -348,7 +347,7 @@ fn entry(ref: []const u8, name: []const u8, about: []const u8, i: usize, w: f32)
     });
     row.processEvents();
     hot = row.hovered();
-    if (hot) row.data().borderRectScale().r.fill(.all(tamamo_theme.current.radius.control * row.data().borderRectScale().s), .{ .color = .{ .color = dvui.themeGet().color(.control, .fill).opacity(0.5) } });
+    kit.row(row.data(), false, hot);
     {
         var inner = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
         defer inner.deinit();
@@ -386,7 +385,7 @@ fn listArea(id_extra: usize, count: usize, comptime each: fn (usize, f32) void) 
     var si: dvui.ScrollInfo = dvui.dataGet(null, id, "scroll", dvui.ScrollInfo) orelse .{ .vertical = .given };
     si.virtual_size.h = @as(f32, @floatFromInt(count)) * row_h;
     defer dvui.dataSet(null, id, "scroll", si);
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si }, ui.card(.{ .id_extra = id_extra, .expand = .both }));
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si, .vertical_bar = .auto_overlay }, .{ .id_extra = id_extra, .expand = .both, .background = false });
     defer scroll.deinit();
     const from: usize = @intFromFloat(@max(0, si.viewport.y / row_h));
     const to = @min(count, from + @as(usize, @intFromFloat(si.viewport.h / row_h)) + 2);
@@ -426,7 +425,7 @@ fn installedPage() void {
         const a = dvui.currentWindow().arena();
         const text = if (!checked) "更新を調べています" else if (check_failed) "更新を調べられませんでした。ネットワークを確かめてから、開き直してください" else if (updates == 0) "すべて新しいバージョンです。更新は毎日、自動でも入ります" else if (parts > 0) a.print("更新があります({d} 件。うち、アプリが使う部品 {d} 件)", .{ updates, parts }) catch "" else a.print("更新があります({d} 件)", .{updates}) catch "";
         if (updates > 0 and current == null and waiting.len == 0) {
-            if (dvui.button(@src(), "すべて更新", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = .highlight })) back.add(.update, "", "");
+            if (kit.button(@src(), "すべて更新", true, .{ .gravity_x = 1 })) back.add(.update, "", "");
         }
         dvui.labelNoFmt(@src(), text, .{}, .{ .gravity_y = 0.5, .font = ui.small() });
     }

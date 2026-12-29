@@ -144,7 +144,7 @@ const Job = struct {
 };
 
 pub fn launch(argv: []const []const u8) void {
-    tamamo_theme.app.launch(argv) catch |err| say(@errorName(err));
+    tamamo_theme.app.launch(argv) catch say("始められませんでした");
 }
 
 pub fn act(argv: []const []const u8) void {

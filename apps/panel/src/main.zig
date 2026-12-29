@@ -2047,7 +2047,7 @@ fn saveWidgets() void {
     timer.set.y = desktop.partOf(timer_at[1] - d[1], d[3], timer_mod.size);
     var all = desktop.load(arena.allocator(), io);
     all.timer = timer.set;
-    desktop.save(arena.allocator(), io, all) catch {};
+    desktop.save(arena.allocator(), io, all) catch warn("タイマーの場所を保存できませんでした", "ディスクの空きを確かめてください");
 }
 
 fn syncTimer(shell: *layer.Shell, wins: *const layer.Windows) void {
@@ -2456,7 +2456,7 @@ pub fn choosePower(wins: *layer.Windows, i: usize) bool {
     return false;
 }
 
-fn warn(title: []const u8, body: []const u8) void {
+pub fn warn(title: []const u8, body: []const u8) void {
     const child = std.process.spawn(io, .{ .argv = &.{ "notify-send", "-a", "Tamamo", "-u", "critical", title, body }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
     (std.Thread.spawn(.{}, reap, .{child}) catch return).detach();
 }
@@ -2607,7 +2607,7 @@ fn savePins(gone: ?[]const u8) void {
     };
     var next_set = set;
     next_set.pins = ids.items;
-    config.save(gpa, io, next_set) catch {};
+    config.save(gpa, io, next_set) catch warn("パネルの設定を保存できませんでした", "ディスクの空きを確かめてください");
 }
 
 fn menuLook(y: f32, at: ?[2]f32, opts: dvui.Options) dvui.Options {

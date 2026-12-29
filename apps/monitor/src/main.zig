@@ -1,5 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const look = @import("tamamo_look");
+const kit = look.kit;
 const tamamo_theme = @import("tamamo_theme");
 const ui = tamamo_theme.ui;
 const watching = @import("watch.zig");
@@ -16,6 +18,8 @@ const Group = groups.Group;
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 900, .h = 720 },
+        .transparent = true,
+        .hidden = true,
         .title = "Tamamo Monitor",
         .org = "shiro-ka",
         .app = "tamamo-monitor",
@@ -71,6 +75,7 @@ fn init(win: *dvui.Window) !void {
     arena = .init(gpa);
     watch = .{ .gpa = std.heap.c_allocator, .win = win };
     try watch.start();
+    kit.dress(win);
 }
 
 fn dupeItems(a: std.mem.Allocator, from: []const Item) ![]Item {
@@ -186,14 +191,16 @@ fn share(cpu: f32) f32 {
 var search_asked = false;
 
 fn frame() !dvui.App.Result {
-    _ = tamamo_theme.follow();
     const closing = tamamo_theme.app.wantsClose();
     search_asked = tamamo_theme.app.takeCtrl(.f);
     watch.look(tamamo_theme.app.focused());
     try sync();
     follow();
-    var all = ui.page(@src());
-    defer all.deinit();
+    const all = kit.begin(@src());
+    defer kit.end(all);
+    kit.title(.chart, "Monitor");
+    var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .padding = .{ .x = 16, .w = 16, .h = 14 } });
+    defer body.deinit();
     cards();
     tools();
     slow();
@@ -277,31 +284,25 @@ fn graph(rs: dvui.RectScale, g: *const [watching.history]f32, most: f32, col: dv
 }
 
 fn tools() void {
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 2, .y = 6, .w = 2, .h = 4 } });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 2, .y = 10, .w = 2, .h = 8 } });
     defer row.deinit();
-    if (ui.choice(@src(), "自分のもの", !everyone)) {
-        everyone = false;
-        stale = true;
-    }
-    if (ui.choice(@src(), "すべて", everyone)) {
-        everyone = true;
+    if (kit.choose(@src(), &.{ "自分のもの", "すべて" }, @intFromBool(everyone), .{})) |i| {
+        everyone = i == 1;
         stale = true;
     }
     if (picked != null) {
         const on = armed();
         const id = dvui.parentGet().extendId(@src(), 0);
         if (on) dvui.timer(id, @intCast(@divTrunc(armed_until - dvui.frameTimeNS(), std.time.ns_per_us) + 1000));
-        if (dvui.button(@src(), if (on) "もう一度押すと終了" else "終了", .{ .draw_focus = false }, .{ .gravity_x = 1, .gravity_y = 0.5, .style = if (on) .err else .control })) press();
+        if (kit.button(@src(), if (on) "もう一度押すと終了" else "終了", false, .{ .gravity_x = 1, .style = if (on) .err else .control })) press();
     }
     {
-        const w = std.math.clamp(dvui.windowRect().w - 560, 80, 220);
-        var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = filter_buf[0 .. filter_buf.len - 1] }, .placeholder = "絞り込む" }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = w, .h = dvui.themeGet().font_body.lineHeight() }, .max_size_content = .{ .w = w, .h = 100 } });
-        if (search_asked) dvui.focusWidget(te.data().id, null, null);
-        if (te.text_changed) {
+        const w = std.math.clamp(dvui.windowRect().w - 520, 120, 240);
+        const f = kit.field(@src(), .search, &filter_buf, "絞り込む", w, if (search_asked) .{ 0, filter_buf.len } else null, .{});
+        if (f.changed) {
             stale = true;
             rank.clearRetainingCapacity();
         }
-        te.deinit();
     }
     if (message.len > 0) dvui.labelNoFmt(@src(), message, .{}, .{ .gravity_y = 0.5, .font = ui.small() });
 }
@@ -314,10 +315,10 @@ fn slow() void {
     dvui.labelNoFmt(@src(), text, .{}, .{ .margin = .all(4) });
     var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer group.deinit();
-    if (ui.pressTwice(@src(), "", "強制終了", "もう一度押すと強制終了", .{ .gravity_y = 0.5 })) {
+    if (ui.pressTwice(@src(), "", "強制終了", "もう一度押すと強制終了", kit.plain())) {
         for (asked.items) |t| _ = signal(t, .KILL);
     }
-    if (dvui.button(@src(), "待つ", .{ .draw_focus = false }, .{ .gravity_y = 0.5 })) forget();
+    if (kit.button(@src(), "待つ", false, .{})) forget();
 }
 
 fn forget() void {
@@ -345,7 +346,7 @@ fn head(src: std.lang.SourceLocation, text: []const u8, s: Sort, opts: dvui.Opti
 }
 
 fn header() void {
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 4, .w = 14 } });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 4, .w = 8 } });
     defer row.deinit();
     head(@src(), "メモリ", .mem, .{ .gravity_x = 1, .min_size_content = .{ .w = num_w - 12 } });
     head(@src(), "CPU", .cpu, .{ .gravity_x = 1, .min_size_content = .{ .w = num_w - 12 } });
@@ -358,7 +359,7 @@ fn table() !void {
     var si: dvui.ScrollInfo = dvui.dataGet(null, id, "scroll", dvui.ScrollInfo) orelse .{ .vertical = .given };
     si.virtual_size.h = row_h * @as(f32, @floatFromInt(rows.items.len));
     defer dvui.dataSet(null, id, "scroll", si);
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si }, ui.card(.{ .expand = .both }));
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false });
     defer scroll.deinit();
     const was_in = mouse_in;
     mouse_in = scroll.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt);
@@ -378,12 +379,10 @@ fn drawRow(r: Row, i: usize, h: f32, w: f32) void {
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .id_extra = key,
         .rect = .{ .x = 0, .y = @as(f32, @floatFromInt(i)) * h, .w = w, .h = h },
-        .background = on,
-        .style = if (on) .highlight else .content,
-        .corners = .all(theme.radius.part),
-        .padding = .{ .x = if (r.member == null) 4 else 34, .w = 14 },
+        .padding = .{ .x = if (r.member == null) 6 else 36, .w = 14 },
     });
     defer row.deinit();
+    kit.row(row.data(), on, row.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt));
     if (r.member == null) {
         if (many) {
             const open = opened.contains(g.key);

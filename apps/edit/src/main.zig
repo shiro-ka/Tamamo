@@ -1,5 +1,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const look = @import("tamamo_look");
+const kit = look.kit;
 const tamamo_theme = @import("tamamo_theme");
 const buffers = @import("buffer.zig");
 const files = @import("file.zig");
@@ -10,12 +12,13 @@ const Buffer = buffers.Buffer;
 const Mark = buffers.Mark;
 
 const sdl = dvui.backend.c;
-const entypo = dvui.entypo;
 const Physical = dvui.Rect.Physical;
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 900, .h = 700 },
+        .transparent = true,
+        .hidden = true,
         .title = "Tamamo Edit",
         .org = "shiro-ka",
         .app = "tamamo-edit",
@@ -118,6 +121,7 @@ fn init(win: *dvui.Window) !void {
         open(full) catch |err| fail(err);
     }
     startDrafts() catch |err| std.log.warn("控えを用意できません: {}", .{err});
+    kit.dress(win);
 }
 
 fn startDrafts() !void {
@@ -847,7 +851,6 @@ fn askClose() void {
 }
 
 fn frame() !dvui.App.Result {
-    _ = tamamo_theme.follow();
     if (leaving_now.load(.acquire) and !left_ready.load(.acquire)) {
         if (buf.dirty()) keepDraft(true);
         left_ready.store(true, .release);
@@ -864,8 +867,9 @@ fn frame() !dvui.App.Result {
     }
     lookOutside();
     {
-        var all = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .style = .window });
-        defer all.deinit();
+        const all = kit.begin(@src());
+        defer kit.end(all);
+        kit.title(.doc, dvui.currentWindow().arena().print("{s}{s}", .{ if (buf.dirty()) "● " else "", if (path.len == 0) "無題" else std.fs.path.basename(path) }) catch "無題");
         globalKeys();
         bar();
         statusBar();
@@ -935,35 +939,19 @@ fn newWindow() void {
 
 const Field = struct { changed: bool, entered: bool };
 
-fn field(src: std.lang.SourceLocation, b: []u8, hint: []const u8, w: f32, first: bool, part: ?[2]usize) Field {
-    var te = dvui.textEntry(src, .{ .text = .{ .buffer = b[0 .. b.len - 1] }, .placeholder = hint }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = w, .h = dvui.themeGet().font_body.lineHeight() }, .max_size_content = .{ .w = w, .h = 100 } });
-    defer te.deinit();
-    if (first and focus_field) {
-        focus_field = false;
-        dvui.focusWidget(te.data().id, null, null);
-        const p = part orelse [2]usize{ 0, te.len };
-        te.textLayout.selection.start = p[0];
-        te.textLayout.selection.end = p[1];
-        te.textLayout.selection.cursor = te.textLayout.selection.end;
-    }
-    return .{ .changed = te.text_changed, .entered = te.enter_pressed };
-}
-
-fn icon(src: std.lang.SourceLocation, name: []const u8, svg: []const u8) bool {
-    return dvui.buttonIcon(src, name, svg, .{ .draw_focus = false }, .{}, .{ .gravity_y = 0.5, .min_size_content = .all(16), .padding = .all(theme.space.part + 3), .margin = .{ .x = 2, .w = 2 }, .corners = .all(theme.radius.part), .tab_index = 0 });
-}
-
-fn button(src: std.lang.SourceLocation, text: []const u8, main_one: bool) bool {
-    return dvui.button(src, text, .{ .draw_focus = false }, .{ .gravity_y = 0.5, .style = if (main_one) .highlight else .control });
+fn field(src: std.lang.SourceLocation, which: ?kit.Glyph, b: []u8, hint: []const u8, w: f32, first: bool, part: ?[2]usize) kit.Field {
+    const now_first = first and focus_field;
+    if (now_first) focus_field = false;
+    return kit.field(src, which, b, hint, w, if (now_first) part orelse .{ 0, b.len } else null, .{});
 }
 
 fn label(src: std.lang.SourceLocation, text: []const u8) void {
-    dvui.labelNoFmt(src, text, .{}, .{ .gravity_y = 0.5 });
+    dvui.labelNoFmt(src, text, .{}, .{ .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = look.dim } });
 }
 
 fn bar() void {
     if (mode == .edit) return;
-    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = @backingInt(mode), .expand = .horizontal, .padding = .all(theme.space.part + 2) });
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = @backingInt(mode), .expand = .horizontal, .padding = .{ .x = 14, .y = 2, .w = 14, .h = 8 } });
     defer row.deinit();
     const notice: []const u8 = switch (mode) {
         .closing => "保存していない変更があります",
@@ -971,33 +959,33 @@ fn bar() void {
         .restore => "前に、保存しないまま終わった文があります",
         else => "",
     };
-    if (notice.len > 0) dvui.labelNoFmt(@src(), notice, .{}, .{ .margin = .all(4) });
+    if (notice.len > 0) dvui.labelNoFmt(@src(), notice, .{}, .{ .margin = .all(4), .font = look.font(14) });
     var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer group.deinit();
     switch (mode) {
         .edit => {},
         .find => {
             const w = std.math.clamp((dvui.windowRect().w - 460) / 2, 60, 220);
-            const f = field(@src(), &find_buf, "探す", w, true, null);
+            const f = field(@src(), .search, &find_buf, "探す", w, true, null);
             findAll();
             if (f.changed) {
                 anchor = selection()[0];
                 cursor = anchor;
                 if (hits.items.len > 0) takeHit(hitFrom(cursor));
             } else if (f.entered) nextHit(sdl.SDL_GetModState() & sdl.SDL_KMOD_SHIFT != 0);
-            if (icon(@src(), "前", entypo.chevron_up)) nextHit(true);
-            if (icon(@src(), "次", entypo.chevron_down)) nextHit(false);
-            const r = field(@src(), &with_buf, "置き換える文字", w, false, null);
-            if (button(@src(), "置き換える", false) or r.entered) replaceOne();
-            if (button(@src(), "全部", false)) replaceAll();
+            if (kit.act(@src(), .up, "前")) nextHit(true);
+            if (kit.act(@src(), .below, "次")) nextHit(false);
+            const r = field(@src(), null, &with_buf, "置き換える文字", w, false, null);
+            if (kit.button(@src(), "置き換える", false, .{}) or r.entered) replaceOne();
+            if (kit.button(@src(), "全部", false, .{})) replaceAll();
             var b: [48]u8 = undefined;
             const n = hits.items.len;
             label(@src(), if (hits_for.len == 0) "" else if (n == 0) "見つかりません" else if (currentHit()) |i| std.fmt.bufPrint(&b, "{d} / {d}", .{ i + 1, n }) catch "" else std.fmt.bufPrint(&b, "{d} か所", .{n}) catch "");
         },
         .line => {
             label(@src(), "行の番号");
-            const f = field(@src(), &line_buf, "", 100, true, null);
-            if (button(@src(), "移る", true) or f.entered) {
+            const f = field(@src(), null, &line_buf, "", 130, true, null);
+            if (kit.button(@src(), "移る", true, .{}) or f.entered) {
                 const n = std.fmt.parseInt(usize, std.mem.trim(u8, fieldText(&line_buf), " "), 10) catch return leave();
                 leave();
                 moveTo(buf.lineStart(std.math.clamp(n, 1, buf.lineCount()) - 1), false);
@@ -1006,18 +994,18 @@ fn bar() void {
         .save_as => {
             label(@src(), "保存する場所");
             const text = fieldText(&path_buf);
-            const f = field(@src(), &path_buf, "", std.math.clamp(dvui.windowRect().w - 330, 120, 420), true, .{ text.len - std.fs.path.basename(text).len, text.len - std.fs.path.extension(text).len });
+            const f = field(@src(), null, &path_buf, "", std.math.clamp(dvui.windowRect().w - 330, 120, 420), true, .{ text.len - std.fs.path.basename(text).len, text.len - std.fs.path.extension(text).len });
             if (f.changed) asked_over = 0;
-            const go = button(@src(), if (asked_over != 0) "上書きする" else "保存", true) or f.entered;
+            const go = kit.button(@src(), if (asked_over != 0) "上書きする" else "保存", true, .{}) or f.entered;
             if (go and fieldText(&path_buf).len > 0) saveAs(fieldText(&path_buf));
         },
         .closing => {
-            if (button(@src(), "保存して閉じる", true)) saveAndClose();
-            if (button(@src(), "保存しないで閉じる", false)) quit = true;
+            if (kit.button(@src(), "保存して閉じる", true, .{})) saveAndClose();
+            if (kit.button(@src(), "保存しないで閉じる", false, .{})) quit = true;
         },
         .changed => {
-            if (button(@src(), "上書きする", true)) _ = save(true);
-            if (button(@src(), "変更を捨てて読み直す", false)) {
+            if (kit.button(@src(), "上書きする", true, .{})) _ = save(true);
+            if (kit.button(@src(), "変更を捨てて読み直す", false, .{})) {
                 close_after = false;
                 if (reload()) {
                     leave();
@@ -1026,17 +1014,17 @@ fn bar() void {
             }
         },
         .restore => {
-            if (button(@src(), "戻す", true)) return restore();
-            if (tamamo_theme.ui.pressTwice(@src(), "", "捨てる", "もう一度押すと捨てる", .{ .gravity_y = 0.5 })) return forget();
+            if (kit.button(@src(), "戻す", true, .{})) return restore();
+            if (tamamo_theme.ui.pressTwice(@src(), "", "捨てる", "もう一度押すと捨てる", kit.plain())) return forget();
         },
     }
-    if (icon(@src(), if (mode == .find or mode == .line) "閉じる" else if (mode == .restore) "あとで" else "やめる", entypo.cross)) leave();
+    if (kit.act(@src(), .cross, if (mode == .find or mode == .line) "閉じる" else if (mode == .restore) "あとで" else "やめる")) leave();
 }
 
 fn statusBar() void {
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 1, .padding = .{ .x = 10, .y = 2, .w = 6, .h = 2 } });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 1, .min_size_content = .{ .h = 28 }, .padding = .{ .x = 18, .w = 12, .h = 4 } });
     defer row.deinit();
-    const small = tamamo_theme.ui.small();
+    const small = look.font(13);
     const flat: dvui.Options = .{ .gravity_x = 1, .gravity_y = 0.5, .font = small, .background = false, .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 }, .margin = .{} };
     if (dvui.button(@src(), form.code.label(), .{ .draw_focus = false }, flat)) {
         form.code = if (form.code == .utf8) .sjis else .utf8;

@@ -304,7 +304,7 @@ fn keep() void {
 fn write() void {
     var arena: std.heap.ArenaAllocator = .init(main.gpa);
     defer arena.deinit();
-    config.save(shelf.Saved, arena.allocator(), main.io, shelf.file, saved) catch {};
+    config.save(shelf.Saved, arena.allocator(), main.io, shelf.file, saved) catch main.warn("起動メニューの設定を保存できませんでした", "ディスクの空きを確かめてください");
 }
 
 fn pinOf(id: []const u8) ?pins.Pin {
@@ -338,6 +338,18 @@ fn askShots(wins: *layer.Windows) void {
     if (main.previews) |p| p.request(targets[0..shot_n], true);
 }
 
+fn grown() f32 {
+    return std.math.clamp(@import("tamamo_theme").current.font_size / 17, 0.8, 1.5);
+}
+
+fn enlarged(src: std.lang.SourceLocation, l: Layout, comptime inside: fn (Layout) void) void {
+    var k = grown();
+    const whole = dvui.windowRect();
+    var box = dvui.scale(src, .{ .scale = &k }, .{ .rect = .{ .w = whole.w, .h = whole.h } });
+    defer box.deinit();
+    inside(l);
+}
+
 const Layout = struct {
     rs: dvui.RectScale,
     x: f32,
@@ -351,11 +363,13 @@ const Layout = struct {
 
     fn make(bi: usize) Layout {
         const area = main.areaOf(bi);
-        const x: f32 = @floatFromInt(area[0]);
-        const w: f32 = @floatFromInt(area[2]);
-        const bottom: f32 = @floatFromInt(area[1] + area[3]);
+        const k = grown();
+        const x = @as(f32, @floatFromInt(area[0])) / k;
+        const w = @as(f32, @floatFromInt(area[2])) / k;
+        const bottom = @as(f32, @floatFromInt(area[1] + area[3])) / k;
         var l: Layout = undefined;
         l.rs = dvui.windowRectScale();
+        l.rs.s *= k;
         l.x = x + 28;
         l.w = w - 52;
         l.body = bottom - 18 - body_h;
@@ -1289,7 +1303,9 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     goal = @min(goal, rowCount(l) -| rows);
     glide();
     var holes: [16]Rect = undefined;
-    background(l, main.platesOf(bi, &holes));
+    const plates_now = main.platesOf(bi, &holes);
+    for (holes[0..plates_now.len]) |*h| h.* = h.scale(1 / grown(), Rect);
+    background(l, holes[0..plates_now.len]);
     const now = if (main.moving()) patch.clock(.MONOTONIC) else 0;
     {
         const old = dvui.clip(l.phys(.{ .x = 0, .y = l.line + 16, .w = l.rs.r.w / l.rs.s, .h = 400 }));
@@ -1305,8 +1321,8 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     player(l);
     person(l);
     buttons(l);
-    search(l);
-    folderBox(l);
+    enlarged(@src(), l, search);
+    enlarged(@src(), l, folderBox);
     drawSheet(l);
     ghost(l);
     ticking();

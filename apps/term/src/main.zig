@@ -7,11 +7,15 @@ const keys = @import("keys.zig");
 const Pty = @import("pty.zig").Pty;
 const Line = @import("pty.zig").Line;
 const url = @import("url.zig");
+const hud = @import("tamamo_look");
+const kit = hud.kit;
 const sdl = dvui.backend.c;
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 860, .h = 540 },
+        .transparent = true,
+        .hidden = true,
         .title = "Tamamo Term",
         .org = "shiro-ka",
         .app = "tamamo-term",
@@ -193,6 +197,7 @@ fn init(win: *dvui.Window) !void {
 
     cur = try .create(gpa, if (command.len > 0) command else null, workdir);
     try tabs.append(gpa, cur);
+    kit.dress(win);
 }
 
 fn readFont(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -326,9 +331,9 @@ fn stepFind(to: vt.search.Screen.Select) void {
 }
 
 fn findBar(gpa: std.mem.Allocator) void {
-    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(theme.space.part + 2) });
+    var bar = kit.tools(@src());
     defer bar.deinit();
-    const font = tamamo_theme.ui.small();
+    const font = hud.font(14);
     var close = false;
     var step: ?vt.search.Screen.Select = null;
     for (dvui.events()) |*e| if (e.evt == .key and !e.handled and e.evt.key.action != .up) switch (e.evt.key.code) {
@@ -342,18 +347,13 @@ fn findBar(gpa: std.mem.Allocator) void {
         },
         else => {},
     };
-    const small: dvui.Options = .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(12), .padding = .all(theme.space.part + 1), .margin = .{ .x = 4 } };
-    if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, small)) close = true;
-    if (dvui.buttonIcon(@src(), "下へ", dvui.entypo.chevron_down, .{}, .{}, small)) step = .prev;
-    if (dvui.buttonIcon(@src(), "上へ", dvui.entypo.chevron_up, .{}, .{}, small)) step = .next;
-    if (find_buf[0] != 0) dvui.label(@src(), "{d} / {d}", .{ find_now[0], find_now[1] }, .{ .font = font, .gravity_x = 1, .gravity_y = 0.5 });
-    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &find_buf }, .placeholder = "探す" }, .{ .font = font, .expand = .horizontal });
-    if (find_focus) {
-        find_focus = false;
-        dvui.focusWidget(te.data().id, null, null);
-    }
-    const changed = te.text_changed;
-    te.deinit();
+    const f = kit.field(@src(), .search, &find_buf, "探す", std.math.clamp(bar.data().contentRect().w - 260, 140, 420), if (find_focus) .{ 0, find_buf.len } else null, .{});
+    find_focus = false;
+    const changed = f.changed;
+    if (kit.act(@src(), .up, "上へ")) step = .next;
+    if (kit.act(@src(), .below, "下へ")) step = .prev;
+    if (kit.act(@src(), .cross, "閉じる")) close = true;
+    if (find_buf[0] != 0) dvui.label(@src(), "{d} / {d}", .{ find_now[0], find_now[1] }, .{ .font = font, .gravity_y = 0.5 });
     if (close) return closeFind();
     if (changed) startSearch(gpa) else if (step) |d| stepFind(d);
 }
@@ -378,26 +378,18 @@ fn sweepTabs(gpa: std.mem.Allocator) void {
 }
 
 fn tabBar(gpa: std.mem.Allocator) void {
-    var bar = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.panel }, .corners = .all(0), .padding = .all(theme.space.part) });
-    defer bar.deinit();
+    var strip: kit.Strip = .begin(@src(), tabs.items.len);
     var closing: ?*Tab = null;
-    const font = tamamo_theme.ui.fine();
-    for (tabs.items) |t| {
-        var item = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .id_extra = @intFromPtr(t),
-            .expand = .horizontal,
-            .background = true,
-            .color_fill = .{ .color = if (t == cur) theme.accent_tint else theme.item },
-            .margin = .{ .x = 2, .w = 2 },
-            .padding = .{ .x = 8, .y = 2, .w = 4, .h = 2 },
-            .corners = .all(theme.radius.control),
-        });
-        defer item.deinit();
-        if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .all(10), .padding = .all(theme.space.part), .margin = .{} })) closing = t;
-        dvui.labelNoFmt(@src(), t.name(), .{}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .padding = .{} });
-        if (dvui.clicked(item.data(), .{}) and t != cur) select(t);
-    }
-    if (closing) |t| closeTab(gpa, t);
+    var picked: ?*Tab = null;
+    for (tabs.items) |t| switch (strip.item(@intFromPtr(t), t.name(), .term, t == cur)) {
+        .none => {},
+        .pick => picked = t,
+        .close => closing = t,
+    };
+    const more = strip.end("新しいタブ");
+    if (closing) |t| return closeTab(gpa, t);
+    if (picked) |t| if (t != cur) select(t);
+    if (more) newTab(gpa);
 }
 
 fn wake() void {
@@ -815,16 +807,20 @@ fn recolor() void {
 fn frame() !dvui.App.Result {
     woken.store(false, .release);
     const gpa = dvui.currentWindow().gpa;
-    if (tamamo_theme.follow()) recolor();
+    if (tamamo_theme.follow()) {
+        hud.wear(dvui.currentWindow());
+        recolor();
+    }
     sweepTabs(gpa);
     if (tabs.items.len == 0) return .close;
 
-    var column = dvui.box(@src(), .{}, .{ .expand = .both });
-    defer column.deinit();
-    if (tabs.items.len > 1) tabBar(gpa);
+    const column = kit.begin(@src());
+    defer kit.end(column);
+    tabBar(gpa);
+    if (tabs.items.len == 0) return .close;
     if (finding) findBar(gpa);
 
-    var box = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .all(pad), .background = true, .color_fill = .{ .color = theme.bg }, .corners = .all(0) });
+    var box = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 16, .y = 2, .w = 12, .h = 10 } });
     defer box.deinit();
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);

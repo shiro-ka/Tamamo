@@ -588,7 +588,7 @@ pub fn frame(gpa: std.mem.Allocator) void {
                 tellGuard('k');
                 var ar: std.heap.ArenaAllocator = .init(gpa);
                 defer ar.deinit();
-                save(ar.allocator(), dvui.io) catch |err| run.say(@errorName(err));
+                save(ar.allocator(), dvui.io) catch run.say("設定を保存できませんでした");
                 link.tell(.{ .@"pause-screens" = false });
                 seen = 0;
             }
