@@ -53,7 +53,7 @@ for script in /usr/libexec/tamamo-*; do
     esac
 done
 
-for name in dolphin konsole kate kwrite spectacle plasma-discover plasma-systemmonitor plasma-welcome khelpcenter kdebugsettings kjournald kfind krfb kcharselect kinfocenter kde-connect; do
+for name in dolphin konsole kate kwrite spectacle plasma-discover plasma-systemmonitor plasma-welcome khelpcenter kdebugsettings kjournald kfind krfb kcharselect kinfocenter kde-connect ark kwalletmanager5 htop nvtop; do
     rpm -q --quiet "${name}" && miss "removal of ${name}"
 done
 grep -qx 'Exec=/usr/libexec/tamamo-show-files' /usr/share/dbus-1/services/tamamo-show-files.service || miss "FileManager1"

@@ -60,7 +60,7 @@ const symbol_path = font_dir ++ "google-noto/NotoSansSymbols2-Regular.ttf";
 const pad: f32 = 6;
 const hold_limit_ns = 1 * std.time.ns_per_s;
 const click_ms = 400;
-const default_font: f32 = 13;
+const default_font: f32 = @floatFromInt((desktop.Term{}).font_size);
 const min_font: f32 = 8;
 const max_font: f32 = 40;
 
@@ -206,11 +206,15 @@ fn init(win: *dvui.Window) !void {
     kit.dress(win);
 }
 
+fn wear(t: desktop.Term) void {
+    glass.a = @intCast((100 - @as(u32, @min(100, t.see_through))) * 255 / 100);
+    font_size = std.math.clamp(@as(f32, @floatFromInt(t.font_size)), min_font, max_font);
+}
+
 fn tint(gpa: std.mem.Allocator) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const clear: u32 = @min(100, desktop.load(arena.allocator(), dvui.io).term.see_through);
-    glass.a = @intCast((100 - clear) * 255 / 100);
+    wear(desktop.load(arena.allocator(), dvui.io).term);
 }
 
 fn readFont(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -400,7 +404,7 @@ fn change(gpa: std.mem.Allocator, to: desktop.Term) void {
     var all = desktop.load(arena.allocator(), dvui.io);
     all.term = to;
     unsaved = if (desktop.save(arena.allocator(), dvui.io, all)) false else |_| true;
-    glass.a = @intCast((100 - @as(u32, @min(100, to.see_through))) * 255 / 100);
+    wear(to);
 }
 
 fn settingRow(idx: usize, name: []const u8) *dvui.BoxWidget {
@@ -412,7 +416,7 @@ fn settingRow(idx: usize, name: []const u8) *dvui.BoxWidget {
 fn settings(gpa: std.mem.Allocator) void {
     if (!settling) return;
     var sheet: kit.Sheet = undefined;
-    if (!kit.sheet(&sheet, @src(), &settling, gear_at, .{ .w = 400, .h = if (unsaved) 142 else 112 })) return;
+    if (!kit.sheet(&sheet, @src(), &settling, gear_at, .{ .w = 400, .h = if (unsaved) 184 else 154 })) return;
     defer sheet.deinit();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -430,7 +434,20 @@ fn settings(gpa: std.mem.Allocator) void {
         }
     }
     {
-        const line = settingRow(1, "副のボタンを押すと");
+        const line = settingRow(1, "文字の大きさ");
+        defer line.deinit();
+        const span = max_font - min_font;
+        var part = (@as(f32, @floatFromInt(now.font_size)) - min_font) / span;
+        const moved = kit.slider(@src(), &part, 1 / span, &.{}, true, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 170, .h = 24 } });
+        const next: u8 = @round(min_font + std.math.clamp(part, 0, 1) * span);
+        dvui.labelEx(@src(), "{d}", .{next}, .{ .align_x = 1 }, .{ .padding = .{}, .gravity_y = 0.5, .min_size_content = .{ .w = 58 }, .font = hud.font(14.5), .color_text = .{ .color = hud.ink } });
+        if (moved and next != now.font_size) {
+            now.font_size = next;
+            change(gpa, now);
+        }
+    }
+    {
+        const line = settingRow(2, "副のボタンを押すと");
         defer line.deinit();
         if (kit.choose(@src(), &.{ "メニュー", "貼り付け" }, @backingInt(now.menu_button), .{ .margin = .{} })) |i| {
             now.menu_button = @fromBackingInt(@intCast(i));
@@ -523,8 +540,12 @@ fn copySelection(gpa: std.mem.Allocator, primary: bool) void {
     if (primary) _ = sdl.SDL_SetPrimarySelectionText(t.ptr) else _ = sdl.SDL_SetClipboardText(t.ptr);
 }
 
-fn zoom(size: f32) void {
-    font_size = std.math.clamp(size, min_font, max_font);
+fn zoom(gpa: std.mem.Allocator, size: f32) void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var now = desktop.load(arena.allocator(), dvui.io).term;
+    now.font_size = @round(std.math.clamp(size, min_font, max_font));
+    change(gpa, now);
     dvui.refresh(null, @src(), null);
 }
 
@@ -547,12 +568,12 @@ fn shortcut(gpa: std.mem.Allocator, ke: dvui.Event.Key) bool {
         .t => newTab(gpa),
         .w => closeTab(gpa, cur),
         .tab => stepTab(-1),
-        .equal, .semicolon => zoom(font_size + 1),
+        .equal, .semicolon => zoom(gpa, font_size + 1),
         else => return false,
     } else if (ctrl) switch (ke.code) {
-        .equal, .kp_add => zoom(font_size + 1),
-        .minus, .kp_subtract => zoom(font_size - 1),
-        .zero, .kp_0 => zoom(default_font),
+        .equal, .kp_add => zoom(gpa, font_size + 1),
+        .minus, .kp_subtract => zoom(gpa, font_size - 1),
+        .zero, .kp_0 => zoom(gpa, default_font),
         .tab, .page_down => if (tabs.items.len > 1) stepTab(1) else return false,
         .page_up => if (tabs.items.len > 1) stepTab(-1) else return false,
         else => return false,

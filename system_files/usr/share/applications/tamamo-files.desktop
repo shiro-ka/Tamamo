@@ -5,6 +5,6 @@ GenericName=File Manager
 GenericName[ja]=ファイルを見る・動かす
 Keywords=folder;disk;フォルダ;ファイル;ファイラ;
 Exec=tamamo-files %f
-MimeType=inode/directory;
+MimeType=inode/directory;application/zip;application/x-7z-compressed;application/vnd.rar;application/x-lha;application/vnd.ms-cab-compressed;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/x-bzip2-compressed-tar;application/gzip;application/x-xz;application/x-bzip2;application/zstd;
 Icon=system-file-manager
 Categories=System;FileTools;FileManager;
