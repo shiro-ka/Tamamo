@@ -88,6 +88,10 @@ var still: i128 = 0;
 var shots: [preview.max]u32 = undefined;
 var shot_n: usize = 0;
 var thumbs: [preview.max]?preview.Thumb = @splat(null);
+var came: [preview.max]i128 = @splat(0);
+var asked_at: i128 = 0;
+const Kept = struct { id: u32, thumb: preview.Thumb };
+var kept: [preview.max]?Kept = @splat(null);
 var user: []const u8 = "";
 var song: ?media.Song = null;
 var sheet: Sheet = .none;
@@ -269,8 +273,12 @@ pub fn close() void {
     song = null;
     water.stop();
     orbit.stop();
-    for (&thumbs) |*t| if (t.*) |old| {
-        old.free();
+    for (&kept) |*k| if (k.*) |old| {
+        old.thumb.free();
+        k.* = null;
+    };
+    for (&thumbs, shots, &kept) |*t, id, *k| if (t.*) |thumb| {
+        k.* = .{ .id = id, .thumb = thumb };
         t.* = null;
     };
     shot_n = 0;
@@ -329,8 +337,14 @@ fn askShots(wins: *layer.Windows) void {
         const u = w.uuidText();
         @memcpy(targets[shot_n].uuid[0..u.len], u);
         shots[shot_n] = w.id;
+        came[shot_n] = 0;
+        for (&kept) |*k| if (k.*) |old| if (old.id == w.id) {
+            thumbs[shot_n] = old.thumb;
+            k.* = null;
+        };
         shot_n += 1;
     };
+    asked_at = main.nowNs();
     if (main.previews) |p| p.request(targets[0..shot_n], true);
 }
 
@@ -1002,9 +1016,13 @@ fn line(l: Layout, now: i128) void {
     }
 }
 
+const come_ms = 120;
+const give_up = std.time.ns_per_s;
+
 fn windowsRow(l: Layout, wins: *layer.Windows) void {
+    const now_ns = main.nowNs();
     if (main.previews) |pv| for (0..shot_n) |i| if (pv.take(i)) |t| {
-        if (thumbs[i]) |old| old.free();
+        if (thumbs[i]) |old| old.free() else came[i] = now_ns;
         thumbs[i] = t;
     };
     for (0..shot_n) |i| {
@@ -1018,7 +1036,14 @@ fn windowsRow(l: Layout, wins: *layer.Windows) void {
             const th: f32 = @floatFromInt(t.h);
             const k = @min(r.w / tw, r.h / th);
             const box: Rect = .{ .x = r.x + (r.w - tw * k) / 2, .y = r.y + (r.h - th * k) / 2, .w = tw * k, .h = th * k };
+            const past: f32 = @floatFromInt(@divTrunc(now_ns - came[i], std.time.ns_per_ms));
+            const seen = if (came[i] == 0 or !main.moving()) 1 else @min(1, past / come_ms);
+            if (seen < 1) dvui.refresh(null, @src(), null);
+            const before = dvui.alpha(seen);
+            defer dvui.alphaSet(before);
             dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(t.pixels), .width = t.w, .height = t.h, .invalidation = .ptr } }, .{ .r = l.phys(box), .s = l.rs.s }, .{ .corners = .all(5) }) catch {};
+        } else if (now_ns - asked_at < give_up) {
+            dvui.timer(dvui.parentGet().data().id.update("shots"), @intCast(@divTrunc(asked_at + give_up - now_ns, 1000) + 1));
         } else if (main.matcher.lookup(w.appIdText())) |pin| drawIcon(l, pin.id, .{ .x = r.x + r.w / 2 - 16, .y = r.y + r.h / 2 - 16, .w = 32, .h = 32 });
         const now = w.active();
         const on = same(sel, .{ .win = i });

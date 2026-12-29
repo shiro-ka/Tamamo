@@ -6,6 +6,7 @@ const Msg = tray.Msg;
 const Err = tray.Err;
 
 pub const max = 12;
+const together = 4;
 const alloc = std.heap.c_allocator;
 
 pub const Target = struct {
@@ -99,19 +100,38 @@ pub const Previews = struct {
                 continue;
             }
             last_gen = gen;
-            for (targets[0..n], 0..) |t, i| {
-                if (self.asked() != gen) break;
-                const thumb = self.capture(&t) orelse continue;
-                self.mutex.lockUncancelable(self.io);
-                if (self.generation == gen) {
-                    if (self.ready[i]) |old| old.free();
-                    self.ready[i] = thumb;
-                } else thumb.free();
-                self.mutex.unlock(self.io);
-                self.wake();
-            }
+            var batch: Batch = .{ .all = self, .targets = targets[0..n], .gen = gen };
+            var helpers: [together - 1]?std.Thread = @splat(null);
+            if (self.kwin == null and n > 1) for (helpers[0..@min(helpers.len, n - 1)]) |*h| {
+                h.* = std.Thread.spawn(.{}, Batch.work, .{&batch}) catch null;
+            };
+            batch.work();
+            for (helpers) |h| if (h) |t| t.join();
         }
     }
+
+    const Batch = struct {
+        all: *Previews,
+        targets: []const Target,
+        gen: u64,
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn work(self: *Batch) void {
+            const all = self.all;
+            while (true) {
+                const i = self.next.fetchAdd(1, .monotonic);
+                if (i >= self.targets.len or all.asked() != self.gen) return;
+                const thumb = all.capture(&self.targets[i]) orelse continue;
+                all.mutex.lockUncancelable(all.io);
+                if (all.generation == self.gen) {
+                    if (all.ready[i]) |old| old.free();
+                    all.ready[i] = thumb;
+                } else thumb.free();
+                all.mutex.unlock(all.io);
+                all.wake();
+            }
+        }
+    };
 
     fn grim(self: *Previews, t: *const Target) ?Thumb {
         const id = std.mem.sliceTo(&t.uuid, 0);
