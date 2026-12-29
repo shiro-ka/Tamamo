@@ -33,7 +33,8 @@ const plate_h = 26.5;
 const board_h = 210;
 const board_tip = 46;
 const bend = 80;
-const veil = Color{ .r = 7, .g = 10, .b = 15 };
+const veil_top = Color{ .r = 5, .g = 28, .b = 37, .a = 232 };
+const veil_low = Color{ .r = 3, .g = 11, .b = 16, .a = 250 };
 
 const Sel = union(enum) { none, item: usize, inner: usize, win: usize, act: usize };
 const Sheet = enum { none, power, leave };
@@ -950,7 +951,7 @@ fn drawCell(l: Layout, it: shelf.Item, r: Rect, s: Sel, lit: bool, dim: f32) voi
     text(l, labelOf(it), dvui.themeGet().font_body.withSize(12), .{ .x = r.x + 4, .y = r.y + label_y, .w = r.w - 8, .h = 17 }, true, hud.ink);
 }
 
-fn shade(l: Layout, holes: []const Rect, y0: f32, y1: f32, a: f32) void {
+fn shade(l: Layout, holes: []const Rect, y0: f32, y1: f32, c: Color) void {
     if (y1 <= y0) return;
     var cut = y1;
     for (holes) |h| {
@@ -970,21 +971,27 @@ fn shade(l: Layout, holes: []const Rect, y0: f32, y1: f32, a: f32) void {
             end = @round(p.x);
             next = @round(p.x + p.w);
         }
-        (Rect.Physical{ .x = x, .y = y0, .w = end - x, .h = cut - y0 }).fill(.all(0), .{ .color = .{ .color = veil.opacity(a) }, .fade = 0 });
+        (Rect.Physical{ .x = x, .y = y0, .w = end - x, .h = cut - y0 }).fill(.all(0), .{ .color = .{ .color = c }, .fade = 0 });
         x = next;
     }
-    shade(l, holes, cut, y1, a);
+    shade(l, holes, cut, y1, c);
 }
 
 fn background(l: Layout, holes: []const Rect) void {
     const from = @floor(l.phys(.{ .y = if (shot_n > 0) l.line - name_h - shot_h / 2 else l.line - 52, .h = 1 }).y);
-    const reach = @round(50 * l.rs.s);
+    const rise: f32 = if (shot_n > 0) shot_h / 2 else 50;
+    const reach = @round(rise * l.rs.s);
+    const bottom = l.rs.r.y + l.rs.r.h;
+    const step_h = @max(1, @round(3 * l.rs.s));
     var y = from;
-    while (y < from + reach) : (y += 1) {
-        const t = (y - from) / reach;
-        shade(l, holes, y, y + 1, if (t < 0.64) t / 0.64 * 0.79 else 0.79 + (t - 0.64) / 0.36 * 0.11);
+    while (y < bottom) {
+        const soft = y < from + reach;
+        const next = @min(bottom, y + if (soft) 1 else step_h);
+        const down = std.math.clamp((y - from - reach) / @max(1, bottom - from - reach), 0, 1);
+        const c = veil_top.lerp(veil_low, down);
+        shade(l, holes, y, next, if (soft) c.opacity((y - from) / reach) else c);
+        y = next;
     }
-    shade(l, holes, y, l.rs.r.y + l.rs.r.h, 0.9);
 }
 
 fn line(l: Layout, now: i128) void {
