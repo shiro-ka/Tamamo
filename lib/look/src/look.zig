@@ -2,6 +2,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 const tamamo_theme = @import("tamamo_theme");
 
+pub const frame = @import("frame.zig");
+
 const Color = dvui.Color;
 const Point = dvui.Point.Physical;
 pub const Spot = [2]f32;

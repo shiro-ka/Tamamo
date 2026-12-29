@@ -69,25 +69,38 @@ pub const Root = struct {
     name: []const u8,
 };
 
-pub fn displayPath(gpa: Allocator, labels: []const Label, roots: []const Root, path: []const u8) ![]u8 {
+fn rootOf(roots: []const Root, path: []const u8) ?Root {
     var best: ?Root = null;
     for (roots) |root| {
         const rest = std.mem.cutPrefix(u8, path, root.path) orelse continue;
         if (rest.len > 0 and rest[0] != '/') continue;
         if (best == null or root.path.len > best.?.path.len) best = root;
     }
-    const root = best orelse return gpa.dupe(u8, path);
+    return best;
+}
 
+pub fn steps(gpa: Allocator, labels: []const Label, roots: []const Root, path: []const u8) ![]Root {
+    var out: std.ArrayList(Root) = .empty;
+    errdefer out.deinit(gpa);
+    const root = rootOf(roots, path);
+    try out.append(gpa, root orelse .{ .path = "/", .name = "/" });
+    var parts = std.mem.tokenizeScalar(u8, path[if (root) |r| r.path.len else 0..], '/');
+    while (parts.next()) |part| {
+        const here = path[0 .. @intFromPtr(part.ptr) - @intFromPtr(path.ptr) + part.len];
+        try out.append(gpa, .{ .path = here, .name = if (find(labels, here)) |l| l.name else part });
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+pub fn displayPath(gpa: Allocator, labels: []const Label, roots: []const Root, path: []const u8) ![]u8 {
+    if (rootOf(roots, path) == null) return gpa.dupe(u8, path);
+    const list = try steps(gpa, labels, roots, path);
+    defer gpa.free(list);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    try out.appendSlice(gpa, root.name);
-
-    var parts = std.mem.tokenizeScalar(u8, path[root.path.len..], '/');
-    while (parts.next()) |part| {
-        const end = @intFromPtr(part.ptr) - @intFromPtr(path.ptr) + part.len;
-        try out.appendSlice(gpa, " / ");
-        const label = find(labels, path[0..end]);
-        try out.appendSlice(gpa, if (label) |l| l.name else part);
+    for (list, 0..) |s, i| {
+        if (i > 0) try out.appendSlice(gpa, " / ");
+        try out.appendSlice(gpa, s.name);
     }
     return out.toOwnedSlice(gpa);
 }
@@ -140,5 +153,26 @@ test displayPath {
         const got = try displayPath(gpa, &labels, &roots, case.path);
         defer gpa.free(got);
         try std.testing.expectEqualStrings(case.want, got);
+    }
+}
+
+test steps {
+    const gpa = std.testing.allocator;
+    const labels = [_]Label{.{ .path = "/home/tester/Pictures", .name = "画像", .rank = 4 }};
+    const roots = [_]Root{.{ .path = "/home/tester", .name = "ホーム" }};
+    const cases = [_]struct { path: []const u8, want: []const Root }{
+        .{ .path = "/home/tester", .want = &.{.{ .path = "/home/tester", .name = "ホーム" }} },
+        .{ .path = "/home/tester/Pictures/2026", .want = &.{ .{ .path = "/home/tester", .name = "ホーム" }, .{ .path = "/home/tester/Pictures", .name = "画像" }, .{ .path = "/home/tester/Pictures/2026", .name = "2026" } } },
+        .{ .path = "/usr/share", .want = &.{ .{ .path = "/", .name = "/" }, .{ .path = "/usr", .name = "usr" }, .{ .path = "/usr/share", .name = "share" } } },
+        .{ .path = "/", .want = &.{.{ .path = "/", .name = "/" }} },
+    };
+    for (cases) |case| {
+        const got = try steps(gpa, &labels, &roots, case.path);
+        defer gpa.free(got);
+        try std.testing.expectEqual(case.want.len, got.len);
+        for (case.want, got) |w, g| {
+            try std.testing.expectEqualStrings(w.path, g.path);
+            try std.testing.expectEqualStrings(w.name, g.name);
+        }
     }
 }

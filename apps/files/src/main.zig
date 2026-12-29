@@ -10,10 +10,15 @@ const desktop_entry = @import("tamamo_entry");
 const thumbs = @import("thumbs.zig");
 const clip = @import("clip.zig");
 const moving = @import("transfer.zig");
+const look = @import("tamamo_look");
+const desktop = @import("tamamo_desktop");
+const hud = @import("parts.zig");
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
-        .size = .{ .w = 900, .h = 600 },
+        .size = .{ .w = 1080, .h = 700 },
+        .transparent = true,
+        .hidden = true,
         .title = "Tamamo Files",
         .org = "shiro-ka",
         .app = "tamamo-files",
@@ -50,7 +55,7 @@ const Mode = enum { browse, new_folder, new_file, rename, confirm_delete, confir
 const Nav = enum { normal, back, forward };
 const Layout = enum { list, grid };
 const SortKey = enum { name, modified, size };
-const sort_labels = [_][]const u8{ "名前順", "新しい順", "大きい順" };
+const sort_labels = [_][]const u8{ "名前", "更新した日時", "大きさ" };
 
 const ThumbSlot = struct {
     state: std.atomic.Value(u8) = .init(0),
@@ -137,6 +142,7 @@ var labels: []const userdirs.Label = &.{};
 var side_labels: []const userdirs.Label = &.{};
 var message: []const u8 = "";
 var message_is_error = false;
+var message_until: i128 = 0;
 var message_buf: [512]u8 = undefined;
 
 var cursor: ?usize = null;
@@ -174,11 +180,13 @@ var watch_path: []u8 = &.{};
 var dir_changed: std.atomic.Value(bool) = .init(false);
 var filter_on = false;
 var filter_focus = false;
+var filter_id: ?dvui.Id = null;
+var list_id: ?dvui.Id = null;
+var free_bytes: ?u64 = null;
 var name_select_len: usize = 0;
 var job: ?*Job = null;
 var show_hidden = false;
 var sort_key: SortKey = .name;
-var sort_choice: usize = 0;
 
 const Tab = struct {
     uid: usize,
@@ -247,6 +255,12 @@ fn init(win: *dvui.Window) !void {
     try tamamo_theme.open(win);
     tamamo_theme.app.before_exit = &stopJob;
     tamamo_theme.app.start(dvui.io);
+    look.wear(win);
+    {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        look.still = desktop.load(arena.allocator(), dvui.io).windows.motion == .off;
+    }
 
     const home = std.mem.span(std.c.getenv("HOME") orelse "/");
     home_path = try gpa.dupe(u8, home);
@@ -262,6 +276,7 @@ fn init(win: *dvui.Window) !void {
         try std.fs.path.join(gpa, &.{ home, ".local/share/Trash" });
     openStart(gpa) catch try changeDir(gpa, try gpa.dupe(u8, home));
     if (std.Thread.spawn(.{}, watchMounts, .{win})) |t| t.detach() else |_| {}
+    look.frame.open(win);
 }
 
 fn watchMounts(win: *dvui.Window) void {
@@ -1412,6 +1427,7 @@ fn showError(err: anyerror) void {
 fn showInfo(text: []const u8) void {
     message = text;
     message_is_error = false;
+    message_until = dvui.frameTimeNS() + 2500 * std.time.ns_per_ms;
 }
 
 fn loadEntries(gpa: std.mem.Allocator, path: []const u8, list: *std.ArrayList(Entry)) !void {
@@ -1482,10 +1498,10 @@ fn visible(i: usize) bool {
     return containsIgnoreCase(shownName(entry), filterText()) or containsIgnoreCase(entry.name, filterText());
 }
 
-fn startFilter(txt: []const u8) void {
-    filter_buf = @splat(0);
-    const n = @min(txt.len, filter_buf.len - 1);
-    @memcpy(filter_buf[0..n], txt[0..n]);
+fn typeFilter(txt: []const u8) void {
+    const len = filterText().len;
+    const n = @min(txt.len, filter_buf.len - 1 - len);
+    @memcpy(filter_buf[len..][0..n], txt[0..n]);
     filter_on = true;
     filter_focus = true;
 }
@@ -2235,10 +2251,13 @@ fn run(gpa: std.mem.Allocator, action: Action, next_path: *?[]const u8, open_pat
             m.* = visible(i);
         },
         .filter => {
-            if (filter_on) filter_focus = true else startFilter("");
+            filter_focus = true;
             dvui.refresh(null, @src(), null);
         },
-        .clear_filter => closeFilter(),
+        .clear_filter => {
+            closeFilter();
+            dvui.focusWidget(null, null, null);
+        },
         .properties => try openProps(gpa, dvui.currentWindow()),
         .show_grid => layout = .grid,
         .new_tab => if (view == .folder) try newTab(gpa, current_path, true) else try newTab(gpa, home_path, true),
@@ -2361,7 +2380,7 @@ fn keyAction(ke: dvui.Event.Key) Action {
         .one, .kp_1 => if (ctrl) .show_grid else .none,
         .two, .three, .kp_2, .kp_3 => if (ctrl) .show_list else .none,
         .delete => .trash,
-        .escape => if (filter_on) .clear_filter else .clear_marks,
+        .escape => if (filter_on or typing()) .clear_filter else .clear_marks,
         .f, .i => if (ctrl) .filter else .none,
         .a => if (ctrl) .select_all else .none,
         .h => if (ctrl) .toggle_hidden else .none,
@@ -2434,21 +2453,8 @@ fn clickRow(i: usize, mod: dvui.enums.Mod) Action {
     return .none;
 }
 
-const entypo = dvui.entypo;
-
-fn dirIcon(rank: usize) []const u8 {
-    return switch (rank) {
-        0 => entypo.laptop,
-        1 => entypo.documents,
-        2 => entypo.download,
-        3 => entypo.folder_music,
-        4 => entypo.folder_images,
-        5 => entypo.folder_video,
-        6 => entypo.code,
-        7 => entypo.copy,
-        8 => entypo.share,
-        else => entypo.folder,
-    };
+fn dirGlyph(rank: usize) hud.Glyph {
+    return if (rank < 9) @fromBackingInt(@intCast(rank + 1)) else .folder;
 }
 
 fn hasExt(name: []const u8, exts: []const []const u8) bool {
@@ -2460,43 +2466,28 @@ fn hasExt(name: []const u8, exts: []const []const u8) bool {
     return false;
 }
 
-fn entryIcon(entry: Entry) []const u8 {
-    if (entry.is_dir) return if (entry.user_dir) |d| dirIcon(d.rank) else entypo.folder;
-    if (hasExt(entry.name, &.{ "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "jxl" })) return entypo.image;
-    if (hasExt(entry.name, &.{ "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac" })) return entypo.music;
-    if (hasExt(entry.name, &.{ "mp4", "mkv", "webm", "mov", "avi" })) return entypo.video;
-    if (archive.isArchive(entry.name)) return entypo.archive;
-    return entypo.text_document;
+fn entryGlyph(entry: Entry) hud.Glyph {
+    if (entry.is_dir) return if (entry.user_dir) |d| dirGlyph(d.rank) else .folder;
+    if (hasExt(entry.name, &.{ "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "jxl" })) return .image;
+    if (hasExt(entry.name, &.{ "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac" })) return .music;
+    if (hasExt(entry.name, &.{ "mp4", "mkv", "webm", "mov", "avi" })) return .video;
+    if (hasExt(entry.name, &.{ "txt", "md", "pdf", "odt", "ods", "odp", "doc", "docx", "xls", "xlsx", "csv", "epub" })) return .doc;
+    if (hasExt(entry.name, &.{ "c", "h", "cpp", "zig", "zon", "rs", "go", "py", "js", "ts", "html", "css", "json", "toml", "yaml", "yml", "xml", "sh", "lua", "java" })) return .code;
+    if (archive.isArchive(entry.name)) return .zip;
+    return .file;
 }
 
-fn iconColor(is_dir: bool, active: bool) dvui.Color {
-    const t = tamamo_theme.current;
-    if (active) return t.text;
-    return if (is_dir) t.accent else t.text_note;
+fn pathGlyph(path: []const u8) hud.Glyph {
+    if (std.mem.eql(u8, path, home_path)) return .home;
+    if (userdirs.find(labels, path)) |l| return dirGlyph(l.rank);
+    if (std.mem.eql(u8, path, "/")) return .drive;
+    for (drives.items) |d| if (std.mem.eql(u8, path, d)) return .drive;
+    return .folder;
 }
 
-fn navButton(src: std.lang.SourceLocation, name: []const u8, icon: []const u8, enabled: bool, font: dvui.Font) bool {
-    const t = tamamo_theme.current;
-    const size = font.size;
-    const pressed = dvui.buttonIcon(src, name, icon, .{}, .{ .fill_color = .{ .color = if (enabled) t.text_control else t.text_disabled } }, .{ .min_size_content = .{ .w = size, .h = size }, .padding = .all(tamamo_theme.current.space.card), .gravity_y = 0.5 });
-    return pressed and enabled;
-}
-
-fn sidebarItem(src: std.lang.SourceLocation, id: usize, text: []const u8, icon: []const u8, active: bool, font: dvui.Font) bool {
-    var item = dvui.box(src, .{ .dir = .horizontal }, .{
-        .id_extra = id,
-        .expand = .horizontal,
-        .padding = .{ .x = 8, .y = 4, .w = 8, .h = 4 },
-        .corners = .all(tamamo_theme.current.radius.part),
-        .background = active,
-        .style = if (active) .highlight else null,
-    });
-    defer item.deinit();
-    const clicked = dvui.clicked(item.data(), .{});
-    const size = font.size * 1.15;
-    dvui.icon(@src(), text, icon, .{ .fill_color = .{ .color = iconColor(true, active) } }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = size, .h = size }, .margin = .{ .w = 8 } });
-    dvui.label(@src(), "{s}", .{text}, .{ .font = font, .gravity_y = 0.5, .padding = .{}, .style = if (active) .highlight else null });
-    return clicked;
+fn within(path: []const u8, dir: []const u8) bool {
+    const rest = std.mem.cutPrefix(u8, path, dir) orelse return false;
+    return rest.len == 0 or rest[0] == '/' or std.mem.endsWith(u8, dir, "/");
 }
 
 fn freeExtPaths(gpa: std.mem.Allocator) void {
@@ -2609,12 +2600,105 @@ fn setDropDest(gpa: std.mem.Allocator, path: []const u8, hint: DropHint) void {
     drop_hint = hint;
 }
 
+fn typing() bool {
+    return filter_id != null and dvui.focusedWidgetId() == filter_id;
+}
+
+fn listKeys() void {
+    const grid = layout == .grid and view == .folder;
+    const field = typing();
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .key) continue;
+        const ke = e.evt.key;
+        if (ke.action == .up or ke.mod.alt() or ke.mod.control()) continue;
+        const line: i32 = if (grid) @intCast(grid_cols) else 1;
+        const page = if (list_id) |id| pageLines(id, grid) else 1;
+        const delta: i32 = switch (ke.code) {
+            .up => -line,
+            .down => line,
+            .left => if (grid and !field) -1 else continue,
+            .right => if (grid and !field) 1 else continue,
+            .home => if (field) continue else -std.math.maxInt(i32),
+            .end => if (field) continue else std.math.maxInt(i32),
+            .page_up => -line * page,
+            .page_down => line * page,
+            else => continue,
+        };
+        moveCursor(delta, ke.mod.shift());
+        e.handled = true;
+        dvui.refresh(null, @src(), null);
+    }
+}
+
 fn pageLines(pane_id: dvui.Id, grid: bool) i32 {
     const sizes = dvui.dataGet(null, pane_id, "row_size", [2]f32) orelse return 1;
     const si = dvui.dataGet(null, pane_id, "scroll", dvui.ScrollInfo) orelse return 1;
     const h = if (grid) sizes[1] else sizes[0];
     if (h <= 0) return 1;
     return @max(1, @as(i32, @intFromFloat(si.viewport.h / h)) - 1);
+}
+
+const row_height = 35;
+
+fn columns(whole: f32) struct { middle: f32, last: f32 } {
+    const k = @max(1, tamamo_theme.current.font_size / 17);
+    const room = whole / k;
+    if (view == .trash) return .{ .middle = if (room > 420) k * @min(240, (room - 190) * 0.45) else 0, .last = if (room > 300) k * 150 else 0 };
+    return .{ .middle = if (room > 340) k * 150 else 0, .last = if (room > 440) k * 96 else 0 };
+}
+
+fn cellText(src: std.lang.SourceLocation, text: []const u8, width: f32, align_x: f32, color: dvui.ColorOrGradient) void {
+    dvui.labelNoFmt(src, text, .{ .align_x = align_x }, .{ .font = look.font(13.5), .gravity_x = 1, .gravity_y = 0.5, .padding = .{}, .margin = .{ .x = 12 }, .min_size_content = .{ .w = width - 12 }, .max_size_content = .width(width - 12), .color_text = color });
+}
+
+fn sortBy(gpa: std.mem.Allocator, key: SortKey) !void {
+    sort_key = key;
+    var keep = try markedNames(gpa);
+    defer keep.deinit(gpa);
+    std.mem.sort(Entry, entries.items, {}, lessThan);
+    @memset(marks.items, false);
+    for (entries.items, 0..) |entry, i| {
+        for (keep.items) |n| {
+            if (n.ptr == entry.name.ptr) marks.items[i] = true;
+        }
+    }
+    cursor = null;
+    anchor = null;
+    stopThumbs();
+}
+
+fn headCell(gpa: std.mem.Allocator, key: ?SortKey, text: []const u8, width: ?f32, align_x: f32, font: dvui.Font) void {
+    var bw: dvui.ButtonWidget = undefined;
+    var opts: dvui.Options = .{ .id_extra = text.len + @as(usize, text[3]) * 256, .background = false, .margin = .{}, .padding = .{}, .gravity_y = 0.5, .label = .{ .text = text } };
+    if (width) |w| {
+        opts.gravity_x = 1;
+        opts.margin = .{ .x = 12 };
+        opts.min_size_content = .{ .w = w - 12, .h = 30 };
+        opts.max_size_content = .width(w - 12);
+    } else opts.min_size_content = .{ .h = 30 };
+    bw.init(@src(), .{ .draw_focus = false }, opts);
+    defer bw.deinit();
+    if (key != null) bw.processEvents();
+    const on = key != null and key.? == sort_key;
+    const lit = key != null and (bw.hovered() or bw.focused());
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = align_x, .gravity_y = 0.5 });
+    defer line.deinit();
+    dvui.labelNoFmt(@src(), text, .{}, .{ .font = font, .padding = .{}, .gravity_y = 0.5, .color_text = .{ .color = if (on or lit) look.ink else look.dim } });
+    if (on) {
+        const mark = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 8, .h = 8 }, .margin = .{ .x = 6 }, .gravity_y = 0.5 });
+        look.Pen.middle(mark.contentRectScale()).diamond(0, 0, 3, look.accent);
+    }
+    if (bw.clicked()) if (key) |k| sortBy(gpa, k) catch |err| showError(err);
+}
+
+fn listHead(gpa: std.mem.Allocator, room: f32, small: dvui.Font) void {
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 16, .w = 18 }, .min_size_content = .{ .h = 30 } });
+    defer line.deinit();
+    const wide = columns(room - 34);
+    const folder = view == .folder;
+    if (wide.last > 0) headCell(gpa, if (folder) .size else null, if (folder) "大きさ" else "捨てた日時", wide.last, 1, small);
+    if (wide.middle > 0) headCell(gpa, if (folder) .modified else null, if (folder) "更新した日時" else "元の場所", wide.middle, 0, small);
+    headCell(gpa, if (folder) .name else null, "名前", null, 0, small);
 }
 
 fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvui.ColorOrGradient, active: bool, split: bool, action: *Action, pressed: *bool, drop_p: ?dvui.Point.Physical, last_hint: ?DropHint) !void {
@@ -2639,60 +2723,15 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     if (split) {
         dvui.label(@src(), "{s}", .{if (view == .trash) "ゴミ箱" else current_display}, .{ .font = small, .expand = .horizontal, .padding = .{ .x = 8, .y = 2, .w = 8, .h = 2 }, .color_text = if (active) null else note });
     }
-    if (active and mode == .browse) for (dvui.events()) |*e| {
-        if (e.handled) continue;
-        switch (e.evt) {
-            .key => |ke| if (ke.action != .up and !ke.mod.alt() and !ke.mod.control()) {
-                const line: i32 = if (grid) @intCast(grid_cols) else 1;
-                const delta: i32 = switch (ke.code) {
-                    .up => -line,
-                    .down => line,
-                    .left => if (grid) -1 else continue,
-                    .right => if (grid) 1 else continue,
-                    .home => -std.math.maxInt(i32),
-                    .end => std.math.maxInt(i32),
-                    .page_up => -line * pageLines(column.data().id, grid),
-                    .page_down => line * pageLines(column.data().id, grid),
-                    else => continue,
-                };
-                moveCursor(delta, ke.mod.shift());
-                e.handle(@src(), column.data());
-                dvui.refresh(null, @src(), null);
-            },
-            else => {},
-        }
-    };
-    if (filter_on) {
-        pruneHidden();
-        var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 8, .y = 2, .w = 4, .h = 2 } });
-        defer bar.deinit();
-        dvui.icon(@src(), "絞り込み", entypo.magnifying_glass, .{ .fill_color = note }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = small.size, .h = small.size }, .margin = .{ .w = 6 } });
-        const te_opts = (dvui.Options{ .font = small, .gravity_y = 0.5, .expand = .horizontal }).min_sizeM(10, 1);
-        var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = filter_buf[0 .. filter_buf.len - 1] } }, te_opts);
-        if (filter_focus) {
-            dvui.focusWidget(te.data().id, null, null);
-            const end = filterText().len;
-            te.textLayout.selection.start = end;
-            te.textLayout.selection.end = end;
-            te.textLayout.selection.cursor = end;
-            filter_focus = false;
-        }
-        const entered = te.enter_pressed;
-        te.deinit();
-        if (entered) {
-            if (cursor == null) if (firstVisible()) |i| markOnly(i);
-            if (cursor != null) action.* = .enter;
-        }
-        if (dvui.buttonIcon(@src(), "絞り込みをやめる", entypo.cross, .{}, .{ .fill_color = note }, .{ .gravity_y = 0.5 })) action.* = .clear_filter;
-    } else if (active and mode == .browse) {
-        dvui.wantTextInput(column.data().contentRectScale().r.toNatural());
-    }
+    if (filter_on) pruneHidden();
+    if (active) list_id = column.data().id;
+    if (active and mode == .browse and !typing()) dvui.wantTextInput(column.data().contentRectScale().r.toNatural());
     if (entries.items.len == 0) {
-        dvui.label(@src(), "{s}", .{if (view == .trash) "ゴミ箱は空です" else "空のフォルダです"}, .{ .font = small, .padding = .all(tamamo_theme.current.space.card + 4) });
+        dvui.label(@src(), "{s}", .{if (view == .trash) "ゴミ箱は空です" else "空のフォルダです"}, .{ .font = small, .padding = .{ .x = 16, .y = 22 }, .color_text = note });
     } else if (filter_on and firstVisible() == null) {
-        dvui.label(@src(), "一致するものはありません", .{}, .{ .font = small, .padding = .all(tamamo_theme.current.space.card + 4) });
-    }
-    const tile_w: f32 = 116;
+        dvui.label(@src(), "一致するものはありません", .{}, .{ .font = small, .padding = .{ .x = 16, .y = 22 }, .color_text = note });
+    } else if (!grid) listHead(gpa, column.data().contentRect().w, small);
+    const tile_w: f32 = 124;
     const pad: f32 = if (grid) 4 else 0;
     const pane_id = column.data().id;
     const sizes = dvui.dataGetPtrDefault(null, pane_id, "row_size", [2]f32, .{ 0, 0 });
@@ -2722,7 +2761,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         if (y < si.viewport.y) si.viewport.y = y else if (y + row_h > si.viewport.y + si.viewport.h) si.viewport.y = y + row_h - si.viewport.h;
     };
     defer dvui.dataSet(null, pane_id, "scroll", si);
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si }, .{ .expand = .both, .id_extra = tab_uid });
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si, .vertical_bar = .auto_overlay }, .{ .expand = .both, .id_extra = tab_uid, .background = false });
     defer scroll.deinit();
     const cols: usize = if (grid) @max(1, @as(usize, @intFromFloat(@max(0, si.viewport.w - 2 * pad) / tile_w))) else 1;
     if (grid) grid_cols = cols;
@@ -2776,17 +2815,13 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 .min_size_content = .{ .w = tile_w - 12, .h = 0 },
                 .max_size_content = .width(tile_w - 12),
                 .margin = .all(2),
-                .padding = .all(tamamo_theme.current.space.part),
-                .corners = .all(tamamo_theme.current.radius.control),
-                .background = is_marked,
-                .style = if (is_marked) .highlight else null,
+                .padding = .all(4),
             }) else dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .id_extra = i,
                 .rect = .{ .x = 0, .y = line * row_h, .w = 0, .h = row_h },
                 .expand = .horizontal,
-                .padding = .{ .x = 8, .y = 1, .w = 8, .h = 1 },
-                .background = is_marked,
-                .style = if (is_marked) .highlight else null,
+                .padding = .{ .x = 16, .w = 18 },
+                .min_size_content = .{ .h = row_height },
             });
             defer row.deinit();
             if (measure_id == null) measure_id = row.data().id;
@@ -2812,7 +2847,8 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 open_in_tab_row = i;
                 action.* = .open_in_tab;
             };
-            if (dvui.clickedEx(row.data(), .{})) |ev| switch (ev) {
+            var hovered = false;
+            if (dvui.clickedEx(row.data(), .{ .hovered = &hovered, .hover_cursor = null })) |ev| switch (ev) {
                 .key => |ke| {
                     const a = keyAction(ke);
                     if (a != .none) action.* = a;
@@ -2827,43 +2863,41 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 },
             };
             const shown = shownName(entry);
-            const row_style: ?dvui.Theme.Style.Name = if (is_marked) .highlight else null;
             if (grid) {
-                var pic = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 96, .h = 96 }, .gravity_x = 0.5 });
+                var pic = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 104, .h = 84 }, .gravity_x = 0.5 });
+                hud.shadow(pic.data(), is_marked, hovered);
                 const tex = if (entry.is_dir) null else thumbTexture(entry.name, &thumb_seen);
                 if (tex) |t| {
                     const fw: f32 = @floatFromInt(t.width);
                     const fh: f32 = @floatFromInt(t.height);
-                    const k = @min(1.0, 96 / @max(fw, fh));
+                    const k = @min(1.0, @min(80 / fw, 68 / fh));
                     _ = dvui.image(@src(), .{ .source = .{ .texture = t } }, .{ .label = .{ .text = shown }, .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .{ .w = fw * k, .h = fh * k } });
-                } else {
-                    dvui.icon(@src(), shown, entryIcon(entry), .{ .fill_color = .{ .color = iconColor(entry.is_dir, is_marked) } }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .{ .w = 60, .h = 60 } });
-                }
+                } else hud.glyph(@src(), entryGlyph(entry), 46, if (entry.is_dir) look.accent else look.dim, .{ .gravity_x = 0.5 });
                 pic.deinit();
-                dvui.label(@src(), "{s}", .{shown}, .{ .font = small, .gravity_x = 0.5, .style = row_style, .padding = .{ .x = 2, .y = 2, .w = 2, .h = 2 } });
+                dvui.label(@src(), "{s}", .{shown}, .{ .font = look.font(13), .gravity_x = 0.5, .padding = .{ .x = 2, .y = 4, .w = 2, .h = 4 } });
                 continue;
             }
-            dvui.icon(@src(), shown, entryIcon(entry), .{ .fill_color = .{ .color = iconColor(entry.is_dir, is_marked) } }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = font.size * 1.25, .h = font.size * 1.25 }, .margin = .{ .x = 2, .w = 6 } });
+            hud.row(row.data(), is_marked, hovered);
+            hud.glyph(@src(), entryGlyph(entry), 21, if (entry.is_dir) look.accent else look.dim, .{ .margin = .{ .x = 2, .w = 15 } });
             var buf_a: [64]u8 = undefined;
             var buf_b: [64]u8 = undefined;
+            const wide = columns(row.data().contentRect().w);
             switch (view) {
                 .folder => {
-                    const room = row.data().contentRect().w;
-                    if (room > 420) dvui.label(@src(), "{s}", .{if (entry.is_dir) "" else sizeText(&buf_b, entry.size)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 70 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
-                    if (room > 340) dvui.label(@src(), "{s}", .{dateText(&buf_a, entry.mtime)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    if (wide.last > 0) cellText(@src(), if (entry.is_dir) "" else sizeText(&buf_b, entry.size), wide.last, 1, note);
+                    if (wide.middle > 0) cellText(@src(), dateText(&buf_a, entry.mtime), wide.middle, 0, note);
                 },
                 .trash => {
                     const folder = std.fs.path.dirname(entry.orig_path) orelse "";
                     const roots = displayRoots(gpa) catch &.{};
                     defer gpa.free(roots);
-                    const place_w = std.math.clamp((row.data().contentRect().w - 190) * 0.4, 0, 200);
-                    const place = userdirs.displayPath(gpa, labels, roots, folder) catch null;
-                    defer if (place) |p| gpa.free(p);
-                    dvui.label(@src(), "{s}", .{trashDateText(&buf_a, entry.date)}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = 130 }, .margin = .{ .x = 12 }, .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
-                    dvui.label(@src(), "{s}", .{place orelse folder}, .{ .font = small, .gravity_x = 1, .gravity_y = 0.5, .min_size_content = .{ .w = place_w }, .max_size_content = .width(place_w), .style = row_style, .color_text = if (is_marked) null else note, .padding = .{ .x = 4, .w = 4 } });
+                    const origin = userdirs.displayPath(gpa, labels, roots, folder) catch null;
+                    defer if (origin) |o| gpa.free(o);
+                    if (wide.last > 0) cellText(@src(), trashDateText(&buf_a, entry.date), wide.last, 1, note);
+                    if (wide.middle > 0) cellText(@src(), origin orelse folder, wide.middle, 0, note);
                 },
             }
-            dvui.label(@src(), "{s}", .{shown}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .style = row_style, .padding = .{ .x = 4, .y = 2, .w = 4, .h = 2 } });
+            dvui.label(@src(), "{s}", .{shown}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .padding = .{ .w = 12 } });
         }
     }
     if (grid) wantThumbs(thumb_seen[0], thumb_seen[1]);
@@ -2899,6 +2933,19 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                     action.* = item.action;
                     menu.close();
                 }
+                if (item.action == .toggle_hidden) if (dvui.menuItemLabel(@src(), "並べ替え", .{ .submenu = true }, .{ .expand = .horizontal, .font = small })) |r| {
+                    var sub = dvui.floatingMenu(@src(), .{ .from = r }, .{});
+                    defer sub.deinit();
+                    for (sort_labels, std.enums.values(SortKey), 0..) |text, key, j| {
+                        var label_buf: [64]u8 = undefined;
+                        const label = std.fmt.bufPrint(&label_buf, "{s}{s}", .{ if (key == sort_key) "● " else "　 ", text }) catch text;
+                        if (dvui.menuItemLabel(@src(), label, .{}, .{ .id_extra = j, .expand = .horizontal, .font = small }) != null) {
+                            sortBy(gpa, key) catch |err| showError(err);
+                            sub.close();
+                            menu.close();
+                        }
+                    }
+                };
                 if (item.action == .new_file and templates.items.len > 0) {
                     if (dvui.menuItemLabel(@src(), "テンプレートから作る", .{ .submenu = true }, .{ .expand = .horizontal, .font = small })) |r| {
                         var sub = dvui.floatingMenu(@src(), .{ .from = r }, .{});
@@ -2939,236 +2986,361 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         const a = clickRow(i, clicked_mod);
         if (a != .none) action.* = a;
     }
+    if (left_p != null) dvui.focusWidget(null, null, null);
+}
+
+const head_height = 44;
+
+fn header(gpa: std.mem.Allocator, action: *Action) bool {
+    ensureTabs(gpa) catch return false;
+    saveTab();
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = head_height }, .padding = .{ .x = 14, .w = 6 } });
+    defer bar.deinit();
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .mouse) continue;
+        const me = e.evt.mouse;
+        if (me.action == .press and me.button == .middle and bar.data().borderRectScale().r.contains(me.p)) middle_tab = me.p;
+    }
+    defer middle_tab = null;
+    const close = look.frame.controls();
+    const n = tabs.items.len;
+    const room = bar.data().contentRect().w - 96 - 70 - 34;
+    const width = std.math.clamp(room / @as(f32, @floatFromInt(n)) - 4, 36, 176);
+    for (tabs.items, 0..) |t, i| {
+        const title = tabTitle(t);
+        const icon: hud.Glyph = if (t.view == .trash) .trash else pathGlyph(t.current_path);
+        switch (hud.tab(t.uid, title, icon, i == tab_index, n == 1, if (n == 1) std.math.clamp(look.font(14).textSize(title).w + 46, 60, @max(60, room)) else width)) {
+            .none => {},
+            .pick => {
+                tab_choice = i;
+                action.* = .select_tab;
+            },
+            .close => {
+                tab_choice = i;
+                action.* = .close_tab;
+            },
+        }
+        if (n > 1 and hud.last_tab.contains(middle_tab orelse continue)) {
+            tab_choice = i;
+            action.* = .close_tab;
+        }
+    }
+    if (hud.plus(@src(), "新しいタブ")) action.* = .new_tab;
+    look.frame.menu(bar.data());
+    return close;
+}
+
+var middle_tab: ?dvui.Point.Physical = null;
+
+fn nameField(action: *Action, small: dvui.Font, wide: bool) void {
+    var opts: dvui.Options = .{ .font = small, .gravity_y = 0.5, .expand = .horizontal, .margin = .{ .x = 6, .w = 6 }, .padding = .{ .x = 8, .y = 5, .w = 8, .h = 5 } };
+    if (!wide) opts.max_size_content = .width(460);
+    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = name_buf[0 .. name_buf.len - 1] }, .password_char = if (mode == .password) "•" else null }, opts);
+    if (dvui.firstFrame(te.data().id)) {
+        dvui.focusWidget(te.data().id, null, null);
+        te.textLayout.selection.start = 0;
+        te.textLayout.selection.end = name_select_len;
+        te.textLayout.selection.cursor = name_select_len;
+    }
+    const entered = te.enter_pressed;
+    te.deinit();
+    if (entered) action.* = .submit;
+}
+
+fn rowButton(src: std.lang.SourceLocation, text: []const u8, side: f32) bool {
+    return dvui.button(src, text, .{ .draw_focus = false }, .{ .font = look.font(13.5), .gravity_x = side, .gravity_y = 0.5, .margin = .{ .x = 6 }, .padding = .{ .x = 12, .y = 5, .w = 12, .h = 5 } });
+}
+
+fn pathRow(gpa: std.mem.Allocator, action: *Action, next_path: *?[]const u8, small: dvui.Font) !void {
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = 34 }, .padding = .{ .x = 13, .y = 7, .w = 18, .h = 11 } });
+    defer line.deinit();
+    if (hud.small(@src(), .back, "戻る", history_back.items.len > 0, .{ .w = 27, .h = 30 }, 18)) action.* = .back;
+    if (hud.small(@src(), .fwd, "進む", history_fwd.items.len > 0, .{ .w = 27, .h = 30 }, 18)) action.* = .forward;
+    _ = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 8 } });
+
+    if (view == .folder) if (hud.views(layout == .grid)) |grid| {
+        action.* = if (grid) .show_grid else .show_list;
+    };
+    filterField(action);
+    const count = markedCount();
+    if (view == .trash and mode == .browse) {
+        if (entries.items.len > 0 and rowButton(@src(), "ゴミ箱を空にする", 1)) action.* = .ask_empty;
+        if (count > 0 and rowButton(@src(), "完全に消す", 1)) action.* = .ask_delete;
+        if (count > 0 and rowButton(@src(), "元の場所に戻す", 1)) action.* = .restore;
+    }
+    switch (mode) {
+        .browse => {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var list: std.ArrayList(hud.Crumb) = .empty;
+            if (view == .trash) try list.append(a, .{ .name = "ゴミ箱", .path = "", .glyph = .trash }) else {
+                for (try userdirs.steps(a, labels, try displayRoots(a), current_path)) |step| try list.append(a, .{ .name = step.name, .path = step.path, .glyph = pathGlyph(step.path) });
+            }
+            switch (hud.crumbs(list.items)) {
+                .none => {},
+                .go => |i| next_path.* = try gpa.dupe(u8, list.items[i].path),
+                .edit => if (view == .folder) {
+                    action.* = .goto_path;
+                },
+            }
+        },
+        .goto => nameField(action, small, true),
+        .new_folder, .new_file, .rename, .pack, .password => {
+            dvui.label(@src(), "{s}", .{switch (mode) {
+                .new_folder => "新しいフォルダの名前",
+                .new_file => "新しいファイルの名前",
+                .pack => "圧縮したファイルの名前",
+                .password => "パスワード",
+                else => "新しい名前",
+            }}, .{ .font = small, .gravity_y = 0.5, .color_text = .{ .color = look.dim } });
+            nameField(action, small, false);
+            if (rowButton(@src(), "決定", 0)) action.* = .submit;
+            if (rowButton(@src(), "やめる", 0)) action.* = .cancel;
+        },
+        .confirm_delete, .confirm_empty => {
+            const n = if (mode == .confirm_empty) entries.items.len else count;
+            if (rowButton(@src(), "やめる", 1)) action.* = .cancel;
+            if (rowButton(@src(), "消す", 1)) action.* = if (mode == .confirm_empty) .empty else .delete;
+            dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(3), .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 } });
+        },
+    }
+}
+
+fn filterField(action: *Action) void {
+    if (mode != .browse) return;
+    const wide = std.math.clamp(dvui.windowRect().w * 0.19, 110, 200);
+    var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .gravity_y = 0.5, .margin = .{ .x = 12 }, .padding = .{ .x = 20, .w = 18 }, .min_size_content = .{ .w = wide - 38, .h = 32 }, .max_size_content = .width(wide - 38) });
+    defer field.deinit();
+    hud.filterBack(field.data());
+    if (filterText().len == 0) {
+        hud.glyph(@src(), .search, 15, look.ink.opacity(0.5), .{ .gravity_x = 1 });
+    } else if (dvui.buttonIcon(@src(), "絞り込みをやめる", dvui.entypo.cross, .{ .draw_focus = false }, .{ .fill_color = .{ .color = look.dim } }, .{ .background = false, .gravity_x = 1, .gravity_y = 0.5, .padding = .{}, .margin = .{}, .min_size_content = .all(15) })) action.* = .clear_filter;
+    var te: dvui.TextEntryWidget = undefined;
+    te.init(@src(), .{ .text = .{ .buffer = filter_buf[0 .. filter_buf.len - 1] } }, .{ .id_extra = tab_uid, .font = look.font(14), .expand = .horizontal, .gravity_y = 0.5, .background = false, .border = .{}, .padding = .{}, .margin = .{}, .min_size_content = .{ .w = 20, .h = 20 } });
+    te.processEvents();
+    te.drawBeforeText();
+    if (te.len == 0) te.textLayout.addText("絞り込み", .{ .color_text = .{ .color = look.ink.opacity(0.5) } });
+    te.textLayout.addText(te.text[0..te.len], te.data().options.strip());
+    te.textLayout.addTextDone(te.data().options.strip());
+    if (dvui.focusedWidgetId() == te.data().id) te.drawCursor();
+    dvui.clipSet(te.prevClip);
+    filter_id = te.data().id;
+    if (filter_focus) {
+        dvui.focusWidget(te.data().id, null, null);
+        const end = filterText().len;
+        te.textLayout.selection.start = end;
+        te.textLayout.selection.end = end;
+        te.textLayout.selection.cursor = end;
+        filter_focus = false;
+    }
+    const entered = te.enter_pressed;
+    te.deinit();
+    filter_on = filterText().len > 0;
+    if (entered) {
+        if (cursor == null or !visible(cursor.?)) if (firstVisible()) |i| markOnly(i);
+        if (cursor != null) action.* = .enter;
+    }
+}
+
+fn sidebar(gpa: std.mem.Allocator, action: *Action, next_path: *?[]const u8) !void {
+    var side = dvui.box(@src(), .{}, .{ .expand = .vertical, .min_size_content = .{ .w = 188 }, .max_size_content = .width(188), .padding = .{ .x = 14, .y = 4, .w = 14, .h = 12 } });
+    defer side.deinit();
+    hud.upright(side.data());
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = .hide, .horizontal_bar = .hide }, .{ .expand = .both, .background = false });
+    defer scroll.deinit();
+    var here: []const u8 = "";
+    if (view == .folder) {
+        if (within(current_path, home_path)) here = home_path;
+        for (side_labels) |l| if (within(current_path, l.path) and l.path.len > here.len) {
+            here = l.path;
+        };
+        for (drives.items) |d| if (within(current_path, d) and d.len > here.len) {
+            here = d;
+        };
+    }
+    hud.heading("場所", 0);
+    if (hud.place(@src(), 0, "ホーム", .home, std.mem.eql(u8, here, home_path))) action.* = .go_home;
+    for (side_labels, 0..) |label, k| {
+        if (hud.place(@src(), k + 1, label.name, dirGlyph(label.rank), std.mem.eql(u8, here, label.path))) next_path.* = try gpa.dupe(u8, label.path);
+    }
+    if (hud.place(@src(), side_labels.len + 1, "ゴミ箱", .trash, view == .trash)) action.* = .go_trash;
+    if (drives.items.len == 0) return;
+    hud.heading("ドライブ", 1);
+    for (drives.items, 0..) |drive, k| {
+        if (hud.place(@src(), side_labels.len + 2 + k, std.fs.path.basename(drive), .drive, std.mem.eql(u8, here, drive))) next_path.* = try gpa.dupe(u8, drive);
+    }
+}
+
+extern "c" fn statfs(path: [*:0]const u8, out: *[32]u64) c_int;
+var free_gen: ?u64 = null;
+
+fn freeSpace() ?u64 {
+    if (free_gen == entries_gen) return free_bytes;
+    free_gen = entries_gen;
+    free_bytes = null;
+    var buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    if (current_path.len >= buf.len) return null;
+    @memcpy(buf[0..current_path.len], current_path);
+    buf[current_path.len] = 0;
+    var info: [32]u64 = @splat(0);
+    if (statfs(&buf, &info) == 0 and info[2] > 0) free_bytes = info[1] *| info[4];
+    return free_bytes;
+}
+
+const Glow = struct {
+    job: ?*Job = null,
+    since: i128 = 0,
+    on: bool = false,
+    level: f32 = 0,
+    done: ?i128 = null,
+};
+var glow: Glow = .{};
+const glow_stay = 500 * std.time.ns_per_ms;
+
+fn jobPart(j: *Job) f32 {
+    const total = j.progress.total.load(.monotonic);
+    if (total == 0) return 0;
+    const done = j.progress.done.load(.monotonic);
+    return @as(f32, @floatFromInt(@min(done, total))) / @as(f32, @floatFromInt(total));
+}
+
+fn worthShowing(part: f32, seconds: f32) bool {
+    return seconds > 1 and part > 0 and seconds * (1 - part) / part > 1;
+}
+
+test worthShowing {
+    const t = std.testing;
+    try t.expect(!worthShowing(0.5, 0.9));
+    try t.expect(!worthShowing(0, 5));
+    try t.expect(worthShowing(0.3, 1.2));
+    try t.expect(!worthShowing(0.9, 1.2));
+    try t.expect(!worthShowing(1, 30));
+}
+
+fn jobSeconds() f32 {
+    return @as(f32, @floatFromInt(@divTrunc(dvui.frameTimeNS() - glow.since, std.time.ns_per_ms))) / 1000;
+}
+
+fn followJob() void {
+    const now = dvui.frameTimeNS();
+    const id = dvui.currentWindow().data().id;
+    if (job) |j| {
+        if (glow.job != j) glow = .{ .job = j, .since = now };
+        const ended = j.finished.load(.acquire);
+        const part = jobPart(j);
+        if (j.kind == .transfer and worthShowing(part, jobSeconds())) glow.on = true;
+        if (glow.on and glow.level < part) {
+            glow.level = if (look.still) part else @min(part, glow.level + @min(dvui.secondsSinceLastFrame(), 0.05) * 1.2);
+            dvui.refresh(null, @src(), null);
+        }
+        if (!ended) {
+            dvui.timer(id.update("job"), 200_000);
+            return;
+        }
+        const good = j.failure == null;
+        glow.job = null;
+        if (!glow.on) return;
+        if (good) glow.level = 1;
+        glow.done = if (good) now else now - glow_stay;
+    }
+    const done = glow.done orelse return;
+    const past = now - done;
+    if (past < glow_stay) return dvui.timer(id.update("glow"), @intCast(@divTrunc(glow_stay - past, 1000) + 1));
+    if (past < 2 * glow_stay) return dvui.refresh(null, @src(), null);
+    glow = .{};
+}
+
+fn glowStrength() f32 {
+    const done = glow.done orelse return if (glow.on) 1 else 0;
+    const past: f32 = @floatFromInt(@max(0, dvui.frameTimeNS() - done - glow_stay));
+    return 1 - @min(1, past / glow_stay);
+}
+
+fn jobText(j: *Job, buf: []u8) []const u8 {
+    if (jobSeconds() < 1) return "";
+    const n = j.names.len;
+    switch (j.kind) {
+        .pack => return "圧縮しています",
+        .extract => return if (n > 1) std.fmt.bufPrint(buf, "展開しています　{d}/{d}", .{ j.items_done.load(.monotonic), n }) catch "" else "展開しています",
+        .transfer => {},
+    }
+    if (j.progress.removing.load(.monotonic)) return "移動元を消しています";
+    if (j.progress.settling.load(.monotonic)) return "ドライブに書き終わるのを待っています";
+    if (!glow.on) return "";
+    var a: [32]u8 = undefined;
+    var b: [32]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{d}個を{s}しています　{d}%　{s} / {s}", .{ n, if (j.cut) "移動" else "コピー", @as(u32, @intFromFloat(jobPart(j) * 100)), sizeText(&a, j.progress.done.load(.monotonic)), sizeText(&b, j.progress.total.load(.monotonic)) }) catch "";
+}
+
+fn footer() void {
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 1, .min_size_content = .{ .h = 32 }, .padding = .{ .x = 24, .w = 16 } });
+    defer line.deinit();
+    const font = look.font(13);
+    const dim: dvui.ColorOrGradient = .{ .color = look.dim };
+    if (message.len > 0 and !message_is_error) {
+        const left = message_until - dvui.frameTimeNS();
+        if (left <= 0) message = "" else dvui.timer(line.data().id, @intCast(@divTrunc(left, 1000) + 1));
+    }
+    var buf: [256]u8 = undefined;
+    const working = if (job) |j| jobText(j, &buf) else "";
+    const selected = markedCount();
+    if (working.len > 0) {
+        dvui.labelNoFmt(@src(), working, .{}, .{ .font = font, .gravity_y = 0.5, .padding = .{}, .color_text = dim });
+        if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, .{ .font = font, .gravity_y = 0.5, .padding = .{ .x = 10, .y = 3, .w = 10, .h = 3 }, .margin = .{ .x = 12 } })) job.?.progress.cancel.store(true, .monotonic);
+        return;
+    }
+    if (message.len > 0) {
+        dvui.labelNoFmt(@src(), message, .{}, if (message_is_error) .{ .font = font, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(3), .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 } } else .{ .font = font, .gravity_y = 0.5, .padding = .{}, .color_text = dim });
+        return;
+    }
+    const text = if (selected > 0) std.fmt.bufPrint(&buf, "{d}個を選んでいます", .{selected}) catch "" else std.fmt.bufPrint(&buf, "{d}個", .{entries.items.len}) catch "";
+    dvui.labelNoFmt(@src(), text, .{}, .{ .font = font, .gravity_y = 0.5, .padding = .{}, .margin = .{ .w = 16 }, .color_text = dim });
+    var size_buf: [32]u8 = undefined;
+    if (view == .folder) if (freeSpace()) |bytes| dvui.label(@src(), "空き {s}", .{sizeText(&size_buf, bytes)}, .{ .font = font, .gravity_y = 0.5, .padding = .{}, .color_text = dim });
 }
 
 fn frame() !dvui.App.Result {
-    _ = tamamo_theme.follow();
-    const closing = mode == .browse and tamamo_theme.app.takeCtrl(.q);
-    const tab_closing = mode == .browse and filter_on and tamamo_theme.app.takeCtrl(.w);
-    const tab_opening = mode == .browse and filter_on and tamamo_theme.app.takeCtrl(.t);
+    if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
+    look.frame.begin();
+    defer look.frame.end(head_height);
+    var closing = mode == .browse and tamamo_theme.app.takeCtrl(.q);
+    const tab_closing = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.w);
+    const tab_opening = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.t);
     const gpa = dvui.currentWindow().gpa;
-    const font = dvui.themeGet().font_body;
-    const small = tamamo_theme.ui.small();
-    const note: dvui.ColorOrGradient = .{ .color = tamamo_theme.current.text_note };
+    const font = look.font(14.5);
+    const small = look.font(13.5);
+    const note: dvui.ColorOrGradient = .{ .color = look.dim };
     if (drives_dirty.swap(false, .acq_rel)) loadDrives(gpa);
     var next_path: ?[]const u8 = null;
     var open_path: ?[]const u8 = null;
     var action: Action = if (tab_closing) .close_tab else if (tab_opening) .new_tab else .none;
+    if (mode == .browse and dvui.currentWindow().subwindows.stack.items.len < 2) listKeys();
 
+    followJob();
     finishJob(gpa);
     updateWatch(gpa, dvui.currentWindow());
     if (mode == .browse and dir_changed.swap(false, .acq_rel)) autoReload(gpa) catch |err| showError(err);
 
     {
-        var box = dvui.box(@src(), .{}, .{ .expand = .both, .background = true, .style = .window });
+        var box = dvui.box(@src(), .{}, .{ .expand = .both, .background = true, .color_fill = .{ .color = look.bg.opacity(0.95) } });
         defer box.deinit();
+        hud.hexes(box.data().contentRectScale(), glow.level, glowStrength());
 
-        {
-            var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .all(tamamo_theme.current.space.part) });
-            defer header.deinit();
-
-            const can_go_up = view == .trash or std.fs.path.dirname(current_path) != null;
-            if (navButton(@src(), "戻る", entypo.chevron_left, history_back.items.len > 0, small)) action = .back;
-            if (navButton(@src(), "進む", entypo.chevron_right, history_fwd.items.len > 0, small)) action = .forward;
-            if (navButton(@src(), "上へ", entypo.chevron_up, can_go_up, small)) action = .up;
-            if (mode == .goto) {
-                const te_opts = (dvui.Options{ .font = small, .gravity_y = 0.5, .expand = .horizontal }).min_sizeM(20, 1);
-                var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = name_buf[0 .. name_buf.len - 1] } }, te_opts);
-                if (dvui.firstFrame(te.data().id)) {
-                    dvui.focusWidget(te.data().id, null, null);
-                    te.textLayout.selection.start = 0;
-                    te.textLayout.selection.end = name_select_len;
-                    te.textLayout.selection.cursor = name_select_len;
-                }
-                const entered = te.enter_pressed;
-                te.deinit();
-                if (entered) action = .submit;
-            } else if (dvui.labelClick(@src(), "{s}", .{if (view == .trash) "ゴミ箱" else current_display}, .{}, .{ .font = small, .gravity_y = 0.5 })) {
-                action = .goto_path;
-            }
-            const selected_count = markedCount();
-            if (selected_count > 1) {
-                dvui.label(@src(), "{d}個を選んでいます", .{selected_count}, .{ .font = small, .gravity_y = 0.5 });
-            }
-            if (message.len > 0) {
-                dvui.label(@src(), "{s}", .{message}, .{ .font = small, .gravity_y = 0.5, .style = if (message_is_error) .err else .window, .background = message_is_error, .corners = .all(tamamo_theme.current.radius.part), .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
-            }
-            if (view == .folder and mode == .browse) {
-                if (navButton(@src(), if (layout == .list) "アイコンで表示" else "一覧で表示", if (layout == .list) entypo.grid else entypo.list, true, small)) action = if (layout == .list) .show_grid else .show_list;
-                if (dvui.dropdown(@src(), &sort_labels, .{ .choice = &sort_choice }, .{}, .{ .font = small, .gravity_x = 1.0, .gravity_y = 0.5 })) {
-                    sort_key = @fromBackingInt(@intCast(sort_choice));
-                    var keep = try markedNames(gpa);
-                    defer keep.deinit(gpa);
-                    std.mem.sort(Entry, entries.items, {}, lessThan);
-                    @memset(marks.items, false);
-                    for (entries.items, 0..) |entry, i| {
-                        for (keep.items) |n| {
-                            if (n.ptr == entry.name.ptr) marks.items[i] = true;
-                        }
-                    }
-                    cursor = null;
-                }
-                var hidden = show_hidden;
-                if (dvui.checkbox(@src(), &hidden, "隠しファイル", .{ .font = small, .gravity_x = 1.0, .gravity_y = 0.5 })) action = .toggle_hidden;
-            }
-        }
-
-        if (tabs.items.len > 1) {
-            saveTab();
-            var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 4, .w = 4 } });
-            defer bar.deinit();
-            var middle_p: ?dvui.Point.Physical = null;
-            for (dvui.events()) |*e| {
-                if (e.handled) continue;
-                switch (e.evt) {
-                    .mouse => |me| if (me.action == .press and me.button == .middle and bar.data().borderRectScale().r.contains(me.p)) {
-                        middle_p = me.p;
-                        e.handle(@src(), bar.data());
-                    },
-                    else => {},
-                }
-            }
-            for (tabs.items, 0..) |t, i| {
-                const active = i == tab_index;
-                var tb = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                    .id_extra = t.uid,
-                    .expand = .horizontal,
-                    .max_size_content = .width(220),
-                    .margin = .{ .w = 4 },
-                    .padding = .{ .x = 10, .y = 2, .w = 2, .h = 2 },
-                    .corners = .all(tamamo_theme.current.radius.control),
-                    .background = true,
-                    .style = if (active) .highlight else .control,
-                });
-                defer tb.deinit();
-                if (middle_p) |mp| if (tb.data().borderRectScale().r.contains(mp)) {
-                    tab_choice = i;
-                    action = .close_tab;
-                };
-                dvui.label(@src(), "{s}", .{tabTitle(t)}, .{ .font = small, .expand = .horizontal, .gravity_y = 0.5, .style = if (active) .highlight else null });
-                if (dvui.buttonIcon(@src(), "タブを閉じる", entypo.cross, .{}, .{ .fill_color = note }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = small.size * 0.8, .h = small.size * 0.8 }, .padding = .all(tamamo_theme.current.space.part) })) {
-                    tab_choice = i;
-                    action = .close_tab;
-                } else if (dvui.clickedEx(tb.data(), .{})) |_| {
-                    tab_choice = i;
-                    action = .select_tab;
-                }
-            }
-            if (navButton(@src(), "新しいタブ", entypo.plus, true, small)) action = .new_tab;
-        }
-
-        {
-            var tools = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .x = 4, .w = 4 }, .min_size_content = .{ .h = 49 } });
-            defer tools.deinit();
-
-            const count = markedCount();
-            switch (mode) {
-                .browse, .goto => switch (view) {
-                    .folder => {
-                        const w = tools.data().contentRect().w;
-                        if (count == 0 or w > small.size * 60) {
-                            if (dvui.button(@src(), "新しいフォルダ", .{}, .{ .font = small })) action = .new_folder;
-                            if (dvui.button(@src(), "新しいファイル", .{}, .{ .font = small })) action = .new_file;
-                        }
-                        if (count == 1 and w > small.size * 38) {
-                            if (dvui.button(@src(), "名前を変える", .{}, .{ .font = small })) action = .rename;
-                        }
-                        if (count > 0) {
-                            if (dvui.button(@src(), "コピー", .{}, .{ .font = small })) action = .copy;
-                            if (dvui.button(@src(), "切り取り", .{}, .{ .font = small })) action = .cut;
-                            if (dvui.button(@src(), "ゴミ箱へ", .{}, .{ .font = small })) action = .trash;
-                        }
-                        if (job == null and canPaste()) {
-                            if (dvui.button(@src(), "貼り付け", .{}, .{ .font = small })) action = .paste;
-                        }
-                    },
-                    .trash => {
-                        if (count > 0) {
-                            if (dvui.button(@src(), "元の場所に戻す", .{}, .{ .font = small })) action = .restore;
-                            if (dvui.button(@src(), "完全に消す", .{}, .{ .font = small })) action = .ask_delete;
-                        }
-                        if (entries.items.len > 0) {
-                            if (dvui.button(@src(), "ゴミ箱を空にする", .{}, .{ .font = small })) action = .ask_empty;
-                        }
-                    },
-                },
-                .new_folder, .new_file, .rename, .pack, .password => {
-                    dvui.label(@src(), "{s}", .{switch (mode) {
-                        .new_folder => "新しいフォルダの名前",
-                        .new_file => "新しいファイルの名前",
-                        .pack => "圧縮したファイルの名前",
-                        .password => "パスワード",
-                        else => "新しい名前",
-                    }}, .{ .font = small, .gravity_y = 0.5 });
-                    const te_opts = (dvui.Options{ .font = small, .gravity_y = 0.5 }).min_sizeM(10, 1);
-                    var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = name_buf[0 .. name_buf.len - 1] }, .password_char = if (mode == .password) "•" else null }, te_opts);
-                    if (dvui.firstFrame(te.data().id)) {
-                        dvui.focusWidget(te.data().id, null, null);
-                        te.textLayout.selection.start = 0;
-                        te.textLayout.selection.end = name_select_len;
-                        te.textLayout.selection.cursor = name_select_len;
-                    }
-                    const entered = te.enter_pressed;
-                    te.deinit();
-                    if (entered) action = .submit;
-                    if (dvui.button(@src(), "決定", .{}, .{ .font = small })) action = .submit;
-                    if (dvui.button(@src(), "やめる", .{}, .{ .font = small })) action = .cancel;
-                },
-                .confirm_delete, .confirm_empty => {
-                    const n = if (mode == .confirm_empty) entries.items.len else count;
-                    dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(tamamo_theme.current.radius.part), .padding = .all(tamamo_theme.current.space.part + 2), .margin = .all(4) });
-                    if (dvui.button(@src(), "消す", .{}, .{ .font = small })) action = if (mode == .confirm_empty) .empty else .delete;
-                    if (dvui.button(@src(), "やめる", .{}, .{ .font = small })) action = .cancel;
-                },
-            }
-        }
-
-        if (job) |j| {
-            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 8, .y = 2, .w = 8, .h = 2 } });
-            defer row.deinit();
-            const total = j.progress.total.load(.monotonic);
-            const done = j.progress.done.load(.monotonic);
-            const percent: f32 = if (total == 0) 0 else @as(f32, @floatFromInt(@min(done, total))) / @as(f32, @floatFromInt(total));
-            var done_buf: [32]u8 = undefined;
-            var total_buf: [32]u8 = undefined;
-            if (j.kind == .transfer) {
-                dvui.label(@src(), "{s} {d}/{d}  {s} / {s}", .{
-                    if (j.progress.removing.load(.monotonic)) "移動元を消しています" else if (j.progress.settling.load(.monotonic)) "ドライブに書き終わるのを待っています" else if (j.cut) "移動中" else "コピー中",
-                    j.items_done.load(.monotonic),
-                    j.names.len,
-                    sizeText(&done_buf, done),
-                    sizeText(&total_buf, total),
-                }, .{ .font = small, .gravity_y = 0.5 });
-            } else if (j.names.len > 1 and j.kind == .extract) {
-                dvui.label(@src(), "展開しています {d}/{d}", .{ j.items_done.load(.monotonic), j.names.len }, .{ .font = small, .gravity_y = 0.5 });
-            } else dvui.label(@src(), "{s}", .{if (j.kind == .extract) "展開しています" else "圧縮しています"}, .{ .font = small, .gravity_y = 0.5 });
-            if (j.kind == .transfer) dvui.progress(@src(), .{ .percent = percent }, .{ .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 100, .h = 8 }, .margin = .{ .x = 8, .w = 8 } });
-            if (dvui.button(@src(), "やめる", .{}, .{ .font = small })) j.progress.cancel.store(true, .monotonic);
-            dvui.timer(row.data().id, 200_000);
-        }
+        if (header(gpa, &action)) closing = true;
+        try pathRow(gpa, &action, &next_path, small);
 
         {
             var body = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
             defer body.deinit();
 
-            if (dvui.windowRect().w > 420) {
-                var side = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 150 }, .expand = .vertical, .padding = .all(tamamo_theme.current.space.part) });
-                defer side.deinit();
-                if (sidebarItem(@src(), 0, "ホーム", entypo.home, view == .folder and std.mem.eql(u8, current_path, home_path), small)) action = .go_home;
-                for (side_labels, 0..) |label, k| {
-                    const active = view == .folder and std.mem.eql(u8, current_path, label.path);
-                    if (sidebarItem(@src(), k + 1, label.name, dirIcon(label.rank), active, small)) {
-                        next_path = try gpa.dupe(u8, label.path);
-                    }
-                }
-                for (drives.items, 0..) |drive, k| {
-                    const active = view == .folder and std.mem.eql(u8, current_path, drive);
-                    if (sidebarItem(@src(), side_labels.len + 2 + k, std.fs.path.basename(drive), entypo.drive, active, small)) {
-                        next_path = try gpa.dupe(u8, drive);
-                    }
-                }
-                if (sidebarItem(@src(), side_labels.len + 1, "ゴミ箱", entypo.trash, view == .trash, small)) action = .go_trash;
-            }
+            if (dvui.windowRect().w > 560) try sidebar(gpa, &action, &next_path);
+
+            var main_part = dvui.box(@src(), .{}, .{ .expand = .both });
+            defer main_part.deinit();
+            footer();
+            var content = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .padding = .{ .x = 8, .w = 14, .h = 4 } });
+            defer content.deinit();
 
             var drop_now: ?dvui.Point.Physical = null;
             var drop_copy = false;
@@ -3250,8 +3422,8 @@ fn frame() !dvui.App.Result {
                     }
                 },
                 .text => |te| switch (te.action) {
-                    .value => |v| if (mode == .browse and !filter_on and v.txt.len > 0 and v.txt[0] > ' ') {
-                        startFilter(v.txt);
+                    .value => |v| if (mode == .browse and v.txt.len > 0 and v.txt[0] > ' ') {
+                        typeFilter(v.txt);
                         e.handle(@src(), box.data());
                         dvui.refresh(null, @src(), null);
                     },

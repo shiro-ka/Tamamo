@@ -14,8 +14,6 @@ const look = @import("tamamo_look");
 const ui = @import("ui.zig");
 const orbit = @import("orbit.zig");
 
-const sdl = dvui.backend.c;
-
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 860, .h = 680 },
@@ -100,9 +98,7 @@ fn init(win: *dvui.Window) !void {
     run.io = dvui.io;
     run.window = win;
     look.wear(win);
-    _ = sdl.SDL_SetWindowBordered(win.backend.impl.window, false);
-    _ = sdl.SDL_SetWindowHitTest(win.backend.impl.window, &hitTest, null);
-    _ = sdl.SDL_ShowWindow(win.backend.impl.window);
+    look.frame.open(win);
     orbit.open(win.backend.impl.window);
     run.start(&.{ &screens.feed, &sound.feed, &network.feed, &bluetooth.feed, null, null, null, null, null, null });
     run.show(@backingInt(page));
@@ -114,42 +110,6 @@ fn leave(_: *dvui.Window) void {
 }
 
 const head_height = 69;
-const controls_width = 3 * 28 + 2 * 4 + 12 + 6;
-
-var grip: struct { w: f32 = 0, h: f32 = 0, buttons: f32 = 0 } = .{};
-
-fn hitTest(_: ?*sdl.SDL_Window, at: [*c]const sdl.SDL_Point, _: ?*anyopaque) callconv(.c) sdl.SDL_HitTestResult {
-    const x: f32 = @floatFromInt(at.*.x);
-    const y: f32 = @floatFromInt(at.*.y);
-    return if (y < grip.h and x < grip.w - grip.buttons) sdl.SDL_HITTEST_DRAGGABLE else sdl.SDL_HITTEST_NORMAL;
-}
-
-fn covered() bool {
-    for (dvui.currentWindow().subwindows.stack.items[1..]) |w| if (w.used) return true;
-    return false;
-}
-
-fn measure() void {
-    var w: c_int = 0;
-    var h: c_int = 0;
-    _ = sdl.SDL_GetWindowSize(dvui.currentWindow().backend.impl.window, &w, &h);
-    const k = @as(f32, @floatFromInt(w)) / @max(1, dvui.windowRect().w);
-    grip = .{ .w = @floatFromInt(w), .h = if (covered()) 0 else head_height * k, .buttons = controls_width * k };
-}
-
-fn flags() sdl.SDL_WindowFlags {
-    return sdl.SDL_GetWindowFlags(dvui.currentWindow().backend.impl.window);
-}
-
-fn control(which: look.Control, name: []const u8, idx: usize) bool {
-    var bw: dvui.ButtonWidget = undefined;
-    bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .background = false, .margin = .{ .w = 4 }, .padding = .{}, .min_size_content = .{ .w = 28, .h = 28 }, .gravity_y = 0.5, .label = .{ .text = name } });
-    defer bw.deinit();
-    bw.processEvents();
-    const lit = look.glide(bw.data().id, "lit", if (bw.hovered() or bw.focused()) 1 else 0, 0.18);
-    look.control(.middle(bw.data().contentRectScale()), which, look.easeOut(lit));
-    return bw.clicked();
-}
 
 var closing = false;
 
@@ -164,19 +124,8 @@ fn head(name: []const u8, shown: f32) void {
         dvui.labelNoFmt(@src(), "設定", .{}, .{ .padding = .{}, .font = look.font(13), .color_text = .{ .color = look.accent } });
         dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{ .y = 1 }, .font = look.font(18), .color_text = .{ .color = look.ink.opacity(shown) } });
     }
-    const win = dvui.currentWindow().backend.impl.window;
-    for (dvui.events()) |*e| {
-        if (e.handled or e.evt != .mouse or e.evt.mouse.action != .press or e.evt.mouse.button != .right) continue;
-        if (!dvui.eventMatchSimple(e, box.data())) continue;
-        e.handle(@src(), box.data());
-        var x: f32 = 0;
-        var y: f32 = 0;
-        _ = sdl.SDL_GetMouseState(&x, &y);
-        _ = sdl.SDL_ShowWindowSystemMenu(win, @intFromFloat(x), @intFromFloat(y));
-    }
-    if (control(.minimize, "最小化", 0)) _ = sdl.SDL_MinimizeWindow(win);
-    if (control(.maximize, "最大化", 1)) _ = if (flags() & sdl.SDL_WINDOW_MAXIMIZED != 0) sdl.SDL_RestoreWindow(win) else sdl.SDL_MaximizeWindow(win);
-    if (control(.close, "閉じる", 2)) closing = true;
+    look.frame.menu(box.data());
+    if (look.frame.controls()) closing = true;
 }
 
 fn iconOf(p: Page) look.Icon {
@@ -270,7 +219,7 @@ fn side(now: i128, time: i128) void {
 }
 
 fn turning() bool {
-    return desk.moves() and flags() & (sdl.SDL_WINDOW_MINIMIZED | sdl.SDL_WINDOW_OCCLUDED | sdl.SDL_WINDOW_HIDDEN) == 0;
+    return desk.moves() and !look.frame.resting();
 }
 
 var shift: f32 = 0;
@@ -281,7 +230,8 @@ fn frame() !dvui.App.Result {
     if (tamamo_theme.app.wantsClose()) closing = true;
     screens.tick();
     run.focus(tamamo_theme.app.focused());
-    defer measure();
+    look.frame.begin();
+    defer look.frame.end(head_height);
     const now = dvui.frameTimeNS();
     look.still = !desk.moves();
     const moving = turning();
