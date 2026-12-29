@@ -390,8 +390,59 @@ fn sweepTabs(gpa: std.mem.Allocator) void {
     }
 }
 
+var settling = false;
+var gear_at: dvui.Rect.Physical = .{};
+var unsaved = false;
+
+fn change(gpa: std.mem.Allocator, to: desktop.Term) void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var all = desktop.load(arena.allocator(), dvui.io);
+    all.term = to;
+    unsaved = if (desktop.save(arena.allocator(), dvui.io, all)) false else |_| true;
+    glass.a = @intCast((100 - @as(u32, @min(100, to.see_through))) * 255 / 100);
+}
+
+fn settingRow(idx: usize, name: []const u8) *dvui.BoxWidget {
+    const line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = idx, .expand = .horizontal, .min_size_content = .{ .h = 42 } });
+    dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{}, .expand = .horizontal, .gravity_y = 0.5, .font = hud.font(14.5), .color_text = .{ .color = hud.ink } });
+    return line;
+}
+
+fn settings(gpa: std.mem.Allocator) void {
+    if (!settling) return;
+    var sheet: kit.Sheet = undefined;
+    if (!kit.sheet(&sheet, @src(), &settling, gear_at, .{ .w = 400, .h = if (unsaved) 142 else 112 })) return;
+    defer sheet.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var now = desktop.load(arena.allocator(), dvui.io).term;
+    {
+        const line = settingRow(0, "透け具合");
+        defer line.deinit();
+        var part = @as(f32, @floatFromInt(@min(100, now.see_through))) / 100;
+        const moved = kit.slider(@src(), &part, 0.05, &.{}, true, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 170, .h = 24 } });
+        const next: u8 = @round(@round(part * 20) * 5);
+        dvui.labelEx(@src(), "{d} %", .{next}, .{ .align_x = 1 }, .{ .padding = .{}, .gravity_y = 0.5, .min_size_content = .{ .w = 58 }, .font = hud.font(14.5), .color_text = .{ .color = hud.ink } });
+        if (moved and next != now.see_through) {
+            now.see_through = next;
+            change(gpa, now);
+        }
+    }
+    {
+        const line = settingRow(1, "副のボタンを押すと");
+        defer line.deinit();
+        if (kit.choose(@src(), &.{ "メニュー", "貼り付け" }, @backingInt(now.menu_button), .{ .margin = .{} })) |i| {
+            now.menu_button = @fromBackingInt(@intCast(i));
+            change(gpa, now);
+        }
+    }
+    if (unsaved) dvui.labelNoFmt(@src(), "保存できませんでした", .{}, .{ .padding = .{}, .font = hud.font(13), .style = .err });
+}
+
 fn tabBar(gpa: std.mem.Allocator) void {
     var strip: kit.Strip = .begin(@src(), tabs.items.len);
+    strip.room -= 40;
     var closing: ?*Tab = null;
     var picked: ?*Tab = null;
     for (tabs.items) |t| switch (strip.item(@intFromPtr(t), t.name(), .term, t == cur)) {
@@ -399,6 +450,7 @@ fn tabBar(gpa: std.mem.Allocator) void {
         .pick => picked = t,
         .close => closing = t,
     };
+    if (strip.gear(settling, &gear_at)) settling = !settling;
     const more = strip.end("新しいタブ");
     if (closing) |t| return closeTab(gpa, t);
     if (picked) |t| if (t != cur) select(t);
@@ -763,6 +815,7 @@ fn menu(gpa: std.mem.Allocator, rect: dvui.Rect.Physical) void {
         .{ .text = "貼り付け", .on = sdl.SDL_HasClipboardText() },
         .{ .text = "検索" },
         .{ .text = "新しいタブ" },
+        .{ .text = "設定" },
     };
     const skip: usize = if (link_len > 0) 0 else 2;
     const chosen = tamamo_theme.ui.contextMenu(@src(), rect, items[skip..]) orelse return;
@@ -772,7 +825,8 @@ fn menu(gpa: std.mem.Allocator, rect: dvui.Rect.Physical) void {
         2 => copySelection(gpa, false),
         3 => pasteText(gpa, sdl.SDL_GetClipboardText()),
         4 => openFind(),
-        else => newTab(gpa),
+        5 => newTab(gpa),
+        else => settling = true,
     }
 }
 
@@ -839,7 +893,9 @@ fn frame() !dvui.App.Result {
     const wd = box.data();
     dvui.tabIndexSet(wd.id, null, null);
     term_id = wd.id;
-    if (!finding and !tamamo_theme.ui.menu_open and dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
+    if (settling) {
+        if (dvui.focusedWidgetId() == wd.id) dvui.focusWidget(null, null, null);
+    } else if (!finding and !tamamo_theme.ui.menu_open and dvui.focusedWidgetId() != wd.id) dvui.focusWidget(wd.id, null, null);
     const focused = dvui.focusedWidgetId() == wd.id and sdl.SDL_GetKeyboardFocus() != null;
 
     const mono: dvui.Font = .find(.{ .family = mono_family, .size = font_size });
@@ -875,6 +931,7 @@ fn frame() !dvui.App.Result {
         if (tabs.items.len == 0) return .close;
     }
     menu(gpa, rs.r);
+    settings(gpa);
     try fitTerminal(grid);
     for (tabs.items) |t| if (t.title_dirty.swap(false, .acq_rel)) {
         t.lock.lockUncancelable(dvui.io);

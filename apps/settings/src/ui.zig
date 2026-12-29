@@ -206,7 +206,7 @@ pub fn notches(label: []const u8, idx: usize, stops: []const f32, value: f32, ra
     var marks: [16]bool = undefined;
     for (stops, marks[0..stops.len]) |s, *m| m.* = s >= range[0] - 0.001 and s <= range[1] + 0.001;
     const width = r.data().contentRect().w - @max(92, widthOf(label)) - 14 - 46;
-    const moved = slider(@src(), &part, 1 / last, marks[0..stops.len], on, .{ .gravity_y = 0.5, .min_size_content = .{ .w = @max(80, width), .h = 24 } });
+    const moved = look.kit.slider(@src(), &part, 1 / last, marks[0..stops.len], on, .{ .gravity_y = 0.5, .min_size_content = .{ .w = @max(80, width), .h = 24 } });
     var buf: [16]u8 = undefined;
     dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buf, "{d}", .{value}) catch "", .{ .align_x = 1 }, .{ .gravity_y = 0.5, .padding = .{ .x = 10 }, .min_size_content = .{ .w = 36 } });
     if (!moved) return null;
@@ -215,68 +215,5 @@ pub fn notches(label: []const u8, idx: usize, stops: []const f32, value: f32, ra
 }
 
 pub fn track(src: std.lang.SourceLocation, part: *f32, step: f32, opts: dvui.Options) bool {
-    return slider(src, part, step, &.{}, true, opts);
-}
-
-fn slider(src: std.lang.SourceLocation, part: *f32, step: f32, marks: []const bool, on: bool, opts: dvui.Options) bool {
-    var b = dvui.box(src, .{ .dir = .horizontal }, (dvui.Options{ .role = .slider, .min_size_content = .{ .w = 120, .h = 24 } }).override(opts));
-    defer b.deinit();
-    const id = b.data().id;
-    if (on) dvui.tabIndexSet(id, opts.tab_index, b.data().rectScale().r);
-    const rs = b.data().contentRectScale();
-    const from = rs.r.x + 10 * rs.s;
-    const len = @max(1, rs.r.w - 20 * rs.s);
-    var over = false;
-    var moved = false;
-    for (dvui.events()) |*e| {
-        if (!on and !dvui.captured(id) or !dvui.eventMatch(e, .{ .id = id, .r = rs.r })) continue;
-        switch (e.evt) {
-            .mouse => |m| {
-                var at: ?f32 = null;
-                if (m.action == .focus) {
-                    e.handle(@src(), b.data());
-                    dvui.focusWidget(id, null, e.num);
-                } else if (m.action == .press and m.button.pointer()) {
-                    dvui.captureMouse(b.data(), e.num);
-                    e.handle(@src(), b.data());
-                    at = m.p.x;
-                } else if (m.action == .release and m.button.pointer() and dvui.captured(id)) {
-                    dvui.captureMouse(null, e.num);
-                    dvui.dragEnd(m.button);
-                    e.handle(@src(), b.data());
-                } else if (m.action == .motion and dvui.captured(id)) {
-                    e.handle(@src(), b.data());
-                    at = m.p.x;
-                } else if (m.action == .position) over = true;
-                if (at) |x| if (on) {
-                    part.* = std.math.clamp((x - from) / len, 0, 1);
-                    moved = true;
-                };
-            },
-            .key => |k| if (on and (k.action == .down or k.action == .repeat)) {
-                const by: f32 = switch (k.code) {
-                    .left => -step,
-                    .right => step,
-                    else => continue,
-                };
-                e.handle(@src(), b.data());
-                part.* = std.math.clamp(part.* + by, 0, 1);
-                moved = true;
-            },
-            else => {},
-        }
-    }
-    const lit = look.glide(id, "lit", if (over or dvui.captured(id) or look.keyed(id)) 1 else 0, 0.16);
-    const p: look.Pen = .{ .x = from, .y = rs.r.y + rs.r.h / 2, .s = rs.s };
-    const w = len / rs.s;
-    const x = w * part.*;
-    p.stroke(&.{ .{ -10, 0 }, .{ w + 10, 0 } }, 2, look.line, false);
-    if (x > -9) p.stroke(&.{ .{ -10, 0 }, .{ x, 0 } }, 2, look.accent, false);
-    for (marks, 0..) |m, i| {
-        const at = w * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(marks.len - 1));
-        p.stroke(&.{ .{ at, -3 }, .{ at, 3 } }, 2, if (m) look.off else look.line, false);
-    }
-    p.diamond(x, 0, 13 + 4 * lit, look.line.lerp(.{ .r = 255, .g = 255, .b = 255, .a = 80 }, lit));
-    p.diamond(x, 0, 9.2, look.ink);
-    return moved;
+    return look.kit.slider(src, part, step, &.{}, true, opts);
 }

@@ -8,7 +8,7 @@ const Spot = look.Spot;
 
 pub const head_height = 44;
 
-pub const Glyph = enum { home, desk, doc, down, music, image, video, code, tmpl, share, trash, drive, zip, file, folder, back, fwd, search, list, grid, term, chart, store, plus, minus, turn, up, below, cross };
+pub const Glyph = enum { home, desk, doc, down, music, image, video, code, tmpl, share, trash, drive, zip, file, folder, back, fwd, search, list, grid, term, chart, store, plus, minus, turn, up, below, cross, gear };
 
 const drawings = blk: {
     var out: [std.enums.values(Glyph).len][]const u8 = undefined;
@@ -182,6 +182,15 @@ pub const Strip = struct {
         return hit;
     }
 
+    pub fn gear(_: *Strip, on: bool, where: *dvui.Rect.Physical) bool {
+        var place = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .margin = .{ .w = 10 } });
+        defer place.deinit();
+        where.* = place.data().contentRectScale().r;
+        look.frame.solid(where.*);
+        if (on) where.fill(.all(4 * place.data().contentRectScale().s), .{ .color = .{ .color = white(0.12) }, .fade = 1 });
+        return small(@src(), .gear, "設定", true, .{ .w = 30, .h = 30 }, 18);
+    }
+
     pub fn end(self: *Strip, name: []const u8) bool {
         const more = plus(@src(), name);
         headEnd(self.bar);
@@ -269,6 +278,108 @@ pub fn field(src: std.lang.SourceLocation, which: ?Glyph, text: []u8, hint: []co
     if (dvui.focusedWidgetId() == te.data().id) te.drawCursor();
     dvui.clipSet(te.prevClip);
     return .{ .changed = te.text_changed or cleared, .entered = te.enter_pressed, .id = te.data().id, .cleared = cleared };
+}
+
+pub fn slider(src: std.lang.SourceLocation, part: *f32, step: f32, marks: []const bool, on: bool, opts: dvui.Options) bool {
+    var b = dvui.box(src, .{ .dir = .horizontal }, (dvui.Options{ .role = .slider, .min_size_content = .{ .w = 120, .h = 24 } }).override(opts));
+    defer b.deinit();
+    const id = b.data().id;
+    if (on) dvui.tabIndexSet(id, opts.tab_index, b.data().rectScale().r);
+    const rs = b.data().contentRectScale();
+    const from = rs.r.x + 10 * rs.s;
+    const len = @max(1, rs.r.w - 20 * rs.s);
+    var above = false;
+    var moved = false;
+    for (dvui.events()) |*e| {
+        if (!on and !dvui.captured(id) or !dvui.eventMatch(e, .{ .id = id, .r = rs.r })) continue;
+        switch (e.evt) {
+            .mouse => |m| {
+                var at: ?f32 = null;
+                if (m.action == .focus) {
+                    e.handle(@src(), b.data());
+                    dvui.focusWidget(id, null, e.num);
+                } else if (m.action == .press and m.button.pointer()) {
+                    dvui.captureMouse(b.data(), e.num);
+                    e.handle(@src(), b.data());
+                    at = m.p.x;
+                } else if (m.action == .release and m.button.pointer() and dvui.captured(id)) {
+                    dvui.captureMouse(null, e.num);
+                    dvui.dragEnd(m.button);
+                    e.handle(@src(), b.data());
+                } else if (m.action == .motion and dvui.captured(id)) {
+                    e.handle(@src(), b.data());
+                    at = m.p.x;
+                } else if (m.action == .position) above = true;
+                if (at) |x| if (on) {
+                    part.* = std.math.clamp((x - from) / len, 0, 1);
+                    moved = true;
+                };
+            },
+            .key => |k| if (on and (k.action == .down or k.action == .repeat)) {
+                const by: f32 = switch (k.code) {
+                    .left => -step,
+                    .right => step,
+                    else => continue,
+                };
+                e.handle(@src(), b.data());
+                part.* = std.math.clamp(part.* + by, 0, 1);
+                moved = true;
+            },
+            else => {},
+        }
+    }
+    const lit = look.glide(id, "lit", if (above or dvui.captured(id) or look.keyed(id)) 1 else 0, 0.16);
+    const p: look.Pen = .{ .x = from, .y = rs.r.y + rs.r.h / 2, .s = rs.s };
+    const w = len / rs.s;
+    const x = w * part.*;
+    p.stroke(&.{ .{ -10, 0 }, .{ w + 10, 0 } }, 2, look.line, false);
+    if (x > -9) p.stroke(&.{ .{ -10, 0 }, .{ x, 0 } }, 2, look.accent, false);
+    for (marks, 0..) |m, i| {
+        const at = w * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(marks.len - 1));
+        p.stroke(&.{ .{ at, -3 }, .{ at, 3 } }, 2, if (m) look.off else look.line, false);
+    }
+    p.diamond(x, 0, 13 + 4 * lit, look.line.lerp(.{ .r = 255, .g = 255, .b = 255, .a = 80 }, lit));
+    p.diamond(x, 0, 9.2, look.ink);
+    return moved;
+}
+
+pub const Sheet = struct {
+    float: dvui.FloatingWidget,
+    bubble: *dvui.BoxWidget,
+
+    pub fn deinit(self: *Sheet) void {
+        self.bubble.deinit();
+        self.float.deinit();
+    }
+};
+
+pub fn sheet(self: *Sheet, src: std.lang.SourceLocation, open: *bool, from: dvui.Rect.Physical, size: dvui.Size) bool {
+    const at = from.toNatural();
+    const x = @max(8, @min(at.x + at.w / 2 - size.w + 40, dvui.windowRect().w - size.w - 8));
+    const spot: dvui.Rect = .{ .x = x, .y = at.y + at.h + 1, .w = size.w, .h = size.h };
+    const outer: dvui.Rect.Natural = .{ .x = spot.x, .y = spot.y, .w = spot.w, .h = spot.h };
+    for (dvui.events()) |*e| switch (e.evt) {
+        .mouse => |me| if (me.action == .press and !from.contains(me.p) and !outer.contains(me.p.toNatural())) {
+            open.* = false;
+        },
+        .key => |ke| if (!e.handled and ke.action == .down and ke.code == .escape) {
+            e.handled = true;
+            open.* = false;
+        },
+        else => {},
+    };
+    if (!open.* or tamamo_theme.app.lostFocus()) {
+        open.* = false;
+        dvui.refresh(null, @src(), null);
+        return false;
+    }
+    self.float.init(src, .{}, .{ .rect = spot });
+    self.bubble = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .margin = .{ .y = 8 }, .padding = .{ .x = 18, .y = 10, .w = 18, .h = 10 }, .corners = .all(9), .border = .all(1), .color_border = .{ .color = white(0.23) }, .background = true, .color_fill = .{ .color = look.bg } });
+    const tip = at.x + at.w / 2 - x;
+    const top = corner(self.bubble.data().borderRectScale());
+    top.fill(&.{ .{ tip, -6 }, .{ tip - 7, 1.5 }, .{ tip + 7, 1.5 } }, look.bg);
+    top.stroke(&.{ .{ tip - 6.5, 0.5 }, .{ tip, -6 }, .{ tip + 6.5, 0.5 } }, 1, white(0.23), false);
+    return true;
 }
 
 pub fn plain() dvui.Options {
