@@ -3,12 +3,16 @@ const dvui = @import("dvui");
 const vt = @import("ghostty-vt");
 const tamamo_theme = @import("tamamo_theme");
 const desktop = @import("tamamo_desktop");
+const config = @import("tamamo_config");
 const keys = @import("keys.zig");
 const Pty = @import("pty.zig").Pty;
 const Line = @import("pty.zig").Line;
 const url = @import("url.zig");
 const hud = @import("tamamo_look");
 const kit = hud.kit;
+const shade: dvui.Color = .{ .r = 0, .g = 4, .b = 8, .a = 190 };
+var glass: dvui.Color = .{ .r = 4, .g = 14, .b = 20 };
+var watcher: ?*config.Watcher = null;
 const sdl = dvui.backend.c;
 
 pub const dvui_app: dvui.App = .{
@@ -197,7 +201,16 @@ fn init(win: *dvui.Window) !void {
 
     cur = try .create(gpa, if (command.len > 0) command else null, workdir);
     try tabs.append(gpa, cur);
+    watcher = config.Watcher.start(std.heap.c_allocator, dvui.io, &.{"desktop.zon"}, &wake);
+    tint(gpa);
     kit.dress(win);
+}
+
+fn tint(gpa: std.mem.Allocator) void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const clear: u32 = @min(100, desktop.load(arena.allocator(), dvui.io).term.see_through);
+    glass.a = @intCast((100 - clear) * 255 / 100);
 }
 
 fn readFont(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -807,6 +820,7 @@ fn recolor() void {
 fn frame() !dvui.App.Result {
     woken.store(false, .release);
     const gpa = dvui.currentWindow().gpa;
+    if (watcher) |w| if (w.take()) tint(gpa);
     if (tamamo_theme.follow()) {
         hud.wear(dvui.currentWindow());
         recolor();
@@ -814,7 +828,7 @@ fn frame() !dvui.App.Result {
     sweepTabs(gpa);
     if (tabs.items.len == 0) return .close;
 
-    const column = kit.begin(@src());
+    const column = kit.over(@src(), glass);
     defer kit.end(column);
     tabBar(gpa);
     if (tabs.items.len == 0) return .close;
@@ -1097,7 +1111,11 @@ fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !v
             }
             const r = grid.rect(x, y, end - x);
             const shown = std.mem.trimEnd(u8, buf.items, " ");
-            if (shown.len > 0 and !look.hidden) try drawCells(fonts, fonts.face(shape, look.bold), shown, shape, width, r, look.fg);
+            if (shown.len > 0 and !look.hidden) {
+                const face = fonts.face(shape, look.bold);
+                if (look.bg == null and !on_cursor) try drawCells(fonts, face, shown, shape, width, .{ .x = r.x + line_w, .y = r.y + line_w, .w = r.w, .h = r.h }, shade);
+                try drawCells(fonts, face, shown, shape, width, r, look.fg);
+            }
             if (look.underline) (dvui.Rect.Physical{ .x = r.x, .y = r.y + r.h - 2 * line_w, .w = r.w, .h = line_w }).fill(.{}, .{ .color = .{ .color = look.fg } });
             if (look.strike) (dvui.Rect.Physical{ .x = r.x, .y = r.y + @round(r.h * 0.55), .w = r.w, .h = line_w }).fill(.{}, .{ .color = .{ .color = look.fg } });
             x = end;

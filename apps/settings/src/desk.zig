@@ -172,6 +172,11 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
 
     ui.heading("ターミナル", 4);
+    var clear: f32 = @floatFromInt(set.?.term.see_through);
+    if (ui.slide("透け具合", 24, "{d:.0} %", &clear, 0, 100, 5)) {
+        set.?.term.see_through = @round(std.math.clamp(clear, 0, 100));
+        store(gpa);
+    }
     var button: usize = @backingInt(set.?.term.menu_button);
     if (ui.choose("副のボタンを押すと", 18, &.{ "メニューを出す", "貼り付ける" }, &button)) {
         set.?.term.menu_button = @fromBackingInt(@intCast(button));

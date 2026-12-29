@@ -132,9 +132,13 @@ pub fn dress(win: *dvui.Window) void {
 }
 
 pub fn begin(src: std.lang.SourceLocation) *dvui.BoxWidget {
+    return over(src, look.bg.opacity(0.95));
+}
+
+pub fn over(src: std.lang.SourceLocation, back: Color) *dvui.BoxWidget {
     if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
     look.frame.begin();
-    return dvui.box(src, .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = look.bg.opacity(0.95) } });
+    return dvui.box(src, .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = back } });
 }
 
 pub fn end(all: *dvui.BoxWidget) void {
