@@ -84,7 +84,6 @@ var held: ?Held = null;
 var pushed_at: i128 = 0;
 var focus = true;
 var typed_at: i128 = 0;
-var still: i128 = 0;
 var shots: [preview.max]u32 = undefined;
 var shot_n: usize = 0;
 var thumbs: [preview.max]?preview.Thumb = @splat(null);
@@ -134,7 +133,6 @@ pub fn open(wins: *layer.Windows, window: *sdl.SDL_Window) void {
     const display = sdl.SDL_GetPointerProperty(sdl.SDL_GetGlobalProperties(), sdl.SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, null) orelse return;
     const surface = sdl.SDL_GetPointerProperty(sdl.SDL_GetWindowProperties(window), sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null) orelse return;
     water.patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, water.draw);
-    orbit.patch = patch.Patch.start(std.heap.c_allocator, display, surface, wait_ms, orbit.draw);
 }
 
 fn userName(a: std.mem.Allocator) ?[]const u8 {
@@ -149,7 +147,6 @@ fn userName(a: std.mem.Allocator) ?[]const u8 {
 const wait_ms = 80;
 var density: f32 = 1;
 var water: Moving = .{ .draw = &art.water };
-var orbit: Moving = .{ .draw = &art.wide };
 
 const Moving = struct {
     draw: *const fn (patch.Paint) void,
@@ -211,10 +208,6 @@ fn placed(l: Layout, r: Rect, cx: f32, cy: f32, shown: bool) patch.Place {
     };
 }
 
-fn orbitAt(l: Layout) dvui.Point {
-    return .{ .x = l.x + l.w - 206, .y = l.body + body_h + 52 };
-}
-
 fn quiet() bool {
     return main.settled() and !parting and held == null and main.app_menu == null and scroll == @as(f32, @floatFromInt(goal)) * row_h;
 }
@@ -223,32 +216,12 @@ fn waterPlace(l: Layout) patch.Place {
     return placed(l, .{ .x = l.x + bend, .y = l.line + 2, .w = l.w - 2 * bend, .h = 23 }, l.x + bend, l.line + 13.5, quiet());
 }
 
-fn orbitPlace(l: Layout) patch.Place {
-    const o = orbitAt(l);
-    const top = l.line + 26;
-    const right = @min(o.x + art.reach, l.x + l.w + 20);
-    var place = placed(l, .{ .x = o.x - art.reach, .y = top, .w = right - o.x + art.reach, .h = l.body + body_h + 18 - top }, o.x, o.y, quiet() and !folderSeen());
-    for (0..cells().len) |i| {
-        const r = l.cellRect(i);
-        if (r.y + r.h <= l.grid.y or r.y >= l.grid.y + l.grid.h or r.x + r.w < o.x - art.reach) continue;
-        const plate = plateAt(.{ .item = i }) != null;
-        const half_w: f32 = if (plate) plate_w + 1 else icon / 2 + 1;
-        const half_h: f32 = if (plate) plate_h + 1 else icon / 2 + 1;
-        const c = l.phys(.{ .x = r.x + r.w / 2 - half_w, .y = r.y + icon_y - half_h, .w = 2 * half_w, .h = 2 * half_h });
-        place.cover(c.x, c.y, c.x + c.w, c.y + c.h);
-        const w = @min(r.w - 8, dvui.themeGet().font_body.withSize(12).textSize(labelOf(cells()[i])).w) + 4;
-        const t = l.phys(.{ .x = r.x + (r.w - w) / 2, .y = r.y + label_y, .w = w, .h = 16 });
-        place.cover(t.x, t.y, t.x + t.w, t.y + t.h);
-    }
-    return place;
-}
-
 fn ticking() void {
-    if (main.moving() and !(water.live and (orbit.live or folderSeen()))) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
+    if (main.moving() and !water.live) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
 }
 
 pub fn settleLines() bool {
-    if (parting or !(water.live or orbit.live)) return false;
+    if (parting or !water.live) return false;
     parting = true;
     return true;
 }
@@ -262,7 +235,6 @@ pub fn close() void {
     if (song) |old| old.free();
     song = null;
     water.stop();
-    orbit.stop();
     for (&kept) |*k| if (k.*) |old| {
         old.thumb.free();
         k.* = null;
@@ -1111,10 +1083,6 @@ fn openness(away: bool) f32 {
     return if (away) 0 else folder_fade.at();
 }
 
-fn folderSeen() bool {
-    return folder != null or folder_fade.at() > 0;
-}
-
 fn mix(a: f32, b: f32, t: f32) f32 {
     return a + (b - a) * t;
 }
@@ -1307,14 +1275,6 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     for (holes[0..plates_now.len]) |*h| h.* = h.scale(1 / grown(), Rect);
     background(l, holes[0..plates_now.len]);
     const now = if (main.moving()) patch.clock(.MONOTONIC) else 0;
-    {
-        const old = dvui.clip(l.phys(.{ .x = 0, .y = l.line + 16, .w = l.rs.r.w / l.rs.s, .h = 400 }));
-        defer dvui.clipSet(old);
-        const p = l.pen(orbitAt(l).x, orbitAt(l).y);
-        hud.ornament(p);
-        if (!folderSeen()) still = now;
-        orbit.show(orbitPlace(l), still);
-    }
     windowsRow(l, wins);
     line(l, now);
     grid(l);
