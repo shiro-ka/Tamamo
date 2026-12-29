@@ -21,6 +21,7 @@ const clock = @import("clock.zig");
 const time = clock.time;
 const preview = @import("preview.zig");
 const launcher_view = @import("launcher.zig");
+const comb = @import("comb.zig");
 const notify = @import("notify.zig");
 const SDLBackend = dvui.backend;
 const c = SDLBackend.c;
@@ -174,6 +175,7 @@ const Want = union(enum) {
     menu: Menu,
     fold: Fold,
     launcher: usize,
+    power: usize,
     history: usize,
     arranging: usize,
     tray_menu: TrayMenu,
@@ -204,7 +206,6 @@ var apps_stamp: u64 = 0;
 var switch_bar: ?usize = null;
 var switch_since: i128 = 0;
 const switch_delay_ns = 120 * std.time.ns_per_ms;
-var power_at: usize = 0;
 pub var power_armed: ?usize = null;
 
 const PowerItem = struct { label: []const u8, armed: ?[]const u8 = null, verb: []const u8 };
@@ -1175,6 +1176,7 @@ fn sameWant(a: Want, b: Want) bool {
         .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y and m.blank == b.menu.blank and std.meta.eql(m.at, b.menu.at),
         .fold => |f| b == .fold and f.bar == b.fold.bar and f.kind == b.fold.kind and f.y == b.fold.y and f.n == b.fold.n and f.pinned == b.fold.pinned,
         .launcher => |l| b == .launcher and b.launcher == l,
+        .power => |l| b == .power and b.power == l,
         .history => |l| b == .history and b.history == l,
         .arranging => |l| b == .arranging and b.arranging == l,
         .switcher => |l| b == .switcher and b.switcher == l,
@@ -1195,6 +1197,10 @@ fn openPopup(shell: *layer.Shell, opts: layer.SurfaceOptions, id: usize) ?*popup
     o.see_through = popup_soft;
     const p = popup.Popup.create(gpa, io, shell, o, &wakeLoop, true, id) orelse return null;
     if (!popup_soft) return p;
+    if (want == .power) {
+        p.surf.fade(1);
+        return p;
+    }
     p.enter(nowNs(), switch (want) {
         .launcher => .{ 0, 24 },
         .asking, .quitting, .switcher, .clips => .{ 0, 12 },
@@ -1393,6 +1399,15 @@ fn syncPopup(shell: *layer.Shell) void {
                 .output = bars[bi].output,
                 .keyboard = 1,
             }, 113);
+        },
+        .power => |bi| {
+            comb.open();
+            popup_win = openPopup(shell, .{
+                .layer = .overlay,
+                .namespace = "tamamo-panel-power",
+                .output = bars[bi].output,
+                .keyboard = 1,
+            }, 115);
         },
         .launcher => |bi| {
             app_menu = null;
@@ -1880,7 +1895,6 @@ fn historyFrame() bool {
 
 pub fn openPower(on: bool) void {
     power_view = on;
-    power_at = 0;
     power_armed = null;
 }
 
@@ -2425,7 +2439,6 @@ fn answer(wins: *layer.Windows) void {
 
 pub fn choosePower(wins: *layer.Windows, i: usize) bool {
     const it = power_items[i];
-    power_at = i;
     if (it.armed != null and power_armed != i) {
         power_armed = i;
         return true;
@@ -2502,58 +2515,7 @@ fn quitFrame(wins: *layer.Windows) void {
     if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) quitting = null else if (go) finishQuit(wins, q.item);
 }
 
-fn powerFrame(wins: *layer.Windows) bool {
-    var keep = true;
-    var over = dvui.overlay(@src(), .{ .expand = .both });
-    defer over.deinit();
-    for (dvui.events()) |*e| {
-        if (e.handled or e.evt != .key or e.evt.key.action != .down) continue;
-        const last = power_items.len - 1;
-        switch (e.evt.key.code) {
-            .up => power_at = if (power_at == 0) last else power_at - 1,
-            .down => power_at = if (power_at == last) 0 else power_at + 1,
-            .enter, .kp_enter => {
-                e.handled = true;
-                if (!choosePower(wins, power_at)) keep = false;
-                continue;
-            },
-            .escape => {
-                keep = false;
-                continue;
-            },
-            else => continue,
-        }
-        power_armed = null;
-        e.handled = true;
-    }
-    var box = dvui.box(@src(), .{ .dir = .vertical }, placeBox(launcher_pos[launcher orelse 0] orelse middleAlong(), .{ .background = true, .style = .window, .border = .all(1), .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.part + 2), .min_size_content = .{ .w = 260 } }));
-    for (power_items, 0..) |it, i| {
-        const armed = power_armed == i;
-        const on = power_at == i;
-        var bw: dvui.ButtonWidget = undefined;
-        bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .expand = .horizontal, .style = if (armed) .err else if (on) .highlight else .control, .background = on or armed, .margin = .{}, .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 }, .corners = .all(tamamo_theme.current.radius.part) });
-        bw.processEvents();
-        bw.drawBackground();
-        dvui.labelNoFmt(@src(), if (armed) it.armed.? else it.label, .{}, bw.style().strip().override(.{ .gravity_x = 0, .gravity_y = 0.5, .padding = .{} }));
-        const click = bw.clicked();
-        bw.deinit();
-        if (click and !choosePower(wins, i)) keep = false;
-    }
-    const inside = box.data().borderRectScale().r;
-    box.deinit();
-    for (dvui.events()) |*e| {
-        if (e.handled or e.evt != .mouse) continue;
-        const m = e.evt.mouse;
-        if (m.action == .press and !inside.contains(m.p)) keep = false;
-    }
-    return keep;
-}
-
 fn launcherFrame(wins: *layer.Windows) bool {
-    if (power_view) {
-        launcher_view.rest();
-        return powerFrame(wins);
-    }
     if (popup_win) |p| launcher_view.open(wins, p.window);
     return launcher_view.frame(wins, launcher orelse 0);
 }
@@ -2831,7 +2793,7 @@ fn currentWant() Want {
     if (clip_bar) |l| return .{ .clips = l };
     if (history) |l| return .{ .history = l };
     if (arranging) |l| return .{ .arranging = l };
-    if (launcher) |l| return .{ .launcher = l };
+    if (launcher) |l| return if (power_view) .{ .power = l } else .{ .launcher = l };
     if (menu) |m| return .{ .menu = m };
     for (bars[0..bar_n]) |b| if (b.tip) |t| {
         held = if (t.shot_n > 0) t else null;
@@ -3220,6 +3182,10 @@ pub fn main(init: std.process.Init) !void {
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
                 .launcher => if (!launcherFrame(&wins)) {
+                    launcher = null;
+                    for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
+                },
+                .power => if (!comb.frame(&wins)) {
                     launcher = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },

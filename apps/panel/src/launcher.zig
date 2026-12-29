@@ -186,11 +186,6 @@ const Moving = struct {
         dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(self.pixels), .width = w, .height = h, .interpolation = .nearest, .invalidation = .bytes } }, .{ .r = r, .s = place.scale }, .{}) catch {};
     }
 
-    fn rest(self: *Moving) void {
-        self.live = false;
-        if (self.patch) |p| _ = p.set(.{});
-    }
-
     fn stop(self: *Moving) void {
         if (self.patch) |p| p.stop();
         std.heap.c_allocator.free(self.pixels);
@@ -250,11 +245,6 @@ fn orbitPlace(l: Layout) patch.Place {
 
 fn ticking() void {
     if (main.moving() and !(water.live and (orbit.live or folderSeen()))) dvui.timer(dvui.parentGet().data().id, wait_ms * 1000);
-}
-
-pub fn rest() void {
-    water.rest();
-    orbit.rest();
 }
 
 pub fn settleLines() bool {
@@ -724,10 +714,11 @@ fn drawSheet(l: Layout) void {
     }
 }
 
-fn actIcon(at: hud.Pen, which: usize, color: Color) void {
+pub fn actIcon(at: hud.Pen, which: usize, color: Color) void {
     const p = at.scaled(27.0 / 24.0);
     const deg = std.math.degreesToRadians;
     switch (which) {
+        0 => lockIcon(p, color),
         1 => {
             p.arc(0, 0, 8, deg(13.7), deg(256.3), 1.7, color);
             p.arc(4, -4, 7, deg(57.4), deg(212.6), 1.7, color);
@@ -739,6 +730,13 @@ fn actIcon(at: hud.Pen, which: usize, color: Color) void {
         },
         else => powerIcon(p, color),
     }
+}
+
+fn lockIcon(p: hud.Pen, color: Color) void {
+    p.stroke(&.{ .{ -6, -1 }, .{ -6, 8 }, .{ 6, 8 }, .{ 6, -1 } }, 1.7, color, true);
+    p.stroke(&.{ .{ -3.5, -1 }, .{ -3.5, -4 } }, 1.7, color, false);
+    p.stroke(&.{ .{ 3.5, -1 }, .{ 3.5, -4 } }, 1.7, color, false);
+    p.arc(0, -4, 3.5, -std.math.pi, 0, 1.7, color);
 }
 
 fn powerIcon(p: hud.Pen, color: Color) void {
@@ -1224,12 +1222,7 @@ fn buttons(l: Layout) void {
         const c = hud.ink;
         switch (b) {
             .power => powerIcon(p, c),
-            .lock => {
-                p.stroke(&.{ .{ -6, -1 }, .{ -6, 8 }, .{ 6, 8 }, .{ 6, -1 } }, 1.7, c, true);
-                p.stroke(&.{ .{ -3.5, -1 }, .{ -3.5, -4 } }, 1.7, c, false);
-                p.stroke(&.{ .{ 3.5, -1 }, .{ 3.5, -4 } }, 1.7, c, false);
-                p.arc(0, -4, 3.5, -std.math.pi, 0, 1.7, c);
-            },
+            .lock => lockIcon(p, c),
             .leave => leaveIcon(p, c),
             .settings => {
                 p.stroke(&.{ .{ -9, -4 }, .{ 0, -4 } }, 1.7, c, false);

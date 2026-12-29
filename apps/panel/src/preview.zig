@@ -1,12 +1,12 @@
 const std = @import("std");
 const tray = @import("tray.zig");
+const live = @import("live.zig");
 const Sd = tray.Sd;
 const Bus = tray.Bus;
 const Msg = tray.Msg;
 const Err = tray.Err;
 
 pub const max = 12;
-const together = 4;
 const alloc = std.heap.c_allocator;
 
 pub const Target = struct {
@@ -47,7 +47,7 @@ pub const Previews = struct {
             self.kwin = .{ .sd = sd, .bus = bus.? };
         }
         if (std.c.pipe(&self.pipe) != 0) return null;
-        const t = std.Thread.spawn(.{}, run, .{self}) catch return null;
+        const t = (if (river) std.Thread.spawn(.{}, live.run, .{self}) else std.Thread.spawn(.{}, run, .{self})) catch return null;
         t.detach();
         return self;
     }
@@ -100,61 +100,33 @@ pub const Previews = struct {
                 continue;
             }
             last_gen = gen;
-            var batch: Batch = .{ .all = self, .targets = targets[0..n], .gen = gen };
-            var helpers: [together - 1]?std.Thread = @splat(null);
-            if (self.kwin == null and n > 1) for (helpers[0..@min(helpers.len, n - 1)]) |*h| {
-                h.* = std.Thread.spawn(.{}, Batch.work, .{&batch}) catch null;
-            };
-            batch.work();
-            for (helpers) |h| if (h) |t| t.join();
+            for (targets[0..n], 0..) |t, i| {
+                if (self.asked() != gen) break;
+                const thumb = self.capture(&t) orelse continue;
+                self.put(i, gen, thumb);
+            }
         }
     }
 
-    const Batch = struct {
-        all: *Previews,
-        targets: []const Target,
-        gen: u64,
-        next: std.atomic.Value(usize) = .init(0),
+    pub fn put(self: *Previews, i: usize, gen: u64, thumb: Thumb) void {
+        self.mutex.lockUncancelable(self.io);
+        if (self.generation == gen) {
+            if (self.ready[i]) |old| old.free();
+            self.ready[i] = thumb;
+        } else thumb.free();
+        self.mutex.unlock(self.io);
+        self.wake();
+    }
 
-        fn work(self: *Batch) void {
-            const all = self.all;
-            while (true) {
-                const i = self.next.fetchAdd(1, .monotonic);
-                if (i >= self.targets.len or all.asked() != self.gen) return;
-                const thumb = all.capture(&self.targets[i]) orelse continue;
-                all.mutex.lockUncancelable(all.io);
-                if (all.generation == self.gen) {
-                    if (all.ready[i]) |old| old.free();
-                    all.ready[i] = thumb;
-                } else thumb.free();
-                all.mutex.unlock(all.io);
-                all.wake();
-            }
-        }
-    };
-
-    fn grim(self: *Previews, t: *const Target) ?Thumb {
-        const id = std.mem.sliceTo(&t.uuid, 0);
-        if (id.len == 0) return null;
-        const r = std.process.run(alloc, self.io, .{
-            .argv = &.{ "timeout", "2", "grim", "-s", "1", "-t", "ppm", "-T", id, "-" },
-            .stdout_limit = .limited(128 << 20),
-            .stderr_limit = .limited(1 << 16),
-        }) catch return null;
-        defer alloc.free(r.stdout);
-        defer alloc.free(r.stderr);
-        const p = parsePpm(r.stdout) orelse return null;
-        const raw = alloc.alloc(u8, p.data.len / 3 * 4) catch return null;
-        defer alloc.free(raw);
-        for (0..p.data.len / 3) |i| {
-            raw[i * 4 ..][0..3].* = p.data[i * 3 ..][0..3].*;
-            raw[i * 4 + 3] = 255;
-        }
-        return scale(raw, p.w, p.h, p.w * 4, 16, t.w, t.h);
+    pub fn wanted(self: *Previews, out: *[max]Target) struct { usize, u64 } {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        out.* = self.targets;
+        return .{ self.target_n, self.generation };
     }
 
     fn capture(self: *Previews, t: *const Target) ?Thumb {
-        const kwin = &(self.kwin orelse return self.grim(t));
+        const kwin = &(self.kwin orelse return null);
         const sd = &kwin.sd;
         var p: [2]c_int = undefined;
         if (std.c.pipe(&p) != 0) return null;
@@ -228,32 +200,6 @@ pub const Previews = struct {
         return scale(raw, width, height, stride, format, t.w, t.h);
     }
 };
-
-const Ppm = struct { w: u32, h: u32, data: []const u8 };
-
-fn parsePpm(text: []const u8) ?Ppm {
-    if (!std.mem.startsWith(u8, text, "P6")) return null;
-    var i: usize = 2;
-    var n: [3]u32 = undefined;
-    for (&n) |*v| {
-        while (i < text.len and std.ascii.isWhitespace(text[i])) i += 1;
-        const from = i;
-        while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
-        v.* = std.fmt.parseInt(u32, text[from..i], 10) catch return null;
-    }
-    i += 1;
-    const size = @as(usize, n[0]) * n[1] * 3;
-    if (n[2] != 255 or size == 0 or text.len < i + size) return null;
-    return .{ .w = n[0], .h = n[1], .data = text[i..][0..size] };
-}
-
-test "ppm を読む" {
-    const p = parsePpm("P6\n2 1\n255\nabcdef").?;
-    try std.testing.expectEqual(@as(u32, 2), p.w);
-    try std.testing.expectEqualStrings("abcdef", p.data);
-    try std.testing.expect(parsePpm("P6\n2 1\n255\nabc") == null);
-    try std.testing.expect(parsePpm("P5\n2 1\n255\nabcdef") == null);
-}
 
 pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) [2]u32 {
     if (w == 0 or h == 0) return .{ max_w, max_h };
