@@ -11,7 +11,7 @@ miss() {
 commands=(
     7z awk bluetoothctl brightnessctl busctl cut dbus-update-activation-environment env ffmpegthumbnailer
     flatpak gio grep grim gsettings gzip kreadconfig6 kwriteconfig6 loginctl nmcli notify-send pactl pkill playerctl pw-dump pw-play rfkill river
-    rpm-ostree setsid sh slurp swayidle swaylock systemctl systemd-inhibit tail tamamo tar unar wl-copy
+    rpm-ostree setsid sh slurp startplasma-wayland swayidle swaylock systemctl systemd-inhibit tail tamamo tar unar wl-copy
     wlopm wlr-randr wpctl xdg-open xdg-user-dir
 )
 for name in "${commands[@]}"; do
@@ -52,6 +52,12 @@ for script in /usr/libexec/tamamo-*; do
         '#!/bin/sh') sh -n "${script}" || miss "syntax ${script}" ;;
     esac
 done
+
+for name in dolphin konsole kate kwrite spectacle plasma-discover plasma-systemmonitor kde-connect; do
+    rpm -q --quiet "${name}" && miss "removal of ${name}"
+done
+grep -qx 'Exec=/usr/libexec/tamamo-show-files' /usr/share/dbus-1/services/tamamo-show-files.service || miss "FileManager1"
+python3 -c 'from gi.repository import Gio, GLib' || miss "python3-gobject"
 
 rpm -q river wlroots
 exit "${bad}"

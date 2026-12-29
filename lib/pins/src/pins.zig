@@ -71,7 +71,7 @@ fn launcherId(arena: std.mem.Allocator, io: std.Io, home: []const u8, raw: []con
         return defaultApp(arena, io, home, "x-scheme-handler/https") orelse defaultApp(arena, io, home, "x-scheme-handler/http");
     }
     if (std.mem.eql(u8, raw, "preferred://filemanager")) {
-        return defaultApp(arena, io, home, "inode/directory") orelse "org.kde.dolphin";
+        return defaultApp(arena, io, home, "inode/directory") orelse "tamamo-files";
     }
     return null;
 }

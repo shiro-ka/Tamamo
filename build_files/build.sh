@@ -14,6 +14,8 @@ done
 if (( ${#firefox[@]} )); then
     dnf5 remove -y "${firefox[@]}"
 fi
+dnf5 remove -y dolphin konsole kate kwrite spectacle plasma-systemmonitor plasma-discover plasma-discover-notifier \
+    plasma-welcome khelpcenter kdebugsettings kjournald kfind krfb kcharselect kinfocenter kde-connect
 dnf5 install -y tailscale ibus-mozc ibus-panel ffmpegthumbnailer glycin-thumbnailer papers-thumbnailer grim slurp swaylock brightnessctl playerctl swayidle wlopm xdg-desktop-portal-wlr wlr-randr unar 7zip poppler-glib glibc-gconv-extra /ctx-wlroots/wlroots-*.rpm /ctx-river/river-*.rpm
 [[ $(rpm -q wlroots) == *tamamo* ]]
 [[ $(rpm -q river) == *tamamo* ]]

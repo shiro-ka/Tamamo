@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+import os
+import subprocess
+
+from gi.repository import Gio, GLib
+
+NAME = "org.freedesktop.FileManager1"
+XML = """<node><interface name="org.freedesktop.FileManager1">
+<method name="ShowFolders"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>
+<method name="ShowItems"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>
+<method name="ShowItemProperties"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>
+</interface></node>"""
+LINGER = 10
+
+loop = GLib.MainLoop()
+quitting = 0
+
+
+def linger():
+    global quitting
+    if quitting:
+        GLib.source_remove(quitting)
+    quitting = GLib.timeout_add_seconds(LINGER, loop.quit)
+
+
+def show(paths, inside):
+    seen = set()
+    for path in paths:
+        place = path if inside else os.path.dirname(path)
+        if place in seen or not os.path.exists(path):
+            continue
+        seen.add(place)
+        subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--", "tamamo-files", path], check=False)
+
+
+def called(_bus, _sender, _path, _interface, method, args, call):
+    uris, _ = args.unpack()
+    paths = [p for p in (Gio.File.new_for_uri(u).get_path() for u in uris) if p]
+    call.return_value(None)
+    show(paths, method == "ShowFolders")
+    linger()
+
+
+def ready(bus, _name):
+    for interface in Gio.DBusNodeInfo.new_for_xml(XML).interfaces:
+        bus.register_object("/org/freedesktop/FileManager1", interface, called, None, None)
+
+
+Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.NONE, ready, None, lambda *_: loop.quit())
+linger()
+loop.run()
