@@ -253,7 +253,7 @@ pub const Picture = struct {
         gl.glGenTextures(1, &self.texture);
         gl.glBindTexture(external, self.texture);
         for ([_][2]u32{ .{ 0x2801, 0x2601 }, .{ 0x2800, 0x2601 }, .{ 0x2802, 0x812F }, .{ 0x2803, 0x812F } }) |p| gl.glTexParameteri(external, p[0], @intCast(p[1]));
-        while (gl.glGetError() != 0) {}
+        for (0..8) |_| if (gl.glGetError() == 0) break;
         imageToTexture(external, self.image);
         return gl.glGetError() == 0;
     }

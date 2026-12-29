@@ -432,7 +432,10 @@ fn frame() !dvui.App.Result {
     takeDrop();
     sync();
     const all = kit.begin(@src());
-    defer kit.end(all);
+    defer if (full) {
+        all.deinit();
+        look.frame.end(0);
+    } else kit.end(all);
     if (!full) {
         kit.title(if (is_pdf) .doc else .image, if (path.len == 0) "Tamamo View" else std.fs.path.basename(path));
         toolbar();

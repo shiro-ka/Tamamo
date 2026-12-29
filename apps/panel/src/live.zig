@@ -140,6 +140,29 @@ fn clock() i128 {
 }
 
 const ms = std.time.ns_per_ms;
+const crash_name = "tamamo-panel-gpu";
+
+fn runtimePath(buf: *[160]u8, name: []const u8) ?[:0]const u8 {
+    const dir = std.mem.span(std.c.getenv("XDG_RUNTIME_DIR") orelse return null);
+    return std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ dir, name }, 0) catch null;
+}
+
+fn exists(name: []const u8) bool {
+    var buf: [160]u8 = undefined;
+    return std.c.access(runtimePath(&buf, name) orelse return false, 0) == 0;
+}
+
+fn mark(on: bool) void {
+    const linux = std.os.linux;
+    var buf: [160]u8 = undefined;
+    const path = runtimePath(&buf, crash_name) orelse return;
+    if (!on) {
+        _ = linux.unlink(path);
+        return;
+    }
+    const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600);
+    if (linux.errno(rc) == .SUCCESS) _ = linux.close(@intCast(rc));
+}
 const xrgb = gpu.fourcc("XR24");
 const argb = gpu.fourcc("AR24");
 
@@ -178,7 +201,16 @@ const Shm = struct {
     memory: []align(std.heap.page_size_min) u8,
     buffer: *Proxy,
     format: u32,
+    w: u32,
+    h: u32,
 };
+
+const widest = 8192;
+const largest = 8192 * 4320;
+
+fn drawable(w: u32, h: u32) bool {
+    return w > 0 and h > 0 and w <= widest and h <= widest and @as(u64, w) * h <= largest;
+}
 
 const View = struct {
     owner: *Line,
@@ -286,7 +318,7 @@ const View = struct {
     fn constraints(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
         const self = me(data);
         self.fresh = true;
-        self.known = self.w > 0 and self.h > 0;
+        self.known = drawable(self.w, self.h);
         if (self.frame == null) self.release();
     }
 
@@ -296,7 +328,7 @@ const View = struct {
 
     fn fits(self: *View) bool {
         if (self.picture) |p| return p.w == self.w and p.h == self.h;
-        if (self.shm) |s| return s.memory.len >= @as(usize, self.w) * self.h * 4 and s.format == self.shm_format;
+        if (self.shm) |s| return s.w == self.w and s.h == self.h and s.format == self.shm_format;
         return false;
     }
 
@@ -328,7 +360,7 @@ const View = struct {
         const buffer = if (pool) |p| call(p, 0, lib.wl_buffer_interface, &.{ .{ .n = 0 }, .{ .i = 0 }, .{ .i = @intCast(self.w) }, .{ .i = @intCast(self.h) }, .{ .i = @intCast(self.w * 4) }, .{ .u = format } }) else null;
         drop(pool, 1);
         if (buffer) |b| {
-            self.shm = .{ .memory = memory, .buffer = b, .format = format };
+            self.shm = .{ .memory = memory, .buffer = b, .format = format, .w = self.w, .h = self.h };
             return true;
         }
         std.posix.munmap(memory);
@@ -363,18 +395,18 @@ const View = struct {
         drop(self.frame, 0);
         self.frame = null;
         const now = clock();
-        const size = if (self.picture) |p| [2]u32{ p.w, p.h } else [2]u32{ self.w, self.h };
         const thumb = if (self.picture) |*p|
-            p.small(&self.owner.gpu.?, preview.fit(size[0], size[1], self.target.w, self.target.h))
+            p.small(&self.owner.gpu.?, preview.fit(p.w, p.h, self.target.w, self.target.h))
         else if (self.shm) |s|
-            preview.scale(s.memory, size[0], size[1], size[0] * 4, kindOf(s.format).?, self.target.w, self.target.h)
+            preview.scale(s.memory, s.w, s.h, s.w * 4, kindOf(s.format).?, self.target.w, self.target.h)
         else
             null;
-        if (!self.fits()) self.release();
+        if (thumb == null or !self.fits()) self.release();
         const t = thumb orelse return self.miss(now);
         self.misses = 0;
         self.due = @max(now, self.asked + @as(i128, if (self.picture != null) 33 else 100) * ms);
         self.owner.all.put(self.slot, self.owner.gen, t);
+        self.owner.news = true;
     }
 
     fn failed(data: ?*anyopaque, _: *Proxy, reason: u32) callconv(.c) void {
@@ -383,7 +415,8 @@ const View = struct {
         self.frame = null;
         if (reason == 2) return self.end();
         self.release();
-        self.miss(clock());
+        const now = clock();
+        if (reason == 1) self.due = now + 50 * ms else self.miss(now);
     }
 };
 
@@ -411,6 +444,12 @@ pub const Line = struct {
     gpu_tried: bool = false,
     slow: bool,
     gen: u64 = 0,
+    marked: bool = false,
+    news: bool = false,
+    told: i128 = 0,
+    lock_name: []const u8,
+    locked: bool = false,
+    looked: i128 = 0,
 
     const registry_listener = [_]*const anyopaque{ @ptrCast(&global), @ptrCast(&gone) };
     const list_listener = [_]*const anyopaque{ @ptrCast(&toplevel), @ptrCast(&finished) };
@@ -441,6 +480,10 @@ pub const Line = struct {
 
     fn useGpu(self: *Line, v: *const View) ?*gpu.Gpu {
         if (self.slow or self.dmabuf == null or v.format == 0 or v.device == 0) return null;
+        if (!self.marked) {
+            self.marked = true;
+            mark(true);
+        }
         if (!self.gpu_tried) {
             self.gpu_tried = true;
             self.gpu = gpu.Gpu.open(v.device);
@@ -459,6 +502,12 @@ pub const Line = struct {
             v.* = .{ .owner = self, .slot = i, .target = t };
             v.*.?.open();
         }
+        if (n == 0) self.unmark();
+    }
+
+    fn unmark(self: *Line) void {
+        if (self.marked) mark(false);
+        self.marked = false;
     }
 
     fn serve(self: *Line) void {
@@ -475,7 +524,22 @@ pub const Line = struct {
         while (true) {
             var due: ?i128 = null;
             const now = clock();
+            if (now - self.looked > std.time.ns_per_s) {
+                self.looked = now;
+                self.locked = self.lock_name.len > 0 and exists(self.lock_name);
+            }
+            if (self.news) {
+                if (now - self.told >= 33 * ms) {
+                    self.news = false;
+                    self.told = now;
+                    self.all.wake();
+                } else due = self.told + 33 * ms;
+            }
             for (&self.views) |*v| if (v.*) |*x| {
+                if (self.locked) {
+                    if (x.session != null) due = @min(due orelse now + std.time.ns_per_s, now + std.time.ns_per_s);
+                    continue;
+                }
                 x.take(now);
                 if (x.session != null and x.known and x.frame == null) due = @min(due orelse x.due, x.due);
             };
@@ -504,18 +568,32 @@ pub const Line = struct {
         for (self.handles.items) |h| std.heap.c_allocator.destroy(h);
         self.handles.deinit(std.heap.c_allocator);
         if (self.gpu) |*g| g.close();
+        self.unmark();
         lib.wl_display_disconnect(self.display);
     }
 };
 
 pub fn run(all: *preview.Previews) void {
     if (!load()) return;
-    var slow = false;
+    var lock_buf: [96]u8 = undefined;
+    const lock_name = std.fmt.bufPrint(&lock_buf, "tamamo-wm-{s}.locked", .{std.mem.span(std.c.getenv("WAYLAND_DISPLAY") orelse "wayland-0")}) catch "";
+    var slow = exists(crash_name);
+    if (slow) std.log.warn("the last preview on the GPU did not end well, using the CPU", .{});
     for (0..4) |_| {
         const display = lib.wl_display_connect(null) orelse return;
-        var line: Line = .{ .all = all, .display = display, .slow = slow };
+        var line: Line = .{ .all = all, .display = display, .slow = slow, .lock_name = lock_name };
         line.serve();
         slow = true;
         line.finish();
     }
+}
+
+test "a window of an absurd size is not drawn" {
+    const t = std.testing;
+    try t.expect(drawable(1920, 1080));
+    try t.expect(drawable(7680, 4320));
+    try t.expect(!drawable(0, 1080));
+    try t.expect(!drawable(8193, 1));
+    try t.expect(!drawable(8192, 8192));
+    try t.expect(!drawable(std.math.maxInt(u32), std.math.maxInt(u32)));
 }

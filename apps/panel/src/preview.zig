@@ -104,6 +104,7 @@ pub const Previews = struct {
                 if (self.asked() != gen) break;
                 const thumb = self.capture(&t) orelse continue;
                 self.put(i, gen, thumb);
+                self.wake();
             }
         }
     }
@@ -115,7 +116,6 @@ pub const Previews = struct {
             self.ready[i] = thumb;
         } else thumb.free();
         self.mutex.unlock(self.io);
-        self.wake();
     }
 
     pub fn wanted(self: *Previews, out: *[max]Target) struct { usize, u64 } {

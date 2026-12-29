@@ -231,6 +231,8 @@ const DragPress = struct { p: dvui.Point.Physical, uid: u64, name: []u8 };
 var drag_press: ?DragPress = null;
 var drag_active = false;
 var drag_src: ?u64 = null;
+const Load = struct { dir: []u8, names: [][]u8, is_dirs: []bool };
+var drag_load: ?Load = null;
 var drag_point: ?dvui.Point.Physical = null;
 const DropHint = struct { uid: u64, row: ?usize };
 var drop_hint: ?DropHint = null;
@@ -514,6 +516,10 @@ fn dataDirs(gpa: std.mem.Allocator) !std.ArrayList([]u8) {
     return list;
 }
 
+fn fromSandbox(dir: []const u8) bool {
+    return std.mem.find(u8, dir, "/.var/app/") != null;
+}
+
 fn freeList(gpa: std.mem.Allocator, list: *std.ArrayList([]u8)) void {
     for (list.items) |x| gpa.free(x);
     list.deinit(gpa);
@@ -524,6 +530,7 @@ fn loadMime(gpa: std.mem.Allocator) void {
     var dirs = dataDirs(gpa) catch return;
     defer freeList(gpa, &dirs);
     for (dirs.items) |d| {
+        if (fromSandbox(d)) continue;
         for ([_][]const u8{ "globs2", "subclasses" }, [_]*std.ArrayList(u8){ &mime_globs, &mime_subclasses }) |name, out| {
             const path = std.fs.path.join(gpa, &.{ d, "mime", name }) catch continue;
             defer gpa.free(path);
@@ -894,6 +901,7 @@ fn loadThumbTools(gpa: std.mem.Allocator) void {
         seen.deinit(gpa);
     }
     for (dirs.items) |d| {
+        if (fromSandbox(d)) continue;
         const path = std.fs.path.join(gpa, &.{ d, "thumbnailers" }) catch continue;
         defer gpa.free(path);
         var dir = std.Io.Dir.cwd().openDir(dvui.io, path, .{ .iterate = true }) catch continue;
@@ -1508,6 +1516,7 @@ fn typeFilter(txt: []const u8) void {
 }
 
 fn closeFilter() void {
+    if (typing()) dvui.focusWidget(null, null, null);
     filter_buf = @splat(0);
     filter_on = false;
 }
@@ -2048,7 +2057,7 @@ fn finishJob(gpa: std.mem.Allocator) void {
     const here = view == .folder and (std.mem.eql(u8, current_path, j.dst_dir) or (j.cut and std.mem.eql(u8, current_path, j.src_dir)));
     if (here and mode == .browse) {
         const keep: []const []const u8 = if (std.mem.eql(u8, current_path, j.dst_dir)) @ptrCast(j.created.items) else &.{};
-        reload(gpa, keep) catch |err| showError(err);
+        (if (markedCount() > 0) autoReload(gpa) else reload(gpa, keep)) catch |err| showError(err);
     }
     if (split_pane) |other| {
         const there = other.view == .folder and (std.mem.eql(u8, other.current_path, j.dst_dir) or (j.cut and std.mem.eql(u8, other.current_path, j.src_dir)));
@@ -2575,6 +2584,40 @@ fn sendPaths(gpa: std.mem.Allocator, paths: []const []const u8, dest: []const u8
     job.?.missing = missing;
 }
 
+fn takeLoad(gpa: std.mem.Allocator) !void {
+    dropLoad(gpa);
+    var names: std.ArrayList([]u8) = .empty;
+    var is_dirs: std.ArrayList(bool) = .empty;
+    errdefer {
+        freeList(gpa, &names);
+        is_dirs.deinit(gpa);
+    }
+    const n = markedCount();
+    try names.ensureTotalCapacityPrecise(gpa, n);
+    try is_dirs.ensureTotalCapacityPrecise(gpa, n);
+    for (entries.items, marks.items) |entry, m| if (m) {
+        names.appendAssumeCapacity(try gpa.dupe(u8, entry.name));
+        is_dirs.appendAssumeCapacity(entry.is_dir);
+    };
+    const dir = try gpa.dupe(u8, current_path);
+    drag_load = .{ .dir = dir, .names = names.toOwnedSliceAssert(), .is_dirs = is_dirs.toOwnedSliceAssert() };
+}
+
+fn dropLoad(gpa: std.mem.Allocator) void {
+    const l = drag_load orelse return;
+    drag_load = null;
+    gpa.free(l.dir);
+    for (l.names) |n| gpa.free(n);
+    gpa.free(l.names);
+    gpa.free(l.is_dirs);
+}
+
+fn putLoad(gpa: std.mem.Allocator, dest: []const u8, cut: bool) !void {
+    const l = drag_load orelse return;
+    if (l.names.len == 0 or fileops.sameFolder(l.dir, dest)) return;
+    try transfer(gpa, l.dir, @ptrCast(l.names), l.is_dirs, dest, cut, null);
+}
+
 fn dropMarked(gpa: std.mem.Allocator, dest: []const u8, cut: bool) !void {
     if (view != .folder or markedCount() == 0 or fileops.sameFolder(current_path, dest)) return;
     var names: std.ArrayList([]const u8) = .empty;
@@ -2702,7 +2745,13 @@ fn listHead(gpa: std.mem.Allocator, room: f32, small: dvui.Font) void {
     headCell(gpa, if (folder) .name else null, "名前", null, 0, small);
 }
 
-fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvui.ColorOrGradient, active: bool, split: bool, action: *Action, pressed: *bool, drop_p: ?dvui.Point.Physical, last_hint: ?DropHint) !void {
+/// Rows are hit by position, so what a menu or a window above them covers must be left out.
+fn onTop(p: dvui.Point.Physical) bool {
+    return dvui.currentWindow().subwindows.windowFor(p) == dvui.subwindowCurrentId();
+}
+
+fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvui.ColorOrGradient, active: bool, split: bool, action: *Action, pressed: *bool, dropping: ?dvui.Point.Physical, last_hint: ?DropHint) !void {
+    const drop_p = if (dropping) |p| if (onTop(p)) p else null else null;
     const grid = layout == .grid and view == .folder;
     if (grid) {
         if (thumb_job) |j| if (j.gen != entries_gen) stopThumbs();
@@ -2714,7 +2763,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     for (dvui.events()) |*e| {
         if (e.handled) continue;
         switch (e.evt) {
-            .mouse => |me| if (me.action == .press and column.data().borderRectScale().r.contains(me.p)) {
+            .mouse => |me| if (me.action == .press and onTop(me.p) and column.data().borderRectScale().r.contains(me.p)) {
                 pressed.* = true;
             },
             else => {},
@@ -2785,12 +2834,11 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     for (dvui.events()) |*e| {
         if (e.handled) continue;
         switch (e.evt) {
-            .mouse => |me| if (me.action == .press and me.button == .left and scroll.data().borderRectScale().r.contains(me.p)) {
-                left_p = me.p;
-            } else if (me.action == .press and me.button == .right and scroll.data().borderRectScale().r.contains(me.p)) {
-                right_p = me.p;
-            } else if (me.action == .press and me.button == .middle and scroll.data().borderRectScale().r.contains(me.p)) {
-                middle_row_p = me.p;
+            .mouse => |me| if (me.action == .press and onTop(me.p) and scroll.data().borderRectScale().r.contains(me.p)) switch (me.button) {
+                .left => left_p = me.p,
+                .right => right_p = me.p,
+                .middle => middle_row_p = me.p,
+                else => {},
             },
             else => {},
         }
@@ -3074,7 +3122,15 @@ fn pathRow(gpa: std.mem.Allocator, action: *Action, next_path: *?[]const u8, sma
             const n = if (mode == .confirm_empty) entries.items.len else count;
             if (rowButton(@src(), "やめる", 1)) action.* = .cancel;
             if (rowButton(@src(), "消す", 1)) action.* = if (mode == .confirm_empty) .empty else .delete;
-            dvui.label(@src(), "{s}{d}個を完全に消します。元に戻せません", .{ if (view == .folder) "ここにはゴミ箱がありません。" else "", n }, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(3), .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 } });
+            const lead = if (view == .folder) "ここにはゴミ箱がありません。" else "";
+            var what: [400]u8 = undefined;
+            const text = if (mode == .confirm_delete and n > 0) blk: {
+                const first = for (entries.items, marks.items) |entry, m| {
+                    if (m) break moving.cutName(shownName(entry), 60);
+                } else "";
+                break :blk if (n == 1) std.fmt.bufPrint(&what, "{s}「{s}」を完全に消します。元に戻せません", .{ lead, first }) catch "" else std.fmt.bufPrint(&what, "{s}「{s}」など{d}個を完全に消します。元に戻せません", .{ lead, first, n }) catch "";
+            } else std.fmt.bufPrint(&what, "{s}{d}個を完全に消します。元に戻せません", .{ lead, n }) catch "";
+            dvui.labelNoFmt(@src(), text, .{}, .{ .font = small, .gravity_y = 0.5, .style = .err, .background = true, .corners = .all(3), .padding = .{ .x = 10, .y = 6, .w = 10, .h = 6 } });
         },
     }
 }
@@ -3218,6 +3274,7 @@ fn jobText(j: *Job, buf: []u8) []const u8 {
     }
     if (j.progress.removing.load(.monotonic)) return "移動元を消しています";
     if (j.progress.settling.load(.monotonic)) return "ドライブに書き終わるのを待っています";
+    if (j.progress.total.load(.monotonic) == 0) return "大きさを調べています";
     if (!glow.on) return "";
     var a: [32]u8 = undefined;
     var b: [32]u8 = undefined;
@@ -3255,6 +3312,11 @@ fn frame() !dvui.App.Result {
     if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
     look.frame.begin();
     defer look.frame.end(kit.head_height);
+    if (job != null) for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .window or e.evt.window.action != .close) continue;
+        e.handled = true;
+        showInfo("作業が終わってから閉じてください");
+    };
     const closing = mode == .browse and tamamo_theme.app.takeCtrl(.q);
     const tab_closing = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.w);
     const tab_opening = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.t);
@@ -3311,6 +3373,12 @@ fn frame() !dvui.App.Result {
                                 drag_active = true;
                                 drag_src = tab_uid;
                                 if (!marks.items[i]) markOnly(i);
+                                takeLoad(gpa) catch |err| {
+                                    drag_active = false;
+                                    forgetPress(gpa);
+                                    showError(err);
+                                    break;
+                                };
                             } else forgetPress(gpa);
                         }
                         if (drag_active) drag_point = me.p;
@@ -3348,7 +3416,7 @@ fn frame() !dvui.App.Result {
                 if (a != .none) action = a;
             }
             if (drop_now != null) {
-                if (drop_dest) |d| dropMarked(gpa, d, !drop_copy) catch |err| showError(err);
+                if (drop_dest) |d| putLoad(gpa, d, !drop_copy) catch |err| showError(err);
             }
             if (ext_now != null) {
                 if (drop_dest) |d| dropExternal(gpa, d, ext_shift) catch |err| showError(err);
@@ -3357,7 +3425,10 @@ fn frame() !dvui.App.Result {
             }
             if (drop_p == null) drop_hint = null;
             if (!std.meta.eql(drop_hint, last_hint)) dvui.refresh(null, @src(), null);
-            if (!drag_active) drag_src = null;
+            if (!drag_active) {
+                drag_src = null;
+                dropLoad(gpa);
+            }
         }
 
         for (dvui.events()) |*e| {
@@ -3399,4 +3470,10 @@ fn frame() !dvui.App.Result {
     showInfo("作業が終わってから閉じてください");
     dvui.refresh(null, @src(), null);
     return .ok;
+}
+
+test "what a sandboxed app wrote is not trusted" {
+    try std.testing.expect(fromSandbox("/home/a/.var/app/com.valvesoftware.Steam/.local/share"));
+    try std.testing.expect(!fromSandbox("/home/a/.local/share/flatpak/exports/share"));
+    try std.testing.expect(!fromSandbox("/usr/share"));
 }

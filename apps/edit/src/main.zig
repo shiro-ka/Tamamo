@@ -965,7 +965,7 @@ fn bar() void {
     switch (mode) {
         .edit => {},
         .find => {
-            const w = std.math.clamp((dvui.windowRect().w - 460) / 2, 60, 220);
+            const w = std.math.clamp((dvui.windowRect().w - 460) / 2, 98, 220);
             const f = field(@src(), .search, &find_buf, "探す", w, true, null);
             findAll();
             if (f.changed) {

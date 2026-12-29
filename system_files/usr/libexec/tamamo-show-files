@@ -11,6 +11,7 @@ XML = """<node><interface name="org.freedesktop.FileManager1">
 <method name="ShowItemProperties"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>
 </interface></node>"""
 LINGER = 10
+MOST = 8
 
 loop = GLib.MainLoop()
 quitting = 0
@@ -26,11 +27,13 @@ def linger():
 def show(paths, inside):
     seen = set()
     for path in paths:
+        if len(seen) == MOST:
+            break
         place = path if inside else os.path.dirname(path)
         if place in seen or not os.path.exists(path):
             continue
         seen.add(place)
-        subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--", "tamamo-files", path], check=False)
+        subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no", "--description=Tamamo Files", "--", "tamamo-files", path], check=False)
 
 
 def called(_bus, _sender, _path, _interface, method, args, call):

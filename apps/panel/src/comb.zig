@@ -180,7 +180,7 @@ fn advance() bool {
     } else {
         part = std.math.clamp(part + if (parting) -dt / 0.18 else dt / 0.5, 0, 1);
         pulse = @min(1, pulse + dt * 1.2);
-        busy = part != @as(f32, if (parting) 0 else 1) or pulse < 1 or main.power_armed != null;
+        busy = part != @as(f32, if (parting) 0 else 1) or pulse < 1;
     }
     armed_for += dt;
     if (toward(&glide, @floatFromInt(at), 11, dt)) busy = true;
@@ -203,7 +203,7 @@ pub fn frame(wins: *layer.Windows) bool {
     const k = @min(w / 1920, h / 1080);
     const eye: hud.Pen = .{ .x = rs.r.x + rs.r.w / 2, .y = rs.r.y + rs.r.h * middle, .s = rs.s * k };
     input(wins, eye);
-    if (advance()) dvui.refresh(null, @src(), null);
+    if (advance()) dvui.refresh(null, @src(), null) else if (main.power_armed != null and main.moving()) dvui.timer(over.data().id, 33 * std.time.us_per_ms);
     if (parting and part <= 0) return false;
     const seen = if (parting) part * part else hud.easeOut(part);
     if (main.moving() and !parting and seen > 0.6) if (mouse) |m| {

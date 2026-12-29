@@ -301,14 +301,15 @@ fn askShots(wins: *layer.Windows) void {
         @memcpy(targets[shot_n].uuid[0..u.len], u);
         shots[shot_n] = w.id;
         came[shot_n] = 0;
-        for (&kept) |*k| if (k.*) |old| if (old.id == w.id) {
+        if (main.seesInside()) for (&kept) |*k| if (k.*) |old| if (old.id == w.id) {
             thumbs[shot_n] = old.thumb;
             k.* = null;
         };
         shot_n += 1;
     };
-    asked_at = main.nowNs();
-    if (main.previews) |p| p.request(targets[0..shot_n], true);
+    const inside = main.seesInside();
+    asked_at = if (inside) main.nowNs() else 0;
+    if (main.previews) |p| p.request(targets[0..if (inside) shot_n else 0], true);
 }
 
 fn grown() f32 {
@@ -1268,8 +1269,8 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     if (folder_shown >= items.len or !items[folder_shown].isFolder()) folder_fade = .{};
     const menu = main.app_menu != null;
     var on = true;
-    const chosen = if (menu) null else pressed(l);
-    if (!menu and sheet != .none) {
+    const chosen = if (menu or parting) null else pressed(l);
+    if (parting) {} else if (!menu and sheet != .none) {
         if (chosen == null) on = sheetInput(l, wins) and on;
     } else if (!menu) {
         on = keys(l, wins, bi) and on;
@@ -1293,7 +1294,7 @@ pub fn frame(wins: *layer.Windows, bi: usize) bool {
     drawSheet(l);
     ghost(l);
     ticking();
-    if (menu) return main.appMenuFrame(wins) and on;
+    if (menu and !parting) return main.appMenuFrame(wins) and on;
     if (chosen) |b| switch (b) {
         .power => openSheet(.power),
         .leave => openSheet(.leave),

@@ -41,7 +41,7 @@ RUN set -eu; \
         cd /src/apps/$a; \
         if [ $a = wm ]; then f=; else f=-fsys=sdl3; fi; \
         n=1; \
-        until /opt/zig/zig build --fetch $f; do \
+        until timeout 300 /opt/zig/zig build --fetch $f; do \
             [ $n -lt 6 ]; \
             sleep $((n * 20)); \
             n=$((n + 1)); \

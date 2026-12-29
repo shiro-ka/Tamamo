@@ -225,6 +225,10 @@ pub var apps: ?[]pins.Pin = null;
 pub var app_menu: ?AppMenu = null;
 var tray: ?*tray_mod.Tray = null;
 pub var previews: ?*preview.Previews = null;
+
+pub fn seesInside() bool {
+    return set.preview and previews != null;
+}
 var center: ?*notify.Center = null;
 var cards: [notify.max_notes]Card = undefined;
 var card_n: usize = 0;
@@ -959,7 +963,7 @@ fn makeTip(bi: usize, key: []const u8, y: f32, label: []const u8, g: ?*const Gro
     const size = dvui.themeGet().font_body.textSize(t.label[0..t.label_len]);
     t.w = @ceil(@min(size.w, 480) + 20);
     t.h = @ceil(size.h + 12);
-    if (set.preview and previews != null) if (g) |grp| addShots(&t, grp, bars[bi].bounds, size.h);
+    if (seesInside()) if (g) |grp| addShots(&t, grp, bars[bi].bounds, size.h);
     return t;
 }
 
@@ -1017,7 +1021,6 @@ fn sameShots(a: *const Tooltip, b: *const Tooltip) bool {
     for (a.shots[0..a.shot_n], b.shots[0..b.shot_n]) |x, y| {
         if (!std.mem.eql(u8, std.mem.sliceTo(&x.uuid, 0), std.mem.sliceTo(&y.uuid, 0))) return false;
         if (x.tw != y.tw or x.th != y.th or x.pw != y.pw) return false;
-        if (!std.mem.eql(u8, x.title[0..x.title_len], y.title[0..y.title_len])) return false;
     }
     return true;
 }
@@ -1177,7 +1180,7 @@ fn trayMenuFrame(m: TrayMenu) bool {
 fn sameWant(a: Want, b: Want) bool {
     return switch (a) {
         .none => b == .none,
-        .tooltip => |t| b == .tooltip and t.bar == b.tooltip.bar and t.key.eql(b.tooltip.key.text()) and t.y == b.tooltip.y and std.mem.eql(u8, t.label[0..t.label_len], b.tooltip.label[0..b.tooltip.label_len]) and sameShots(&t, &b.tooltip),
+        .tooltip => |t| b == .tooltip and t.bar == b.tooltip.bar and t.key.eql(b.tooltip.key.text()) and t.y == b.tooltip.y and (t.shot_n > 0 or std.mem.eql(u8, t.label[0..t.label_len], b.tooltip.label[0..b.tooltip.label_len])) and sameShots(&t, &b.tooltip),
         .menu => |m| b == .menu and m.bar == b.menu.bar and m.key.eql(b.menu.key.text()) and m.y == b.menu.y and m.blank == b.menu.blank and std.meta.eql(m.at, b.menu.at),
         .fold => |f| b == .fold and f.bar == b.fold.bar and f.kind == b.fold.kind and f.y == b.fold.y and f.n == b.fold.n and f.pinned == b.fold.pinned,
         .launcher => |l| b == .launcher and b.launcher == l,
@@ -1266,7 +1269,16 @@ fn stepMotion() bool {
 }
 
 fn syncPopup(shell: *layer.Shell) void {
-    if (sameWant(want, shown) or nowNs() < popup_after) return;
+    if (sameWant(want, shown)) {
+        if (want == .tooltip) for (want.tooltip.shots[0..want.tooltip.shot_n], shown.tooltip.shots[0..want.tooltip.shot_n]) |x, y| {
+            if (std.mem.eql(u8, x.title[0..x.title_len], y.title[0..y.title_len])) continue;
+            shown = want;
+            if (popup_win) |p| dvui.refresh(&p.win, @src(), null);
+            break;
+        };
+        return;
+    }
+    if (nowNs() < popup_after) return;
     popup_soft = motion_ms > 0 and shell.fades != null and std.meta.activeTag(want) != std.meta.activeTag(shown) and want != .ring;
     if (popup_soft and shown == .launcher and launcher_view.settleLines()) return;
     if (popup_win) |p| if (popup_soft and shown != .ring) letGo(p) else drop(p);
@@ -1429,6 +1441,8 @@ fn syncPopup(shell: *layer.Shell) void {
         },
     }
     if (popup_win != null or want == .none) return;
+    if (want == .tooltip and want.tooltip.shot_n > 0) requestShots(.none);
+    if (want == .launcher) launcher_view.close();
     shown = .none;
     popup_after = nowNs() + again_ns;
 }
@@ -2520,9 +2534,9 @@ fn quitFrame(wins: *layer.Windows) void {
     if (dvui.button(@src(), "やめる", .{ .draw_focus = false }, look)) quitting = null else if (go) finishQuit(wins, q.item);
 }
 
-fn launcherFrame(wins: *layer.Windows) bool {
+fn launcherFrame(wins: *layer.Windows, bi: usize) bool {
     if (popup_win) |p| launcher_view.open(wins, p.window);
-    return launcher_view.frame(wins, launcher orelse 0);
+    return launcher_view.frame(wins, bi);
 }
 
 pub fn settled() bool {
@@ -3186,7 +3200,7 @@ pub fn main(init: std.process.Init) !void {
                     arranging = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },
-                .launcher => if (!launcherFrame(&wins)) {
+                .launcher => |bi| if (!launcherFrame(&wins, bi)) {
                     launcher = null;
                     for (bars[0..bar_n]) |*b| dvui.refresh(&b.p.win, @src(), null);
                 },

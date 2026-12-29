@@ -570,6 +570,7 @@ pub fn main(init: std.process.Init) !u8 {
     server = .init(gpa, std.c.getenv("XDG_RUNTIME_DIR"), std.c.getenv("WAYLAND_DISPLAY"));
     defer server.deinit();
     locked = server.marked() and lockerRuns();
+    if (!locked) server.mark(false);
     m.setListener(?*anyopaque, onManager, null);
     while (running) {
         while (!display.prepareRead()) if (display.dispatchPending() != .SUCCESS) return 1;
