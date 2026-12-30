@@ -148,11 +148,15 @@ fn even(font: dvui.Font, text: []const u8, out: []Line) usize {
     return n;
 }
 
+fn filed(note: *const notify.Note) bool {
+    const name = note.icon.get();
+    return std.mem.startsWith(u8, name, "/") or std.mem.startsWith(u8, name, "file://");
+}
+
 fn sourceOf(note: *const notify.Note) ?dvui.ImageSource {
     if (note.image_w > 0) return .{ .pixelsPMA = .{ .rgba = @ptrCast(@constCast(note.image[0 .. note.image_w * note.image_h * 4])), .width = note.image_w, .height = note.image_h, .invalidation = .always } };
-    const name = note.icon.get();
-    if (!std.mem.startsWith(u8, name, "/") and !std.mem.startsWith(u8, name, "file://")) return null;
-    return main.iconSource(main.noteIcon(name, "", "") orelse return null);
+    if (!filed(note)) return null;
+    return main.iconSource(main.noteIcon(note.icon.get(), "", "") orelse return null);
 }
 
 fn pictureOf(note: *const notify.Note) Picture {
@@ -281,7 +285,7 @@ fn markOf(n: *const notify.Note) ?Mark {
     if (has(icon, "network-")) return .network;
     if (has(icon, "alarm")) return .clock;
     if (has(icon, "dialog-error") or has(icon, "dialog-warning")) return .warn;
-    if (has(icon, "/") or has(icon, "file://")) return .picture;
+    if (filed(n) and std.mem.eql(u8, n.app.get(), "Tamamo")) return .picture;
     return null;
 }
 
@@ -341,7 +345,7 @@ fn gem(p: hud.Pen, s: *const Slot, look: Look, k: f32) void {
     q.diamond(0, 0, 21.2, back);
     const n = &s.note;
     if (markOf(n)) |m| return mark(q, m, 18, look.on);
-    if (main.noteIcon(n.icon.get(), n.desktop.get(), n.app.get())) |ic| {
+    if (main.noteIcon(if (filed(n)) "" else n.icon.get(), n.desktop.get(), n.app.get())) |ic| {
         const size = 20 * q.s;
         dvui.renderImage(main.iconSource(ic), .{ .r = .{ .x = q.x - size / 2, .y = q.y - size / 2, .w = size, .h = size }, .s = q.s }, .{}) catch {};
     } else mark(q, .bell, 17, look.on);
@@ -512,5 +516,7 @@ test "the mark follows what the sender says" {
     n.icon.set("audio-volume-muted");
     try std.testing.expectEqual(Mark.mute, markOf(&n).?);
     n.icon.set("/home/a/b.png");
+    try std.testing.expectEqual(null, markOf(&.{ .icon = n.icon }));
+    n.app.set("Tamamo");
     try std.testing.expectEqual(Mark.picture, markOf(&n).?);
 }
