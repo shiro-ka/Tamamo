@@ -1,10 +1,16 @@
 local settle_ms = 400
 local opening_ms = 3000
 local pin_key = "tamamo.output"
+local say = {
+  stopped = "%s が抜けたので、音を止めています",
+  moved = "%s が抜けたので、音を %s に移しました",
+  back = "音を %s に戻しました",
+  absent = "固定した機器が無いので、音を止めています",
+}
 local state = State ("tamamo-app-output")
 local pins = state:load ()
 local apps, sinks, held, closing = {}, {}, {}, {}
-local serials, wants = {}, {}
+local serials, wants, titles, came = {}, {}, {}, {}
 local default, waiting
 
 nodes = ObjectManager { Interest { type = "node" } }
@@ -75,10 +81,33 @@ local function route (id, app, name)
   app.at = name
 end
 
+local function tell (app, text)
+  notifications = notifications or Plugin.find ("notifications-api")
+  if notifications then notifications:call ("send", app.name, text) end
+end
+
+local function report (app, was, to)
+  local title = to and titles [to]
+  if was and was ~= "auto_null" and not present (was) then
+    if to and to ~= "auto_null" and present (to) then
+      tell (app, say.moved:format (titles [was], title))
+    elseif not app.lost then
+      tell (app, say.stopped:format (titles [was]))
+    end
+    app.lost = true
+  elseif to and came [to] and app.lost then
+    tell (app, say.back:format (title))
+    app.lost = nil
+  elseif to and not present (to) and app.enforce and not app.lost then
+    tell (app, say.absent)
+    app.lost = true
+  end
+end
+
 local function settle ()
   local now = current ()
   for id, app in pairs (apps) do
-    local pin = pins [app.name]
+    local pin, was = pins [app.name], app.at
     if pin then
       if app.enforce then route (id, app, pin) end
     elseif app.enforce then
@@ -92,8 +121,15 @@ local function settle ()
       if app.at ~= default then app.home = app.at end
       route (id, app, now)
     end
+    if pin then
+      report (app, was == pin and was, pin)
+      if not present (pin) and app.at == pin then app.at = nil end
+    elseif was then
+      report (app, was, app.at)
+    end
     app.enforce = nil
   end
+  came = {}
   if now then default = now end
 end
 
@@ -147,6 +183,8 @@ nodes:connect ("object-added", function (_, n)
   local p, id = n.properties, tostring (n ["bound-id"])
   if p ["media.class"] == "Audio/Sink" then
     sinks [id] = p ["node.name"]
+    came [p ["node.name"]] = true
+    titles [p ["node.name"]] = p ["node.description"] or p ["node.name"]
     serials [p ["object.serial"]] = p ["node.name"]
     local m = metas:lookup ()
     for stream, name in pairs (wants) do
