@@ -71,8 +71,8 @@ pub const Notifications = struct { show: bool = true, seconds: u16 = 6, corner: 
 
 pub const Term = struct {
     menu_button: MenuButton = .menu,
-    see_through: u8 = 45,
-    font_size: u8 = 13,
+    see_through: u8 = 25,
+    font_size: u8 = 12,
 
     pub const old_names = .{.{ "right", "menu_button" }};
     pub const MenuButton = enum { menu, paste };
