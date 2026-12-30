@@ -27,7 +27,7 @@ fn pull(gpa: std.mem.Allocator) void {
         p.arena = .init(gpa);
         const a = p.arena.?.allocator();
         const kept = a.dupe(u8, text) catch continue;
-        p.value = std.json.parseFromSliceLeaky(std.json.Value, a, kept, .{}) catch .null;
+        p.value = std.json.parseFromSliceLeaky(std.json.Value, a, kept, .{ .duplicate_field_behavior = .use_last }) catch .null;
     }
 }
 
@@ -40,12 +40,26 @@ fn propsOf(serial: i64) std.json.Value {
 }
 
 fn title(v: std.json.Value) []const u8 {
-    const p = propsOf(run.int(run.get(v, "index")));
+    const t = named(propsOf(run.int(run.get(v, "index"))));
+    return if (t.len > 0) t else run.str(run.get(v, "name"));
+}
+
+fn named(p: std.json.Value) []const u8 {
     for ([_][]const u8{ "application.name", "node.description", "device.description", "media.name", "node.name" }) |k| {
         const t = run.str(run.get(p, k));
         if (t.len > 0) return t;
     }
-    return run.str(run.get(v, "name"));
+    return "";
+}
+
+fn noted(node: i64, key: []const u8) std.json.Value {
+    for (run.list(parts[5].value)) |o| {
+        if (!std.mem.eql(u8, run.str(run.get(run.get(o, "props"), "metadata.name")), "default")) continue;
+        for (run.list(run.get(o, "metadata"))) |m| {
+            if (run.int(run.get(m, "subject")) == node and std.mem.eql(u8, run.str(run.get(m, "key")), key)) return run.get(m, "value");
+        }
+    }
+    return .null;
 }
 
 fn profileTitle(card: i64, key: []const u8) ?[]const u8 {
@@ -153,10 +167,18 @@ pub fn frame(gpa: std.mem.Allocator) void {
     }
     if (inputs == 0) ui.note(if (feed.state(2) == .waiting) "読んでいます" else "マイクなどの機器がありません。", 3);
 
-    ui.heading("アプリごとの音量", 4);
+    ui.heading("アプリごとの出力と音量", 4);
     const apps = run.list(parts[3].value);
     for (apps, 0..) |v, i| app(v, sinks, 3000 + i);
-    if (apps.len == 0) ui.note("音を出しているアプリはありません。", 5);
+    var wired: usize = 0;
+    for (run.list(parts[5].value), 0..) |o, i| {
+        const props = run.get(run.get(o, "info"), "props");
+        if (!std.mem.eql(u8, run.str(run.get(props, "client.api")), "jack")) continue;
+        if (!std.mem.eql(u8, run.str(run.get(o, "type")), "PipeWire:Interface:Node")) continue;
+        wired += 1;
+        jack(run.int(run.get(o, "id")), props, sinks, 100_000 + i);
+    }
+    if (apps.len + wired == 0) ui.note("音を出しているアプリはありません。", 5);
 
     const cards = run.list(parts[4].value);
     var shown = false;
@@ -172,24 +194,48 @@ fn app(v: std.json.Value, sinks: []const std.json.Value, idx: usize) void {
     const a = dvui.currentWindow().arena();
     var c = ui.card(idx);
     defer c.deinit();
-    {
-        var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        defer line.deinit();
-        dvui.labelNoFmt(@src(), title(v), .{}, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = .{ .w = 200 }, .max_size_content = .{ .w = 200, .h = 100 } });
-        if (sinks.len > 1) {
-            const names = a.alloc([]const u8, sinks.len) catch return;
-            var at: usize = 0;
-            const now = run.int(run.get(v, "sink"));
-            for (sinks, names, 0..) |s, *n, i| {
-                n.* = title(s);
-                if (run.int(run.get(s, "index")) == now) at = i;
-            }
-            if (ui.pickFrom(@src(), names, &at, .{ .expand = .horizontal, .gravity_y = 0.5 })) {
-                run.act(&.{ "pactl", "move-sink-input", a.print("{d}", .{run.int(run.get(v, "index"))}) catch return, run.str(run.get(sinks[at], "name")) });
-            }
-        }
+    const node = run.int(run.get(propsOf(run.int(run.get(v, "index"))), "object.id"));
+    const target = noted(node, "target.object");
+    var serial = run.int(target);
+    if (target == .string) serial = std.fmt.parseInt(i64, target.string, 10) catch 0;
+    var fixed: []const u8 = if (serial > 0) "?" else "";
+    for (sinks) |s| if (run.int(run.get(s, "index")) == serial) {
+        fixed = run.str(run.get(s, "name"));
+    };
+    if (output(title(v), sinks, fixed)) |to| {
+        const id = a.print("{d}", .{node}) catch return;
+        const value = if (to) |s| a.print("{d}", .{run.int(run.get(s, "index"))}) catch return else "-1";
+        run.act(&.{ "pw-metadata", "--", id, "target.object", value, "Spa:Id" });
     }
     volume(.input, v, 0);
+}
+
+fn jack(node: i64, props: std.json.Value, sinks: []const std.json.Value, idx: usize) void {
+    var c = ui.card(idx);
+    defer c.deinit();
+    if (output(named(props), sinks, run.str(noted(node, "tamamo.output")))) |to| {
+        const id = dvui.currentWindow().arena().print("{d}", .{node}) catch return;
+        run.act(&.{ "pw-metadata", "--", id, "tamamo.output", if (to) |s| run.str(run.get(s, "name")) else "", "Spa:String" });
+    }
+}
+
+fn output(name: []const u8, sinks: []const std.json.Value, fixed: []const u8) ??std.json.Value {
+    const a = dvui.currentWindow().arena();
+    var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    defer line.deinit();
+    dvui.labelNoFmt(@src(), name, .{}, .{ .gravity_y = 0.5, .padding = .{}, .min_size_content = .{ .w = 200 }, .max_size_content = .{ .w = 200, .h = 100 } });
+    const names = a.alloc([]const u8, sinks.len + 2) catch return null;
+    names[0] = "OS の出力に合わせる";
+    names[sinks.len + 1] = "いまは無い機器に固定";
+    var at: usize = if (fixed.len > 0) sinks.len + 1 else 0;
+    for (sinks, names[1..][0..sinks.len], 1..) |s, *n, i| {
+        n.* = a.print("{s} に固定", .{title(s)}) catch title(s);
+        if (std.mem.eql(u8, run.str(run.get(s, "name")), fixed)) at = i;
+    }
+    const all = if (at > sinks.len) names else names[0 .. sinks.len + 1];
+    if (!ui.pickFrom(@src(), all, &at, .{ .expand = .horizontal, .gravity_y = 0.5 })) return null;
+    if (at == 0) return @as(?std.json.Value, null);
+    return if (at <= sinks.len) sinks[at - 1] else null;
 }
 
 fn usable(card: std.json.Value) bool {
