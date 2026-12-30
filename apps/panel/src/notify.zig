@@ -12,7 +12,8 @@ pub const max_notes = 5;
 const name_queue = 1 << 2;
 pub const max_actions = 3;
 pub const max_past = 30;
-pub const image_px = 64;
+pub const image_wide = 320;
+pub const image_tall = 180;
 
 pub const Action = struct { key: Text(64) = .{}, label: Text(64) = .{} };
 
@@ -31,7 +32,7 @@ pub const Note = struct {
     value: ?u8 = null,
     left_ns: ?i64 = null,
     fresh: bool = true,
-    image: [image_px * image_px * 4]u8 = undefined,
+    image: [image_wide * image_tall * 4]u8 = undefined,
     image_w: u32 = 0,
     image_h: u32 = 0,
     transient: bool = false,
@@ -396,7 +397,7 @@ fn setImage(note: *Note, data: []const u8, w: i32, h: i32, stride: i32, bits: i3
         const src = data[y * us + x * ch ..][0..ch];
         rgba[(y * uw + x) * 4 ..][0..4].* = .{ src[0], src[1], src[2], if (ch == 4) src[3] else 255 };
     };
-    const t = preview.scale(rgba, @intCast(uw), @intCast(uh), @intCast(uw * 4), 17, image_px, image_px) orelse return;
+    const t = preview.scale(rgba, @intCast(uw), @intCast(uh), @intCast(uw * 4), 17, image_wide, image_tall) orelse return;
     defer t.free();
     @memcpy(note.image[0..t.pixels.len], t.pixels);
     note.image_w = t.w;
@@ -407,8 +408,8 @@ test "画像を縮めて持つ" {
     var note: Note = .{};
     const data: [130 * 100 * 3]u8 = @splat(200);
     setImage(&note, &data, 130, 100, 390, 8, 3);
-    try std.testing.expectEqual(@as(u32, 64), note.image_w);
-    try std.testing.expectEqual(@as(u32, 49), note.image_h);
+    try std.testing.expectEqual(@as(u32, 130), note.image_w);
+    try std.testing.expectEqual(@as(u32, 100), note.image_h);
     try std.testing.expectEqual(@as(u8, 200), note.image[0]);
     var bad: Note = .{};
     setImage(&bad, data[0..100], 130, 100, 390, 8, 3);

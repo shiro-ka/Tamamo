@@ -23,6 +23,7 @@ const preview = @import("preview.zig");
 const launcher_view = @import("launcher.zig");
 const comb = @import("comb.zig");
 const notify = @import("notify.zig");
+const toast = @import("toast.zig");
 const SDLBackend = dvui.backend;
 const c = SDLBackend.c;
 
@@ -230,8 +231,6 @@ pub fn seesInside() bool {
     return set.preview and previews != null;
 }
 var center: ?*notify.Center = null;
-var cards: [notify.max_notes]Card = undefined;
-var card_n: usize = 0;
 var cards_gen: u64 = 0;
 var cards_dirty = false;
 var cards_after: i128 = 0;
@@ -264,21 +263,10 @@ var tab_press: ?struct { id: u32, at: dvui.Point.Physical } = null;
 const TabBar = struct { p: *popup.Popup, bar: usize, x: i32, y: i32, w: u32 };
 var tab_bars: [layer.max_tabs]TabBar = undefined;
 var tab_n: usize = 0;
-var notes_inside = false;
+pub var notes_inside = false;
 var notes_ns: i64 = 0;
 
 const tip_most = 6;
-const card_w = 340;
-const card_icon = 32;
-const card_gap = 8;
-const card_lines = 4;
-
-const Card = struct {
-    note: notify.Note,
-    lines: [card_lines][2]u16 = undefined,
-    line_n: usize = 0,
-    h: f32 = 0,
-};
 var thumbs: [preview.max]?preview.Thumb = @splat(null);
 var tray_items: [tray_mod.max_items]tray_mod.Item = undefined;
 var tray_n: usize = 0;
@@ -1256,7 +1244,7 @@ fn letGo(p: *popup.Popup) void {
 fn stepMotion() bool {
     const now = nowNs();
     var on = false;
-    for ([_]?*popup.Popup{ popup_win, notes_win }) |x| if (x) |p| if (p.step(now, motion_ms)) {
+    if (popup_win) |p| if (p.step(now, motion_ms)) {
         on = true;
     };
     for (&leaving) |*x| if (x.*) |p| if (p.step(now, @divTrunc(motion_ms * 2, 3))) {
@@ -1447,37 +1435,13 @@ fn syncPopup(shell: *layer.Shell) void {
     popup_after = nowNs() + again_ns;
 }
 
-fn wrapBody(card: *Card, font: dvui.Font, width: f32) void {
-    const text = card.note.body.get();
-    var i: usize = 0;
-    card.line_n = 0;
-    while (i < text.len and card.line_n < card_lines) {
-        if (text[i] == '\n' or text[i] == ' ') {
-            i += 1;
-            continue;
-        }
-        const rest = text[i..];
-        const stop = std.mem.findScalar(u8, rest, '\n') orelse rest.len;
-        var end: usize = stop;
-        _ = font.textSizeEx(rest[0..stop], .{ .max_width = width, .end_idx = &end });
-        if (end == 0) end = std.unicode.utf8ByteSequenceLength(rest[0]) catch 1;
-        if (end < stop and rest[end] < 0x80 and rest[end] != ' ') if (std.mem.findScalarLast(u8, rest[0..end], ' ')) |sp| if (sp > 0) {
-            end = sp;
-        };
-        if (card.line_n == card_lines - 1) end = stop;
-        card.lines[card.line_n] = .{ @intCast(i), @intCast(i + end) };
-        card.line_n += 1;
-        i += end;
-    }
-}
-
-fn cardPad() f32 {
-    return @max(1, tamamo_theme.current.space.card + 4);
-}
-
 fn noteFonts() [2]dvui.Font {
     const body = dvui.themeGet().font_body;
     return .{ body.withWeight(.bold).withSize(body.size - 1), tamamo_theme.ui.small() };
+}
+
+fn notesLow() bool {
+    return notes_set.corner == .bottom_left or notes_set.corner == .bottom_right;
 }
 
 fn layoutCards() void {
@@ -1486,122 +1450,59 @@ fn layoutCards() void {
     defer cc.unlock();
     if (cc.generation == cards_gen) return;
     cards_gen = cc.generation;
-    cards_dirty = true;
-    card_n = cc.note_n;
-    const fonts = noteFonts();
-    for (cc.notes[0..card_n], cards[0..card_n]) |n, *card| {
-        card.* = .{ .note = n };
-        wrapBody(card, fonts[1], card_w - 2 * cardPad() - card_icon - 10 - 30);
-        const text_h = @ceil(fonts[0].textHeight()) + 4 + @ceil(fonts[1].textHeight()) * @as(f32, @floatFromInt(card.line_n));
-        card.h = 2 * cardPad() + @max(card_icon, text_h + @as(f32, if (n.value != null) 10 else 0)) + @as(f32, if (n.action_n > 0) 48 else 0);
-    }
+    toast.sync(cc.notes[0..cc.note_n], notesLow());
+    if (toast.empty() != (notes_win == null)) cards_dirty = true;
+    if (notes_win) |p| dvui.refresh(&p.win, @src(), null);
+}
+
+fn notesRoom() i32 {
+    return @max(200, bars[0].bounds.h - 80);
 }
 
 fn syncNotes(shell: *layer.Shell) void {
     if (!cards_dirty or nowNs() < cards_after) return;
     cards_dirty = false;
-    const soft = motion_ms > 0 and shell.fades != null and (notes_win == null or card_n == 0);
-    if (notes_win) |p| if (soft) letGo(p) else drop(p);
+    if (notes_win) |p| drop(p);
     notes_win = null;
     notes_inside = false;
-    if (card_n == 0) return;
-    var h: f32 = -card_gap;
-    for (cards[0..card_n]) |card| h += card.h + card_gap;
+    if (toast.empty()) return;
     const A = layer.Anchor;
-    const at = notes_set.corner;
-    const up = at == .top_left or at == .top_right;
-    const on_left = at == .top_left or at == .bottom_left;
+    const on_left = notes_set.corner == .top_left or notes_set.corner == .bottom_left;
     const near = struct {
-        fn near(side: config.Side) i32 {
-            return if (set.side == side) edge() + 12 else 12;
+        fn near(side: config.Side, away: i32) i32 {
+            return if (set.side == side) edge() + away else away;
         }
     }.near;
     notes_win = popup.Popup.create(gpa, io, shell, .{
         .layer = .overlay,
         .namespace = "tamamo-notify",
         .output = bars[0].output,
-        .anchor = @as(u32, if (up) A.top else A.bottom) | @as(u32, if (on_left) A.left else A.right),
-        .width = card_w,
-        .height = @ceil(h),
-        .margin = .{ near(.top), near(.right), near(.bottom), near(.left) },
-        .see_through = soft,
+        .anchor = @as(u32, if (notesLow()) A.bottom else A.top) | @as(u32, if (on_left) A.left else A.right),
+        .width = toast.width,
+        .height = @intCast(notesRoom()),
+        .margin = .{ near(.top, 16), near(.right, 28), near(.bottom, 24), near(.left, 28) },
+        .click_through = true,
     }, &wakeLoop, true, 104);
-    if (notes_win) |p| {
-        if (soft) p.enter(nowNs(), .{ if (on_left) -20 else 20, 0 });
-        return;
-    }
+    if (notes_win != null) return toast.opened();
     cards_dirty = true;
     cards_after = nowNs() + again_ns;
 }
 
-fn noteIcon(n: *const notify.Note) ?icons.Icon {
-    const raw = n.icon.get();
+pub fn noteIcon(raw: []const u8, app_id: []const u8, app: []const u8) ?icons.Icon {
     const name = if (std.mem.startsWith(u8, raw, "file://")) path: {
         const copy = dvui.currentWindow().arena().dupe(u8, raw["file://".len..]) catch break :path "";
         break :path std.Uri.percentDecodeInPlace(copy);
     } else raw;
-    if (name.len > 0) if (finder.find(name, n.desktop.get())) |ic| return ic;
-    if (n.desktop.len > 0) if (finder.find(n.desktop.get(), n.desktop.get())) |ic| return ic;
-    if (n.app.len > 0) if (finder.find(n.app.get(), n.app.get())) |ic| return ic;
-    return finder.find("dialog-information", "") orelse finder.find("preferences-desktop-notification", "");
+    if (name.len > 0) if (finder.find(name, app_id)) |ic| return ic;
+    if (app_id.len > 0) if (finder.find(app_id, app_id)) |ic| return ic;
+    if (app.len > 0) if (finder.find(app, app)) |ic| return ic;
+    return null;
 }
 
-fn notesFrame() void {
+fn notesFrame(p: *popup.Popup) void {
     const cc = center orelse return;
-    const fonts = noteFonts();
-    var column = dvui.box(@src(), .{}, .{ .expand = .both });
-    defer column.deinit();
-    for (cards[0..card_n], 0..) |*card, i| {
-        const n = &card.note;
-        var box = dvui.box(@src(), .{}, .{
-            .id_extra = n.id,
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = card.h - 2 * cardPad() },
-            .max_size_content = .height(card.h - 2 * cardPad()),
-            .margin = .{ .y = if (i == 0) 0 else card_gap },
-            .padding = .all(cardPad() - 1),
-            .background = true,
-            .style = .window,
-            .border = .all(1),
-            .color_border = .{ .color = if (n.critical) dvui.themeGet().err.border orelse dvui.themeGet().focus else dvui.themeGet().border },
-            .corners = .all(tamamo_theme.current.radius.card),
-        });
-        defer box.deinit();
-        {
-            var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            defer top.deinit();
-            if (n.image_w > 0) {
-                const size: dvui.Size = .all(card_icon);
-                const px = n.image[0 .. n.image_w * n.image_h * 4];
-                _ = dvui.image(@src(), .{ .source = .{ .pixelsPMA = .{ .rgba = @ptrCast(px), .width = n.image_w, .height = n.image_h, .invalidation = .always } }, .shrink = .ratio }, .{ .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 10 } });
-            } else if (noteIcon(n)) |ic| {
-                const size: dvui.Size = .all(card_icon);
-                _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 10 } });
-            }
-            if (dvui.buttonIcon(@src(), "閉じる", dvui.entypo.cross, .{}, .{}, .{ .gravity_x = 1, .min_size_content = .all(12), .padding = .all(tamamo_theme.current.space.part), .margin = .{} })) cc.close(n.id, .dismissed);
-            var texts = dvui.box(@src(), .{}, .{ .expand = .horizontal });
-            defer texts.deinit();
-            dvui.labelNoFmt(@src(), n.summary.get(), .{}, .{ .font = fonts[0], .padding = .{}, .margin = .{ .h = 4 }, .expand = .horizontal });
-            if (n.value) |v| {
-                var line = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = 6 }, .background = true, .color_fill = .{ .color = dvui.themeGet().color(.control, .fill) }, .corners = .all(3) });
-                defer line.deinit();
-                var part = line.data().contentRectScale().r;
-                part.w = part.w * @as(f32, @floatFromInt(v)) / 100;
-                if (v > 0) part.fill(.all(3 * line.data().contentRectScale().s), .{ .color = .{ .color = dvui.themeGet().focus } });
-            }
-            for (card.lines[0..card.line_n], 0..) |l, k| dvui.labelNoFmt(@src(), n.body.get()[l[0]..l[1]], .{}, .{ .id_extra = k, .font = fonts[1], .padding = .{}, .expand = .horizontal });
-        }
-        if (n.action_n > 0) {
-            var row = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal, .margin = .{ .y = 8 } });
-            defer row.deinit();
-            for (n.actions[0..n.action_n], 0..) |a, k| {
-                if (dvui.button(@src(), a.label.get(), .{}, .{ .id_extra = k, .font = fonts[1], .expand = .horizontal, .padding = .{ .x = 8, .y = 4, .w = 8, .h = 4 }, .margin = .{ .x = if (k == 0) 0 else 6 } })) cc.invoke(n.id, a.key.get());
-            }
-        }
-        if (dvui.clicked(box.data(), .{})) {
-            if (n.clickable) cc.invoke(n.id, "default") else cc.close(n.id, .dismissed);
-        }
-    }
+    if (toast.frame(cc, notesLow(), @floatFromInt(notesRoom()))) |spots| p.surf.takeClicks(spots);
+    if (toast.empty()) cards_dirty = true;
 }
 
 fn findWindow(wins: *layer.Windows, uuid: []const u8) ?*layer.Window {
@@ -1874,8 +1775,7 @@ fn historyFrame() bool {
             const n = &cc.past[i];
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal, .background = true, .style = .control, .corners = .all(tamamo_theme.current.radius.control), .padding = .all(tamamo_theme.current.space.card), .margin = .{ .x = 2, .y = 2, .w = 4, .h = 4 } });
             defer row.deinit();
-            const name: notify.Note = .{ .app = n.app, .icon = n.icon, .desktop = n.desktop };
-            if (noteIcon(&name)) |ic| {
+            if (noteIcon(n.icon.get(), n.desktop.get(), n.app.get()) orelse finder.find("dialog-information", "")) |ic| {
                 const size: dvui.Size = .all(24);
                 _ = dvui.image(@src(), .{ .source = iconSource(ic), .shrink = .ratio }, .{ .min_size_content = size, .max_size_content = .size(size), .margin = .{ .w = 8 } });
             }
@@ -3071,7 +2971,7 @@ pub fn main(init: std.process.Init) !void {
             for (events[0..n]) |*e| {
                 if (c.SDL_GetWindowFromEvent(e) == p.window) _ = try p.back.addEvent(&p.win, e.*);
             }
-            notesFrame();
+            notesFrame(p);
             const nend = try p.win.end(.{});
             wait = @min(wait, p.win.waitTime(nend));
         }
