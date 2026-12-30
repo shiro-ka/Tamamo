@@ -1,0 +1,15 @@
+--- a/river/KeyboardGroup.zig
++++ b/river/KeyboardGroup.zig
+@@ -425,7 +425,11 @@
+         keyboard_grab.sendModifiers(&group.state.modifiers);
+     } else {
+         group.seat.wlr_seat.setKeyboard(&group.state);
+-        group.seat.wlr_seat.keyboardNotifyModifiers(&group.state.modifiers);
++        if (group.seat.drag == .none) {
++            group.seat.wlr_seat.keyboardNotifyModifiers(&group.state.modifiers);
++        } else {
++            group.seat.wlr_seat.keyboardSendModifiers(&group.state.modifiers);
++        }
+     }
+     group.seat.sendModsToPointerFocus();
+     group.sendState();

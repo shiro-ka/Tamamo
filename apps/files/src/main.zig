@@ -9,6 +9,7 @@ const apps = @import("apps.zig");
 const desktop_entry = @import("tamamo_entry");
 const thumbs = @import("thumbs.zig");
 const clip = @import("clip.zig");
+const away = @import("away.zig");
 const moving = @import("transfer.zig");
 const look = @import("tamamo_look");
 const desktop = @import("tamamo_desktop");
@@ -230,6 +231,7 @@ var ext_shift = false;
 const DragPress = struct { p: dvui.Point.Physical, uid: u64, name: []u8 };
 var drag_press: ?DragPress = null;
 var drag_active = false;
+var ext_copy = false;
 var drag_src: ?u64 = null;
 const Load = struct { dir: []u8, names: [][]u8, is_dirs: []bool };
 var drag_load: ?Load = null;
@@ -255,6 +257,7 @@ fn init(win: *dvui.Window) !void {
     const gpa = win.gpa;
     app_win = win;
     _ = sdl.SDL_AddEventWatch(sdlWatch, null);
+    away.open(wayland(sdl.SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER), &wakeUp);
     try tamamo_theme.open(win);
     tamamo_theme.app.before_exit = &stopJob;
     tamamo_theme.app.start(dvui.io);
@@ -2505,6 +2508,27 @@ fn freeExtPaths(gpa: std.mem.Allocator) void {
     ext_paths.clearRetainingCapacity();
 }
 
+fn wayland(name: [*c]const u8) ?*anyopaque {
+    const window = sdl.SDL_GetWindows(null);
+    if (window == null) return null;
+    defer sdl.SDL_free(@ptrCast(window));
+    return sdl.SDL_GetPointerProperty(sdl.SDL_GetWindowProperties(window[0]), name, null);
+}
+
+fn wakeUp() void {
+    if (app_win) |win| dvui.refresh(win, @src(), null);
+}
+
+fn sendOut(gpa: std.mem.Allocator) bool {
+    const l = drag_load orelse return false;
+    const data = clip.Data.make(gpa, l.dir, @ptrCast(l.names), false) catch return false;
+    gpa.free(data.marked);
+    gpa.free(data.plain);
+    if (away.start(wayland(sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER), data.list)) return true;
+    gpa.free(data.list);
+    return false;
+}
+
 fn sdlWatch(_: ?*anyopaque, ev: [*c]sdl.SDL_Event) callconv(.c) bool {
     const win = app_win orelse return true;
     const e = ev.*;
@@ -2525,6 +2549,7 @@ fn sdlWatch(_: ?*anyopaque, ev: [*c]sdl.SDL_Event) callconv(.c) bool {
             if (ext_paths.items.len > 0) {
                 ext_drop_at = .{ .x = e.drop.x, .y = e.drop.y };
                 ext_shift = (sdl.SDL_GetModState() & sdl.SDL_KMOD_SHIFT) != 0;
+                ext_copy = (sdl.SDL_GetModState() & sdl.SDL_KMOD_CTRL) != 0;
             }
             ext_hover = null;
         },
@@ -2901,7 +2926,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                     const a = keyAction(ke);
                     if (a != .none) action.* = a;
                 },
-                .mouse => |me| {
+                .mouse => |me| if (!away.active()) {
                     clicked = i;
                     clicked_mod = me.mod;
                 },
@@ -3378,6 +3403,12 @@ fn frame() !dvui.App.Result {
                                     showError(err);
                                     break;
                                 };
+                                if (sendOut(gpa)) {
+                                    drag_active = false;
+                                    drag_point = null;
+                                    forgetPress(gpa);
+                                    break;
+                                }
                             } else forgetPress(gpa);
                         }
                         if (drag_active) drag_point = me.p;
@@ -3418,13 +3449,14 @@ fn frame() !dvui.App.Result {
                 if (drop_dest) |d| putLoad(gpa, d, !drop_copy) catch |err| showError(err);
             }
             if (ext_now != null) {
-                if (drop_dest) |d| dropExternal(gpa, d, ext_shift) catch |err| showError(err);
+                if (drop_dest) |d| (if (away.active()) putLoad(gpa, d, !ext_copy) else dropExternal(gpa, d, ext_shift)) catch |err| showError(err);
                 freeExtPaths(gpa);
                 ext_drop_at = null;
             }
             if (drop_p == null) drop_hint = null;
             if (!std.meta.eql(drop_hint, last_hint)) dvui.refresh(null, @src(), null);
-            if (!drag_active) {
+            if (ext_drop_at == null) _ = away.finished(gpa);
+            if (!drag_active and !away.active()) {
                 drag_src = null;
                 dropLoad(gpa);
             }
