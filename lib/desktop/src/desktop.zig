@@ -105,6 +105,16 @@ pub fn load(a: std.mem.Allocator, io: std.Io) Settings {
     return config.loadFirst(Settings, a, io, &.{ file, old_file });
 }
 
+pub fn loadWhole(a: std.mem.Allocator, io: std.Io) ?Settings {
+    const now = config.path(a, file) catch return null;
+    const got = config.read(Settings, a, io, now, .{});
+    return switch (got.state) {
+        .broken => null,
+        .missing => load(a, io),
+        else => got.value,
+    };
+}
+
 pub fn save(a: std.mem.Allocator, io: std.Io, s: Settings) !void {
     return config.save(Settings, a, io, file, s);
 }

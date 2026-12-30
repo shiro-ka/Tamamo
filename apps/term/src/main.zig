@@ -221,7 +221,8 @@ fn readFont(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(dvui.io, path, gpa, .limited(16 << 20));
 }
 
-fn deinit(_: *dvui.Window) void {
+fn deinit(win: *dvui.Window) void {
+    keepChange(win.gpa, true);
     hangupAll();
 }
 
@@ -398,13 +399,39 @@ var settling = false;
 var gear_at: dvui.Rect.Physical = .{};
 var unsaved = false;
 
+var pending: ?desktop.Term = null;
+var pending_at: i128 = 0;
+const calm_ns = 300 * std.time.ns_per_ms;
+
+fn wanted(arena: std.mem.Allocator) desktop.Term {
+    return pending orelse desktop.load(arena, dvui.io).term;
+}
+
 fn change(gpa: std.mem.Allocator, to: desktop.Term) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var all = desktop.load(arena.allocator(), dvui.io);
-    all.term = to;
-    unsaved = if (desktop.save(arena.allocator(), dvui.io, all)) false else |_| true;
+    if (std.meta.eql(wanted(arena.allocator()), to)) return;
+    pending = to;
+    pending_at = dvui.frameTimeNS();
     wear(to);
+}
+
+fn keepChange(gpa: std.mem.Allocator, now: bool) void {
+    const to = pending orelse return;
+    if (!now) {
+        const left = pending_at + calm_ns - dvui.frameTimeNS();
+        if (left > 0) return dvui.timer(dvui.parentGet().data().id.update("calm"), @intCast(@divTrunc(left, 1000) + 1000));
+    }
+    pending = null;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const all = desktop.loadWhole(arena.allocator(), dvui.io) orelse {
+        unsaved = true;
+        return;
+    };
+    var next = all;
+    next.term = to;
+    unsaved = if (desktop.save(arena.allocator(), dvui.io, next)) false else |_| true;
 }
 
 fn settingRow(idx: usize, name: []const u8) *dvui.BoxWidget {
@@ -420,7 +447,7 @@ fn settings(gpa: std.mem.Allocator) void {
     defer sheet.deinit();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var now = desktop.load(arena.allocator(), dvui.io).term;
+    var now = wanted(arena.allocator());
     {
         const line = settingRow(0, "透け具合");
         defer line.deinit();
@@ -543,7 +570,7 @@ fn copySelection(gpa: std.mem.Allocator, primary: bool) void {
 fn zoom(gpa: std.mem.Allocator, size: f32) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var now = desktop.load(arena.allocator(), dvui.io).term;
+    var now = wanted(arena.allocator());
     now.font_size = @round(std.math.clamp(size, min_font, max_font));
     change(gpa, now);
     dvui.refresh(null, @src(), null);
@@ -812,7 +839,7 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
 fn rightPastes(gpa: std.mem.Allocator) bool {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    return desktop.load(arena.allocator(), dvui.io).term.menu_button == .paste;
+    return wanted(arena.allocator()).menu_button == .paste;
 }
 
 var link_buf: [2048]u8 = undefined;
@@ -895,7 +922,8 @@ fn recolor() void {
 fn frame() !dvui.App.Result {
     woken.store(false, .release);
     const gpa = dvui.currentWindow().gpa;
-    if (watcher) |w| if (w.take()) tint(gpa);
+    if (watcher) |w| if (w.take() and pending == null) tint(gpa);
+    keepChange(gpa, false);
     if (tamamo_theme.follow()) {
         hud.wear(dvui.currentWindow());
         recolor();
