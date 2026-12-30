@@ -2973,7 +2973,7 @@ pub fn main(init: std.process.Init) !void {
             }
             notesFrame(p);
             const nend = try p.win.end(.{});
-            wait = @min(wait, p.win.waitTime(nend));
+            wait = @min(wait, if (toast.lively()) @max(6000, p.win.waitTime(nend)) else p.win.waitTime(nend));
         }
         if (giveBack()) |left| wait = @min(wait, @as(u32, @intCast(@divTrunc(left, std.time.ns_per_us) + 1000)));
         if (stepQuit(&wins)) |left| wait = @min(wait, @as(u32, @intCast(@divTrunc(left, std.time.ns_per_us) + 1000)));

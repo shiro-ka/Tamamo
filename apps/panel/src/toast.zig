@@ -64,6 +64,16 @@ pub fn empty() bool {
     return slot_n == 0;
 }
 
+pub fn lively() bool {
+    const now = main.nowNs();
+    for (slots[0..slot_n]) |s| if (moves(s, now)) return true;
+    return false;
+}
+
+fn moves(s: *const Slot, now: i128) bool {
+    return part(now, s.born, 620) < 1 or s.gone != 0 or part(now, s.moved, 200) < 1;
+}
+
 pub fn opened() void {
     spot_n = std.math.maxInt(usize);
 }
@@ -420,7 +430,7 @@ fn draw(cc: *notify.Center, s: *Slot, now: i128) void {
     const shut = if (s.gone == 0) 0 else part(now, s.gone, 260);
     const spread = if (s.gone == 0) hud.easeOut(open / 0.45) else 1 - hud.easeOut((shut - 0.55) / 0.45);
     const fall = if (s.gone == 0) hud.easeOut((open - 0.45) / 0.55) else 1 - 0.96 * hud.easeOut(shut / 0.55);
-    if (open < 1 or s.gone != 0 or part(now, s.moved, 200) < 1) dvui.refresh(null, @src(), null);
+    if (moves(s, now)) dvui.refresh(null, @src(), null);
 
     const before = dvui.clipGet();
     defer dvui.clipSet(before);
