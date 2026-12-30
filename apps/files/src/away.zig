@@ -13,7 +13,11 @@ const Wl = struct {
     set_queue: *const fn (*Proxy, ?*anyopaque) callconv(.c) void,
     create_queue: *const fn (*Proxy) callconv(.c) ?*anyopaque,
     queue_destroy: *const fn (*anyopaque) callconv(.c) void,
-    dispatch_queue: *const fn (*Proxy, *anyopaque) callconv(.c) c_int,
+    dispatch_pending: *const fn (*Proxy, *anyopaque) callconv(.c) c_int,
+    prepare_read: *const fn (*Proxy, *anyopaque) callconv(.c) c_int,
+    read_events: *const fn (*Proxy) callconv(.c) c_int,
+    cancel_read: *const fn (*Proxy) callconv(.c) void,
+    get_fd: *const fn (*Proxy) callconv(.c) c_int,
     roundtrip: *const fn (*Proxy) callconv(.c) c_int,
     flush: *const fn (*Proxy) callconv(.c) c_int,
     registry: *const Interface,
@@ -29,10 +33,24 @@ var display: ?*Proxy = null;
 var seat: ?*Proxy = null;
 var manager: ?*Proxy = null;
 var press: u32 = 0;
-var text: []u8 = &.{};
 var wake: *const fn () void = undefined;
-var over = std.atomic.Value(bool).init(true);
-var busy = false;
+var now: ?*Trip = null;
+
+const Trip = struct {
+    gpa: std.mem.Allocator,
+    text: []u8,
+    queue: *anyopaque,
+    source: *Proxy,
+    dropped: std.atomic.Value(bool) = .init(false),
+    over: std.atomic.Value(bool) = .init(false),
+    holders: std.atomic.Value(u8) = .init(2),
+
+    fn letGo(self: *Trip) void {
+        if (self.holders.fetchSub(1, .acq_rel) != 1) return;
+        self.gpa.free(self.text);
+        self.gpa.destroy(self);
+    }
+};
 
 const version = 3;
 const copy = 1;
@@ -49,7 +67,11 @@ fn load() bool {
         .{ "set_queue", "wl_proxy_set_queue" },
         .{ "create_queue", "wl_display_create_queue" },
         .{ "queue_destroy", "wl_event_queue_destroy" },
-        .{ "dispatch_queue", "wl_display_dispatch_queue" },
+        .{ "dispatch_pending", "wl_display_dispatch_queue_pending" },
+        .{ "prepare_read", "wl_display_prepare_read_queue" },
+        .{ "read_events", "wl_display_read_events" },
+        .{ "cancel_read", "wl_display_cancel_read" },
+        .{ "get_fd", "wl_display_get_fd" },
         .{ "roundtrip", "wl_display_roundtrip" },
         .{ "flush", "wl_display_flush" },
         .{ "registry", "wl_registry_interface" },
@@ -90,7 +112,7 @@ fn button(_: ?*anyopaque, _: *Proxy, serial: u32, _: u32, _: u32, state: u32) ca
 
 const registry_events = [_]*const anyopaque{ @ptrCast(&global), @ptrCast(&nothing) };
 const pointer_events = [_]*const anyopaque{ @ptrCast(&nothing), @ptrCast(&nothing), @ptrCast(&nothing), @ptrCast(&button), @ptrCast(&nothing) };
-const source_events = [_]*const anyopaque{ @ptrCast(&nothing), @ptrCast(&send), @ptrCast(&ended), @ptrCast(&nothing), @ptrCast(&ended), @ptrCast(&nothing) };
+const source_events = [_]*const anyopaque{ @ptrCast(&nothing), @ptrCast(&send), @ptrCast(&ended), @ptrCast(&dropped), @ptrCast(&ended), @ptrCast(&nothing) };
 
 pub fn open(on: ?*anyopaque, call_back: *const fn () void) void {
     const d: *Proxy = @ptrCast(on orelse return);
@@ -107,82 +129,176 @@ pub fn open(on: ?*anyopaque, call_back: *const fn () void) void {
     if (manager != null) display = d;
 }
 
-fn send(_: ?*anyopaque, _: *Proxy, _: [*:0]const u8, fd: c_int) callconv(.c) void {
+fn ready(fd: c_int, what: i16, ms: i32) bool {
+    var fds = [1]std.posix.pollfd{.{ .fd = fd, .events = what, .revents = 0 }};
+    const n = std.posix.poll(&fds, ms) catch return false;
+    return n > 0;
+}
+
+fn send(data: ?*anyopaque, _: *Proxy, _: [*:0]const u8, fd: c_int) callconv(.c) void {
+    const trip: *Trip = @ptrCast(@alignCast(data));
     defer _ = std.c.close(fd);
-    var left: []const u8 = text;
+    writeAll(fd, trip.text, 3000);
+}
+
+fn writeAll(fd: c_int, text: []const u8, patience_ms: i32) void {
+    var left = text;
     while (left.len > 0) {
-        const n = std.c.write(fd, left.ptr, left.len);
-        if (n <= 0) return;
-        left = left[@intCast(n)..];
+        if (!ready(fd, std.posix.POLL.OUT, patience_ms)) return;
+        const n = std.c.write(fd, left.ptr, @min(left.len, 4096));
+        if (n > 0) {
+            left = left[@intCast(n)..];
+        } else switch (std.c.errno(n)) {
+            .INTR, .AGAIN => {},
+            else => return,
+        }
     }
 }
 
-fn ended(_: ?*anyopaque, _: *Proxy) callconv(.c) void {
-    over.store(true, .release);
-}
-
-fn follow(d: *Proxy, queue: *anyopaque, source: *Proxy) void {
-    while (!over.load(.acquire)) if (wl.dispatch_queue(d, queue) < 0) break;
-    var none = [_]Arg{.{ .u = 0 }};
-    _ = wl.marshal(source, 1, null, version, destructor, &none);
-    _ = wl.flush(d);
-    wl.queue_destroy(queue);
-    over.store(true, .release);
-    done.store(true, .release);
+fn dropped(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
+    const trip: *Trip = @ptrCast(@alignCast(data));
+    trip.dropped.store(true, .release);
     wake();
 }
 
-var done = std.atomic.Value(bool).init(false);
+fn ended(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
+    const trip: *Trip = @ptrCast(@alignCast(data));
+    trip.over.store(true, .release);
+}
+
+const step_ms = 500;
+const linger = 120;
+
+fn follow(d: *Proxy, trip: *Trip) void {
+    const fd = wl.get_fd(d);
+    var waited: u32 = 0;
+    while (!trip.over.load(.acquire) and waited < linger) {
+        if (wl.prepare_read(d, trip.queue) != 0) {
+            if (wl.dispatch_pending(d, trip.queue) < 0) break;
+            continue;
+        }
+        _ = wl.flush(d);
+        if (ready(fd, std.posix.POLL.IN, step_ms)) {
+            if (wl.read_events(d) < 0) break;
+        } else {
+            wl.cancel_read(d);
+            if (trip.dropped.load(.acquire)) waited += 1;
+        }
+        if (wl.dispatch_pending(d, trip.queue) < 0) break;
+    }
+    forgetSource(trip.source);
+    _ = wl.flush(d);
+    wl.queue_destroy(trip.queue);
+    trip.over.store(true, .release);
+    trip.letGo();
+    wake();
+}
+
+fn forgetSource(source: *Proxy) void {
+    var none = [_]Arg{.{ .u = 0 }};
+    _ = wl.marshal(source, 1, null, version, destructor, &none);
+}
 
 pub fn active() bool {
-    return busy;
+    const trip = now orelse return false;
+    return !trip.dropped.load(.acquire) and !trip.over.load(.acquire);
 }
 
-pub fn finished(gpa: std.mem.Allocator) bool {
-    if (!busy or !done.load(.acquire)) return false;
-    busy = false;
-    gpa.free(text);
-    text = &.{};
+pub fn finished() bool {
+    const trip = now orelse return true;
+    if (!trip.over.load(.acquire)) return false;
+    now = null;
+    trip.letGo();
     return true;
 }
 
-pub fn start(surface: ?*anyopaque, list: []u8) bool {
+pub fn giveUp() void {
+    const trip = now orelse return;
+    now = null;
+    trip.over.store(true, .release);
+    trip.letGo();
+}
+
+pub fn start(gpa: std.mem.Allocator, surface: ?*anyopaque, list: []u8) bool {
     const d = display orelse return false;
     const from = surface orelse return false;
-    if (busy or press == 0) return false;
+    if (press == 0) return false;
+    giveUp();
     const queue = wl.create_queue(d) orelse return false;
-    const m = wl.create_wrapper(manager.?) orelse {
+    const source = makeSource(queue) orelse {
         wl.queue_destroy(queue);
         return false;
     };
-    wl.set_queue(m, queue);
-    var sargs = [_]Arg{.{ .n = 0 }};
-    const made = wl.marshal(m, 0, wl.source, version, 0, &sargs);
-    wl.wrapper_destroy(m);
-    const source = made orelse {
-        wl.queue_destroy(queue);
-        return false;
-    };
-    _ = wl.add_listener(source, &source_events, null);
+    const trip = gpa.create(Trip) catch return refuse(queue, source);
+    trip.* = .{ .gpa = gpa, .text = list, .queue = queue, .source = source };
+    _ = wl.add_listener(source, &source_events, trip);
     call(source, 0, &.{.{ .s = "text/uri-list" }});
     call(source, 2, &.{.{ .u = copy }});
-    over.store(false, .release);
-    done.store(false, .release);
-    const t = std.Thread.spawn(.{}, follow, .{ d, queue, source }) catch {
-        var none = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(source, 1, null, version, destructor, &none);
-        wl.queue_destroy(queue);
-        return false;
-    };
-    t.detach();
-    text = list;
-    busy = true;
     var dargs = [_]Arg{ .{ .n = 0 }, .{ .o = seat } };
-    if (wl.marshal(manager.?, 1, wl.device, version, 0, &dargs)) |device| {
-        call(device, 0, &.{ .{ .o = source }, .{ .o = from }, .{ .o = null }, .{ .u = press } });
+    const device = wl.marshal(manager.?, 1, wl.device, version, 0, &dargs) orelse {
+        gpa.destroy(trip);
+        return refuse(queue, source);
+    };
+    const t = std.Thread.spawn(.{}, follow, .{ d, trip }) catch {
         var none = [_]Arg{.{ .u = 0 }};
         _ = wl.marshal(device, 2, null, version, destructor, &none);
-    } else over.store(true, .release);
+        gpa.destroy(trip);
+        return refuse(queue, source);
+    };
+    t.detach();
+    now = trip;
+    call(device, 0, &.{ .{ .o = source }, .{ .o = from }, .{ .o = null }, .{ .u = press } });
+    var none = [_]Arg{.{ .u = 0 }};
+    _ = wl.marshal(device, 2, null, version, destructor, &none);
     _ = wl.flush(d);
     return true;
+}
+
+fn makeSource(queue: *anyopaque) ?*Proxy {
+    const m = wl.create_wrapper(manager.?) orelse return null;
+    defer wl.wrapper_destroy(m);
+    wl.set_queue(m, queue);
+    var args = [_]Arg{.{ .n = 0 }};
+    return wl.marshal(m, 0, wl.source, version, 0, &args);
+}
+
+fn refuse(queue: *anyopaque, source: *Proxy) bool {
+    forgetSource(source);
+    wl.queue_destroy(queue);
+    return false;
+}
+
+test "a slow reader still gets the whole list" {
+    var ends: [2]c_int = undefined;
+    try std.testing.expectEqual(0, std.c.pipe(&ends));
+    const flags = std.c.fcntl(ends[1], std.c.F.GETFL);
+    _ = std.c.fcntl(ends[1], std.c.F.SETFL, flags | @as(c_int, @bitCast(std.c.O{ .NONBLOCK = true })));
+    const text = try std.testing.allocator.alloc(u8, 300_000);
+    defer std.testing.allocator.free(text);
+    @memset(text, 'a');
+    const t = try std.Thread.spawn(.{}, struct {
+        fn go(fd: c_int, all: []const u8) void {
+            writeAll(fd, all, 3000);
+            _ = std.c.close(fd);
+        }
+    }.go, .{ ends[1], text });
+    var got: usize = 0;
+    var buf: [5000]u8 = undefined;
+    while (true) {
+        const n = std.c.read(ends[0], &buf, buf.len);
+        if (n <= 0) break;
+        got += @intCast(n);
+    }
+    t.join();
+    _ = std.c.close(ends[0]);
+    try std.testing.expectEqual(text.len, got);
+}
+
+test "a reader that never reads does not hold us" {
+    var ends: [2]c_int = undefined;
+    try std.testing.expectEqual(0, std.c.pipe(&ends));
+    const text = try std.testing.allocator.alloc(u8, 300_000);
+    defer std.testing.allocator.free(text);
+    writeAll(ends[1], text, 20);
+    for (ends) |fd| _ = std.c.close(fd);
 }

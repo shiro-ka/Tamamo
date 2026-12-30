@@ -2519,12 +2519,23 @@ fn wakeUp() void {
     if (app_win) |win| dvui.refresh(win, @src(), null);
 }
 
+fn ownDrop(gpa: std.mem.Allocator) bool {
+    const l = drag_load orelse return false;
+    if (l.names.len != ext_paths.items.len) return false;
+    for (l.names, ext_paths.items) |name, path| {
+        const full = std.fs.path.join(gpa, &.{ l.dir, name }) catch return false;
+        defer gpa.free(full);
+        if (!std.mem.eql(u8, full, path)) return false;
+    }
+    return true;
+}
+
 fn sendOut(gpa: std.mem.Allocator) bool {
     const l = drag_load orelse return false;
     const data = clip.Data.make(gpa, l.dir, @ptrCast(l.names), false) catch return false;
     gpa.free(data.marked);
     gpa.free(data.plain);
-    if (away.start(wayland(sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER), data.list)) return true;
+    if (away.start(gpa, wayland(sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER), data.list)) return true;
     gpa.free(data.list);
     return false;
 }
@@ -3382,7 +3393,9 @@ fn frame() !dvui.App.Result {
             var drop_now: ?dvui.Point.Physical = null;
             var drop_copy = false;
             for (dvui.events()) |e| switch (e.evt) {
-                .mouse => |me| if (drag_press) |dp| {
+                .mouse => |me| if (me.action == .press and away.active()) {
+                    away.giveUp();
+                } else if (drag_press) |dp| {
                     if (me.action == .release and me.button == .left) {
                         if (drag_active) {
                             drop_now = me.p;
@@ -3449,15 +3462,15 @@ fn frame() !dvui.App.Result {
                 if (drop_dest) |d| putLoad(gpa, d, !drop_copy) catch |err| showError(err);
             }
             if (ext_now != null) {
-                if (drop_dest) |d| (if (away.active()) putLoad(gpa, d, !ext_copy) else dropExternal(gpa, d, ext_shift)) catch |err| showError(err);
+                if (drop_dest) |d| (if (ownDrop(gpa)) putLoad(gpa, d, !ext_copy) else dropExternal(gpa, d, ext_shift)) catch |err| showError(err);
                 freeExtPaths(gpa);
                 ext_drop_at = null;
             }
             if (drop_p == null) drop_hint = null;
             if (!std.meta.eql(drop_hint, last_hint)) dvui.refresh(null, @src(), null);
-            if (ext_drop_at == null) _ = away.finished(gpa);
-            if (!drag_active and !away.active()) {
-                drag_src = null;
+            const landed = ext_drop_at != null or !away.finished();
+            if (!drag_active and !away.active()) drag_src = null;
+            if (!drag_active and !landed) {
                 dropLoad(gpa);
             }
         }
