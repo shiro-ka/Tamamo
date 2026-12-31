@@ -200,6 +200,7 @@ const Window = struct {
     hint: river.WindowV1.DecorationHint = .no_preference,
     told_own: ?bool = null,
     fresh: bool = true,
+    ready: enum { waiting, sized, yes } = .waiting,
     born: i128 = 0,
     closed: bool = false,
     want_close: bool = false,
@@ -826,12 +827,19 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
     switch (event) {
         .closed => w.closed = true,
         .dimensions_hint => |d| {
-            w.fixed = d.max_width > 0 and d.max_width == d.min_width and d.max_height > 0 and d.max_height == d.min_height;
+            const fixed = d.max_width > 0 and d.max_width == d.min_width and d.max_height > 0 and d.max_height == d.min_height;
+            const late = fixed and !w.fixed and !w.fresh and w.isTiled() and nowNs() - w.born < std.time.ns_per_s;
+            w.fixed = fixed;
+            if (late) lift(w);
             w.min = .{ d.min_width, d.min_height };
         },
         .dimensions => |d| {
             w.w = d.width;
             w.h = d.height;
+            if (w.ready == .waiting) {
+                w.ready = .sized;
+                manager.?.manageDirty();
+            }
             const p = w.proposed orelse [2]i32{ 0, 0 };
             w.resized = p[0] != d.width or p[1] != d.height;
         },
@@ -862,7 +870,10 @@ fn onWindow(_: *river.WindowV1, event: river.WindowV1.Event, w: *Window) void {
 fn adopt(w: *Window, parent: ?*river.WindowV1) void {
     const late = !w.fresh and w.parent == null and parent != null and w.isTiled();
     w.parent = parent;
-    if (!late) return;
+    if (late) lift(w);
+}
+
+fn lift(w: *Window) void {
     w.floating = true;
     w.w = 0;
     w.h = 0;
@@ -2666,6 +2677,8 @@ fn manage() !void {
         const home = if (windowOf(w.parent)) |p| p.space else if (current) |c| c.space() else &limbo;
         try openIn(home, w);
         for (seats.items) |s| s.refocus = true;
+    } else if (w.ready == .sized) {
+        w.ready = .yes;
     };
     for (seats.items) |s| {
         if (s.xkb) |x| if (s.watching != (mode == .switching)) {
@@ -2812,6 +2825,9 @@ fn arrange(o: *Output) void {
     };
     if (s.top()) |t| s.tiles.activate(t);
     s.tiles.layout(a.inset(gap), gap);
+    const coming = for (s.stack.items) |w| {
+        if (w.ready != .yes and w.isTiled()) break true;
+    } else false;
     for (s.stack.items) |w| {
         if (w.minimized) continue;
         const tiled = s.tiles.find(w);
@@ -2850,6 +2866,7 @@ fn arrange(o: *Output) void {
             const r = w.inside(a, 0);
             propose(w, r.w, r.h);
         } else if (tiled) |n| {
+            if (coming and w.ready == .yes and w.proposed != null) continue;
             w.rect = n.rect;
             if (n.kind.leaf.tabs) {
                 w.rect.y += tab_bar;
@@ -2948,6 +2965,7 @@ fn held(w: *const Window) bool {
 
 fn show(o: *Output, w: *Window) void {
     if (w.w == 0 or w.h == 0) return;
+    if (w.ready != .yes) return w.obj.hide();
     if (!w.isTiled() and !w.maximized and !w.fullscreen and !held(w) and (!w.float_known or w.resized)) {
         w.resized = false;
         const a = o.area();
