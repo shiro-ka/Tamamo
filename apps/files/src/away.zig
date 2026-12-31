@@ -19,6 +19,7 @@ const Wl = struct {
     cancel_read: *const fn (*Proxy) callconv(.c) void,
     get_fd: *const fn (*Proxy) callconv(.c) c_int,
     roundtrip: *const fn (*Proxy) callconv(.c) c_int,
+    roundtrip_queue: *const fn (*Proxy, *anyopaque) callconv(.c) c_int,
     flush: *const fn (*Proxy) callconv(.c) c_int,
     registry: *const Interface,
     seat: *const Interface,
@@ -73,6 +74,7 @@ fn load() bool {
         .{ "cancel_read", "wl_display_cancel_read" },
         .{ "get_fd", "wl_display_get_fd" },
         .{ "roundtrip", "wl_display_roundtrip" },
+        .{ "roundtrip_queue", "wl_display_roundtrip_queue" },
         .{ "flush", "wl_display_flush" },
         .{ "registry", "wl_registry_interface" },
         .{ "seat", "wl_seat_interface" },
@@ -113,6 +115,17 @@ fn button(_: ?*anyopaque, _: *Proxy, serial: u32, _: u32, _: u32, state: u32) ca
 const registry_events = [_]*const anyopaque{ @ptrCast(&global), @ptrCast(&nothing) };
 const pointer_events = [_]*const anyopaque{ @ptrCast(&nothing), @ptrCast(&nothing), @ptrCast(&nothing), @ptrCast(&button), @ptrCast(&nothing) };
 const source_events = [_]*const anyopaque{ @ptrCast(&nothing), @ptrCast(&send), @ptrCast(&ended), @ptrCast(&dropped), @ptrCast(&ended), @ptrCast(&nothing) };
+
+const device_events = [_]*const anyopaque{ @ptrCast(&offered), @ptrCast(&nothing), @ptrCast(&nothing), @ptrCast(&nothing), @ptrCast(&nothing), @ptrCast(&nothing) };
+
+const Offers = struct { all: [8]*Proxy = undefined, n: usize = 0 };
+
+fn offered(data: ?*anyopaque, _: *Proxy, offer: *Proxy) callconv(.c) void {
+    const got: *Offers = @ptrCast(@alignCast(data));
+    if (got.n == got.all.len) return;
+    got.all[got.n] = offer;
+    got.n += 1;
+}
 
 pub fn open(on: ?*anyopaque, call_back: *const fn () void) void {
     const d: *Proxy = @ptrCast(on orelse return);
@@ -186,17 +199,12 @@ fn follow(d: *Proxy, trip: *Trip) void {
         }
         if (wl.dispatch_pending(d, trip.queue) < 0) break;
     }
-    forgetSource(trip.source);
+    end(trip.source, 1);
     _ = wl.flush(d);
     wl.queue_destroy(trip.queue);
     trip.over.store(true, .release);
     trip.letGo();
     wake();
-}
-
-fn forgetSource(source: *Proxy) void {
-    var none = [_]Arg{.{ .u = 0 }};
-    _ = wl.marshal(source, 1, null, version, destructor, &none);
 }
 
 pub fn active() bool {
@@ -225,45 +233,50 @@ pub fn start(gpa: std.mem.Allocator, surface: ?*anyopaque, list: []u8) bool {
     if (press == 0) return false;
     giveUp();
     const queue = wl.create_queue(d) orelse return false;
-    const source = makeSource(queue) orelse {
+    const m = wl.create_wrapper(manager.?) orelse {
         wl.queue_destroy(queue);
         return false;
     };
-    const trip = gpa.create(Trip) catch return refuse(queue, source);
-    trip.* = .{ .gpa = gpa, .text = list, .queue = queue, .source = source };
-    _ = wl.add_listener(source, &source_events, trip);
-    call(source, 0, &.{.{ .s = "text/uri-list" }});
-    call(source, 2, &.{.{ .u = copy }});
+    wl.set_queue(m, queue);
+    defer wl.wrapper_destroy(m);
+    var sargs = [_]Arg{.{ .n = 0 }};
+    const source = wl.marshal(m, 0, wl.source, version, 0, &sargs) orelse {
+        wl.queue_destroy(queue);
+        return false;
+    };
     var dargs = [_]Arg{ .{ .n = 0 }, .{ .o = seat } };
-    const device = wl.marshal(manager.?, 1, wl.device, version, 0, &dargs) orelse {
-        gpa.destroy(trip);
+    const device = wl.marshal(m, 1, wl.device, version, 0, &dargs) orelse return refuse(queue, source);
+    var offers: Offers = .{};
+    _ = wl.add_listener(device, &device_events, &offers);
+    const met = wl.roundtrip_queue(d, queue) >= 0;
+    defer _ = wl.flush(d);
+    const trip = if (met) gpa.create(Trip) catch null else null;
+    if (trip) |t| {
+        t.* = .{ .gpa = gpa, .text = list, .queue = queue, .source = source };
+        _ = wl.add_listener(source, &source_events, t);
+        call(source, 0, &.{.{ .s = "text/uri-list" }});
+        call(source, 2, &.{.{ .u = copy }});
+        call(device, 0, &.{ .{ .o = source }, .{ .o = from }, .{ .o = null }, .{ .u = press } });
+    }
+    end(device, 2);
+    for (offers.all[0..offers.n]) |x| end(x, 2);
+    const t = trip orelse return refuse(queue, source);
+    const thread = std.Thread.spawn(.{}, follow, .{ d, t }) catch {
+        gpa.destroy(t);
         return refuse(queue, source);
     };
-    const t = std.Thread.spawn(.{}, follow, .{ d, trip }) catch {
-        var none = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(device, 2, null, version, destructor, &none);
-        gpa.destroy(trip);
-        return refuse(queue, source);
-    };
-    t.detach();
-    now = trip;
-    call(device, 0, &.{ .{ .o = source }, .{ .o = from }, .{ .o = null }, .{ .u = press } });
-    var none = [_]Arg{.{ .u = 0 }};
-    _ = wl.marshal(device, 2, null, version, destructor, &none);
-    _ = wl.flush(d);
+    thread.detach();
+    now = t;
     return true;
 }
 
-fn makeSource(queue: *anyopaque) ?*Proxy {
-    const m = wl.create_wrapper(manager.?) orelse return null;
-    defer wl.wrapper_destroy(m);
-    wl.set_queue(m, queue);
-    var args = [_]Arg{.{ .n = 0 }};
-    return wl.marshal(m, 0, wl.source, version, 0, &args);
+fn end(p: *Proxy, op: u32) void {
+    var none = [_]Arg{.{ .u = 0 }};
+    _ = wl.marshal(p, op, null, version, destructor, &none);
 }
 
 fn refuse(queue: *anyopaque, source: *Proxy) bool {
-    forgetSource(source);
+    end(source, 1);
     wl.queue_destroy(queue);
     return false;
 }

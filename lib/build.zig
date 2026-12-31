@@ -88,6 +88,7 @@ pub const Kit = struct {
         const dep = kit.here.dependency("dvui", .{ .target = kit.target, .optimize = kit.optimize, .backend = .sdl3 });
         const mod = dep.module("dvui_sdl3");
         const tool = b.addExecutable(.{ .name = "patch-dvui", .root_module = b.createModule(.{ .root_source_file = kit.here.path("dvui/patch.zig"), .target = b.graph.host, .optimize = .debug }) });
+        kit.patchSdl(sdlOf(mod) orelse @panic("SDL3"), tool);
         const files = b.addWriteFiles();
         const changed = [_][]const u8{ "Font.zig", "FontCache.zig", "render.zig", "Window.zig", "dvui.zig", "Rect.zig", "widgets/TextEntryWidget.zig", "widgets/TextLayoutWidget.zig" };
         _ = files.addCopyDirectory(dep.path("src"), "src", .{ .exclude_extensions = &changed });
@@ -100,5 +101,32 @@ pub const Kit = struct {
         for ([_][]const u8{ "outside.zig", "clusters.zig", "covers.zig" }) |name| _ = files.addCopyFile(kit.here.path(b.fmt("dvui/{s}", .{name})), b.fmt("src/{s}", .{name}));
         mod.root_source_file = files.getDirectory().path(b, "src/dvui.zig");
         return mod;
+    }
+
+    fn sdlOf(mod: *Module) ?*Module {
+        for (mod.import_table.values()) |m| for (m.link_objects.items) |o| {
+            if (o == .other_step and std.mem.eql(u8, o.other_step.name, "SDL3")) return o.other_step.root_module;
+        };
+        return null;
+    }
+
+    fn patchSdl(kit: *Kit, sdl: *Module, tool: *std.Build.Step.Compile) void {
+        const name = "video/wayland/SDL_waylandevents.c";
+        for (sdl.link_objects.items) |o| {
+            if (o != .c_source_files) continue;
+            const list = o.c_source_files;
+            for (list.files, 0..) |file, i| {
+                if (!std.mem.eql(u8, file, name)) continue;
+                const run = kit.b.addRunArtifact(tool);
+                run.addArg(name);
+                run.addFileArg(list.root.path(kit.b, name));
+                const ours = run.addOutputFileArg(std.fs.path.basename(name));
+                list.files = std.mem.concat(kit.b.allocator, []const u8, &.{ list.files[0..i], list.files[i + 1 ..] }) catch @panic("OOM");
+                sdl.addIncludePath(list.root.path(kit.b, std.fs.path.dirname(name).?));
+                sdl.addCSourceFile(.{ .file = ours, .flags = list.flags });
+                return;
+            }
+        }
+        @panic(name);
     }
 };
