@@ -4,16 +4,6 @@ const Change = struct { file: []const u8, old: []const u8, new: []const u8 };
 
 const changes = [_]Change{
     .{
-        .file = "video/wayland/SDL_waylandevents.c",
-        .old = "FILE_PORTAL_MIME, &length, false);",
-        .new = "FILE_PORTAL_MIME, &length, true);",
-    },
-    .{
-        .file = "video/wayland/SDL_waylandevents.c",
-        .old = "data_device->mime_type, &length, false);",
-        .new = "data_device->mime_type, &length, true);",
-    },
-    .{
         .file = "dvui.zig",
         .old = "pub fn clipGet() Rect.Physical {\n",
         .new = "pub const covers = @import(\"covers.zig\");\n\npub fn clipGet() Rect.Physical {\n",
@@ -207,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
         if (!std.mem.eql(u8, change.file, name)) continue;
         const n = std.mem.count(u8, text, change.old);
         if (n != 1) {
-            std.debug.print("{s}: 変える場所が {d} か所あります。dvui と SDL のバージョンが変わっていないか見てください:\n{s}\n", .{ name, n, change.old });
+            std.debug.print("{s}: 変える場所が {d} か所あります。dvui のバージョンが変わっていないか見てください:\n{s}\n", .{ name, n, change.old });
             return error.Changed;
         }
         text = try std.mem.replaceOwned(u8, arena, text, change.old, change.new);
