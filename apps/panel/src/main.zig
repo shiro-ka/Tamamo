@@ -363,7 +363,7 @@ const Group = struct {
     }
 
     fn activeIndex(self: *const Group) ?usize {
-        for (self.wins[0..self.n], 0..) |w, i| if (w.active()) return i;
+        for (self.wins[0..self.n], 0..) |w, i| if (w.focused) return i;
         return null;
     }
 
@@ -594,7 +594,6 @@ fn syncOrder() void {
     const own = n;
     for (windows.list.items) |w| {
         if (n == keep.len) break;
-        if (w.skipTaskbar()) continue;
         const id = w.appIdText();
         const has = for (pinned) |p| {
             if (matcher.matches(p, id)) break true;
@@ -618,7 +617,7 @@ fn buildGroups(wins: *layer.Windows, bi: usize, out: []Group) []Group {
         n += 1;
     }
     for (wins.list.items) |w| {
-        if (w.skipTaskbar() or !w.onDesktop(wins.current) or barOf(w) != bi) continue;
+        if (!w.here or barOf(w) != bi) continue;
         const app_id = w.appIdText();
         const found = for (out[0..n]) |*g| {
             if (g.pin) |p| {
@@ -642,7 +641,7 @@ fn buildGroups(wins: *layer.Windows, bi: usize, out: []Group) []Group {
 }
 
 fn iconOf(w: *const layer.Window) ?icons.Icon {
-    if (finder.find(w.iconNameText(), w.appIdText())) |ic| return ic;
+    if (finder.find("", w.appIdText())) |ic| return ic;
     const p = matcher.lookup(w.appIdText()) orelse return null;
     return finder.find(p.icon, p.id);
 }
@@ -1959,8 +1958,8 @@ fn saveWidgets() void {
     desktop.save(arena.allocator(), io, all) catch warn("タイマーの場所を保存できませんでした", "ディスクの空きを確かめてください");
 }
 
-fn syncTimer(shell: *layer.Shell, wins: *const layer.Windows) void {
-    if (!timer.set.on or wins.remote == null) {
+fn syncTimer(shell: *layer.Shell) void {
+    if (!timer.set.on) {
         if (timer_win) |p| p.destroy(gpa);
         timer_win = null;
         return;
@@ -2352,11 +2351,11 @@ pub fn choosePower(wins: *layer.Windows, i: usize) bool {
         power_armed = i;
         return true;
     }
-    if (wins.remote != null and it.armed != null and !wins.online) {
+    if (it.armed != null and !wins.online) {
         warn("ウィンドウの一覧を読めないので、始められませんでした", "少し待ってから、もう一度選んでください");
         return false;
     }
-    if (wins.remote != null and it.armed != null and wins.list.items.len > 0) {
+    if (it.armed != null and wins.list.items.len > 0) {
         for (wins.list.items) |w| w.close();
         quitting = .{ .item = i, .since = nowNs() };
         return false;
@@ -2378,7 +2377,7 @@ fn reap(child: std.process.Child) void {
 fn finishQuit(wins: *layer.Windows, i: usize) void {
     const it = power_items[i];
     quitting = null;
-    if (wins.remote != null and std.mem.eql(u8, it.verb, "logout")) return wins.send(.logout);
+    if (std.mem.eql(u8, it.verb, "logout")) return wins.send(.logout);
     var buf: [64]u8 = undefined;
     const exec = std.fmt.bufPrint(&buf, "/usr/libexec/tamamo-key {s}", .{it.verb}) catch return;
     pins.launch(io, .{ .id = "tamamo-key", .path = "", .exec = exec });
@@ -2386,7 +2385,7 @@ fn finishQuit(wins: *layer.Windows, i: usize) void {
 
 fn stepQuit(wins: *layer.Windows) ?i128 {
     const q = &(quitting orelse return null);
-    if (wins.remote != null and !wins.online) {
+    if (!wins.online) {
         quitting = null;
         warn("途中でやめました", "開いているアプリが残っているか分からなくなりました。もう一度選んでください");
         return null;
@@ -2480,7 +2479,7 @@ fn setPinned(d: pins.Pin, pin_it: bool) void {
     gpa.free(pinned);
     pinned = slice;
     for (windows.list.items) |w| {
-        if (w.skipTaskbar() or w.appIdText().len == 0 or !matcher.matches(d, w.appIdText())) continue;
+        if (w.appIdText().len == 0 or !matcher.matches(d, w.appIdText())) continue;
         if (pin_it) order.rename(w.appIdText(), d.id) else order.rename(d.id, w.appIdText());
         break;
     }
@@ -2844,19 +2843,17 @@ pub fn main(init: std.process.Init) !void {
     set = loaded.?.settings;
     pinned = pins.load(gpa, init.io, home, set.pins);
     loadWidgets();
-    if (wins.remote != null) {
-        password.lockMemory();
-        agent = polkit.Agent.start(gpa, &wakeLoop);
-    }
-    if (wins.remote != null) clips = clip.Clips.start(gpa, @max(1, clip_set.max_items), &wakeLoop);
+    password.lockMemory();
+    agent = polkit.Agent.start(gpa, &wakeLoop);
+    clips = clip.Clips.start(gpa, @max(1, clip_set.max_items), &wakeLoop);
     if (clips) |k| {
         k.on.store(clip_set.on, .release);
         k.refill.store(clip_set.keep_after_close, .release);
     }
     watcher = config.watch(gpa, init.io, &wakeLoop);
     matcher = .{ .gpa = gpa, .io = init.io, .home = home };
-    previews = preview.Previews.start(gpa, init.io, wins.remote != null, &wakeLoop);
-    if (wins.remote != null) center = notify.Center.start(gpa, init.io, &wakeLoop);
+    previews = preview.Previews.start(gpa, init.io, &wakeLoop);
+    center = notify.Center.start(gpa, init.io, &wakeLoop);
     loadWidgets();
     tray = tray_mod.Tray.start(gpa, init.io, &wakeLoop);
 
@@ -2870,7 +2867,7 @@ pub fn main(init: std.process.Init) !void {
             createBars(&shell);
             if (bar_n > 0) {
                 syncTabs(&shell, &wins);
-                syncTimer(&shell, &wins);
+                syncTimer(&shell);
             }
             rebuild = false;
             interrupted = false;
@@ -3133,7 +3130,7 @@ pub fn main(init: std.process.Init) !void {
         if (clips) |k| if (k.takePlaced() and clip_set.paste_on_pick) wins.send(.paste);
         syncTabs(&shell, &wins);
         const had_timer = timer_win != null;
-        syncTimer(&shell, &wins);
+        syncTimer(&shell);
         if (had_timer != (timer_win != null)) wins.changed = true;
         if (tab_n != had) wins.changed = true;
         const changed = wins.changed;

@@ -1210,18 +1210,16 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
     for (walls.slice()) |*wall| {
         const r = wall.rect;
         var region = visible.Region.init(r);
-        if (!wins.show_desktop) {
-            for (wins.list.items) |w| {
-                if (w.minimized or w.w == 0 or w.helper() or !w.onDesktop(wins.current) or !covers(w, .solid)) continue;
-                region.subtract(.{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) });
-            }
+        for (wins.list.items) |w| {
+            if (w.minimized or w.w == 0 or !w.here or !covers(w, .solid)) continue;
+            region.subtract(.{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) });
         }
         const area = if (region.overflow) r.area() else region.area();
         var open = region;
-        if (!wins.show_desktop) for (wins.list.items) |w| {
-            if (w.minimized or w.w == 0 or !covers(w, .thin) or !w.onDesktop(wins.current)) continue;
+        for (wins.list.items) |w| {
+            if (w.minimized or w.w == 0 or !w.here or !covers(w, .thin)) continue;
             open.subtract(.{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) });
-        };
+        }
         bare += if (open.overflow) r.area() else open.area();
         total += r.area();
         seen += area;
@@ -1240,7 +1238,7 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
     }
     wins.changed = false;
     if (std.c.getenv("TANK_DEBUG") != null) {
-        for (wins.list.items) |w| std.debug.print("ウィンドウ {d},{d} {d}x{d} 状態 0x{x} {s} 今のデスクトップ {}\n", .{ w.x, w.y, w.w, w.h, w.flags, std.mem.sliceTo(&w.app_id, 0), w.onDesktop(wins.current) });
+        for (wins.list.items) |w| std.debug.print("ウィンドウ {d},{d} {d}x{d} 選択中 {} {s} 今のデスクトップ {}\n", .{ w.x, w.y, w.w, w.h, w.focused, std.mem.sliceTo(&w.app_id, 0), w.here });
     }
     paused.* = seen == 0;
     behind = bare * 8 < total;

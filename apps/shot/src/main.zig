@@ -112,7 +112,7 @@ fn readWindows(wins: *layer.Windows) void {
 }
 
 fn printFocused(wins: *layer.Windows) !u8 {
-    for (wins.list.items) |w| if (w.active() and w.here and !w.minimized) {
+    for (wins.list.items) |w| if (w.focused and w.here and !w.minimized) {
         var buf: [80]u8 = undefined;
         const text = try std.fmt.bufPrint(&buf, "{d},{d} {d}x{d}\n", .{ w.x, w.y, w.w, w.h });
         _ = linux.write(1, text.ptr, text.len);

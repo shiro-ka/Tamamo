@@ -295,7 +295,7 @@ fn askShots(wins: *layer.Windows) void {
     var targets: [preview.max]preview.Target = undefined;
     shot_n = 0;
     for ([_]bool{ true, false }) |focused| for (wins.list.items) |w| {
-        if (shot_n == preview.max or w.skipTaskbar() or w.active() != focused) continue;
+        if (shot_n == preview.max or w.focused != focused) continue;
         targets[shot_n] = .{ .w = shot_w * 2, .h = shot_h * 2 };
         const u = w.uuidText();
         @memcpy(targets[shot_n].uuid[0..u.len], u);
@@ -1041,7 +1041,7 @@ fn windowsRow(l: Layout, wins: *layer.Windows) void {
         } else if (now_ns - asked_at < give_up) {
             dvui.timer(dvui.parentGet().data().id.update("shots"), @intCast(@divTrunc(asked_at + give_up - now_ns, 1000) + 1));
         } else if (main.matcher.lookup(w.appIdText())) |pin| drawIcon(l, pin.id, .{ .x = r.x + r.w / 2 - 16, .y = r.y + r.h / 2 - 16, .w = 32, .h = 32 });
-        const now = w.active();
+        const now = w.focused;
         const on = same(sel, .{ .win = i });
         const edge: Color = if (on) hud.plate else if (now) hud.accent else Color{ .r = 255, .g = 255, .b = 255, .a = 56 };
         p.stroke(round, .{ .thickness = (if (on or now) @as(f32, 2) else 1) * l.rs.s, .color = .{ .color = edge } });

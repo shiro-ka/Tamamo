@@ -359,10 +359,6 @@ pub const Shell = struct {
     registry: *Proxy,
     shell: ?*Proxy = null,
     shell_version: u32 = 0,
-    wm_name: ?u32 = null,
-    wm_version: u32 = 0,
-    vd_name: ?u32 = null,
-    vd_version: u32 = 0,
     river: bool = false,
     compositor: ?*Proxy = null,
     fades: ?*Proxy = null,
@@ -378,16 +374,6 @@ pub const Shell = struct {
         if (std.mem.orderZ(u8, iface, fade_interface.name) == .eq) {
             var args = [_]Arg{ .{ .u = name }, .{ .s = fade_interface.name }, .{ .u = 1 }, .{ .n = 0 } };
             self.fades = wl.marshal(registry, 0, &fade_interface, 1, 0, &args);
-            return;
-        }
-        if (std.mem.orderZ(u8, iface, desktop_management_interface.name) == .eq) {
-            self.vd_name = name;
-            self.vd_version = version;
-            return;
-        }
-        if (std.mem.orderZ(u8, iface, window_management_interface.name) == .eq) {
-            self.wm_name = name;
-            self.wm_version = version;
             return;
         }
         if (std.mem.orderZ(u8, iface, "river_window_manager_v1") == .eq) self.river = true;
@@ -569,67 +555,10 @@ pub const Surface = struct {
     }
 };
 
-const window_interface: Interface = .{
-    .name = "org_kde_plasma_window",
-    .version = 16,
-    .method_count = 8,
-    .methods = &[_]Message{
-        .{ .name = "set_state", .signature = "uu", .types = &none },
-        .{ .name = "set_virtual_desktop", .signature = "u", .types = &none },
-        .{ .name = "set_minimized_geometry", .signature = "ouuuu", .types = &none },
-        .{ .name = "unset_minimized_geometry", .signature = "o", .types = &none },
-        .{ .name = "close", .signature = "", .types = &none },
-        .{ .name = "request_move", .signature = "3", .types = &none },
-        .{ .name = "request_resize", .signature = "3", .types = &none },
-        .{ .name = "destroy", .signature = "4", .types = &none },
-    },
-    .event_count = 17,
-    .events = &[_]Message{
-        .{ .name = "title_changed", .signature = "s", .types = &none },
-        .{ .name = "app_id_changed", .signature = "s", .types = &none },
-        .{ .name = "state_changed", .signature = "u", .types = &none },
-        .{ .name = "virtual_desktop_changed", .signature = "i", .types = &none },
-        .{ .name = "themed_icon_name_changed", .signature = "s", .types = &none },
-        .{ .name = "unmapped", .signature = "", .types = &none },
-        .{ .name = "initial_state", .signature = "4", .types = &none },
-        .{ .name = "parent_window", .signature = "5?o", .types = &none },
-        .{ .name = "geometry", .signature = "6iiuu", .types = &none },
-        .{ .name = "icon_changed", .signature = "7", .types = &none },
-        .{ .name = "pid_changed", .signature = "8u", .types = &none },
-        .{ .name = "virtual_desktop_entered", .signature = "8s", .types = &none },
-        .{ .name = "virtual_desktop_left", .signature = "8s", .types = &none },
-        .{ .name = "application_menu", .signature = "10ss", .types = &none },
-        .{ .name = "activity_entered", .signature = "14s", .types = &none },
-        .{ .name = "activity_left", .signature = "14s", .types = &none },
-        .{ .name = "resource_name_changed", .signature = "16s", .types = &none },
-    },
-};
-
-const window_management_interface: Interface = .{
-    .name = "org_kde_plasma_window_management",
-    .version = 16,
-    .method_count = 3,
-    .methods = &[_]Message{
-        .{ .name = "show_desktop", .signature = "u", .types = &none },
-        .{ .name = "get_window", .signature = "nu", .types = &[_]?*const Interface{ &window_interface, null, null, null, null } },
-        .{ .name = "get_window_by_uuid", .signature = "12ns", .types = &[_]?*const Interface{ &window_interface, null, null, null, null } },
-    },
-    .event_count = 5,
-    .events = &[_]Message{
-        .{ .name = "show_desktop_changed", .signature = "u", .types = &none },
-        .{ .name = "window", .signature = "u", .types = &none },
-        .{ .name = "stacking_order_changed", .signature = "11a", .types = &none },
-        .{ .name = "stacking_order_uuid_changed", .signature = "12s", .types = &none },
-        .{ .name = "window_with_uuid", .signature = "13us", .types = &none },
-    },
-};
-
-fn ignore(_: ?*anyopaque, _: *Proxy) callconv(.c) void {}
-
 pub const Window = struct {
     owner: *Windows,
-    proxy: ?*Proxy,
-    id: u32 = 0,
+    id: u32,
+    focused: bool = false,
     here: bool = true,
     seen: bool = false,
     x: i32 = 0,
@@ -637,54 +566,9 @@ pub const Window = struct {
     w: u32 = 0,
     h: u32 = 0,
     minimized: bool = false,
-    flags: u32 = 0,
     app_id: [64:0]u8 = @splat(0),
     title: [160:0]u8 = @splat(0),
     uuid: [48:0]u8 = @splat(0),
-    icon_name: [96:0]u8 = @splat(0),
-    desktops: [max_desktops]DesktopId = undefined,
-    desktop_n: usize = 0,
-
-    pub fn onDesktop(self: *const Window, current: ?DesktopId) bool {
-        if (self.proxy == null) return self.here;
-        const cur = current orelse return true;
-        if (self.flags & 0x40 != 0) return true;
-        for (self.desktops[0..self.desktop_n]) |d| {
-            if (d.eql(cur)) return true;
-        }
-        return false;
-    }
-
-    fn desktopEntered(data: ?*anyopaque, _: *Proxy, id: [*:0]const u8) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        const d = DesktopId.from(id);
-        for (self.desktops[0..self.desktop_n]) |e| if (e.eql(d)) return;
-        if (self.desktop_n == max_desktops) return;
-        self.desktops[self.desktop_n] = d;
-        self.desktop_n += 1;
-        self.owner.notify();
-    }
-
-    fn desktopLeft(data: ?*anyopaque, _: *Proxy, id: [*:0]const u8) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        const d = DesktopId.from(id);
-        for (self.desktops[0..self.desktop_n], 0..) |e, i| {
-            if (e.eql(d)) {
-                self.desktops[i] = self.desktops[self.desktop_n - 1];
-                self.desktop_n -= 1;
-                break;
-            }
-        }
-        self.owner.notify();
-    }
-
-    pub fn active(self: *const Window) bool {
-        return self.flags & 0x1 != 0;
-    }
-
-    pub fn skipTaskbar(self: *const Window) bool {
-        return self.flags & 0x1000 != 0;
-    }
 
     pub fn titleText(self: *const Window) []const u8 {
         return std.mem.sliceTo(&self.title, 0);
@@ -698,101 +582,27 @@ pub const Window = struct {
         return std.mem.sliceTo(&self.app_id, 0);
     }
 
-    pub fn iconNameText(self: *const Window) []const u8 {
-        return std.mem.sliceTo(&self.icon_name, 0);
-    }
-
-    fn iconNameChanged(data: ?*anyopaque, _: *Proxy, text: [*:0]const u8) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        copyText(&self.icon_name, text);
-        self.owner.notify();
-    }
-
-    fn setState(self: *Window, mask: u32, state: u32) void {
-        var args = [_]Arg{ .{ .u = mask }, .{ .u = state } };
-        _ = wl.marshal(self.proxy.?, 0, null, self.owner.version, 0, &args);
-    }
-
     pub fn activate(self: *Window) void {
-        if (self.proxy == null) return self.owner.send(.{ .activate = self.id });
-        self.setState(0x1 | 0x2, 0x1);
+        self.owner.send(.{ .activate = self.id });
     }
 
     pub fn drag(self: *Window) void {
-        if (self.proxy == null) self.owner.send(.{ .drag = self.id });
+        self.owner.send(.{ .drag = self.id });
     }
 
     pub fn minimize(self: *Window) void {
-        if (self.proxy == null) return self.owner.send(.{ .minimize = self.id });
-        self.setState(0x2, 0x2);
+        self.owner.send(.{ .minimize = self.id });
     }
 
     pub fn close(self: *Window) void {
-        const proxy = self.proxy orelse return self.owner.send(.{ .close = self.id });
-        var args = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(proxy, 4, null, self.owner.version, 0, &args);
+        self.owner.send(.{ .close = self.id });
     }
-
-    fn titleChanged(data: ?*anyopaque, _: *Proxy, text: [*:0]const u8) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        copyText(&self.title, text);
-        self.owner.notify();
-    }
-
-    pub fn helper(self: *const Window) bool {
-        return self.flags & 0x1000 != 0 and self.flags & 0x40000 != 0;
-    }
-
-    fn appId(data: ?*anyopaque, _: *Proxy, id: [*:0]const u8) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        copyText(&self.app_id, id);
-        self.owner.notify();
-    }
-
-    fn stateChanged(data: ?*anyopaque, _: *Proxy, flags: u32) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        self.minimized = flags & 0x2 != 0;
-        self.flags = flags;
-        self.owner.notify();
-    }
-
-    fn geometry(data: ?*anyopaque, _: *Proxy, x: i32, y: i32, w: u32, h: u32) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        self.x = x;
-        self.y = y;
-        self.w = w;
-        self.h = h;
-        self.owner.notify();
-    }
-
-    fn unmapped(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
-        const self: *Window = @ptrCast(@alignCast(data));
-        self.owner.remove(self);
-    }
-
-    const listener = blk: {
-        var l: [17]*const anyopaque = @splat(@ptrCast(&ignore));
-        l[0] = @ptrCast(&titleChanged);
-        l[1] = @ptrCast(&appId);
-        l[2] = @ptrCast(&stateChanged);
-        l[4] = @ptrCast(&iconNameChanged);
-        l[5] = @ptrCast(&unmapped);
-        l[8] = @ptrCast(&geometry);
-        l[11] = @ptrCast(&desktopEntered);
-        l[12] = @ptrCast(&desktopLeft);
-        break :blk l;
-    };
 };
 
 pub const Windows = struct {
     gpa: std.mem.Allocator,
-    proxy: ?*Proxy = null,
-    version: u32 = 0,
     list: std.ArrayList(*Window) = .empty,
-    show_desktop: bool = false,
     changed: bool = true,
-    current: ?DesktopId = null,
-    vd: ?*Proxy = null,
     wake: ?*const fn () void = null,
     remote: ?*Remote = null,
     ask: link.Ask = .{},
@@ -809,101 +619,6 @@ pub const Windows = struct {
     menu: link.Menu = .{},
     menu_waiting: bool = false,
     menu_seen: bool = false,
-
-    fn notify(self: *Windows) void {
-        self.changed = true;
-        if (self.wake) |f| f();
-    }
-
-    fn desktopCreated(data: ?*anyopaque, mgr: *Proxy, id: [*:0]const u8, _: u32) callconv(.c) void {
-        const self: *Windows = @ptrCast(@alignCast(data));
-        var args = [_]Arg{ .{ .n = 0 }, .{ .s = id } };
-        const p = wl.marshal(mgr, 0, &desktop_interface, wl.get_version(mgr), 0, &args) orelse return;
-        _ = wl.add_listener(p, &desktop_listener, self);
-    }
-
-    fn desktopId(data: ?*anyopaque, p: *Proxy, id: [*:0]const u8) callconv(.c) void {
-        _ = data;
-        const slot = desktopSlot(p) orelse return;
-        slot.* = .{ .proxy = p, .id = DesktopId.from(id) };
-    }
-
-    fn desktopActivated(data: ?*anyopaque, p: *Proxy) callconv(.c) void {
-        const self: *Windows = @ptrCast(@alignCast(data));
-        for (&desktop_slots) |*sl| {
-            if (sl.proxy == p) {
-                self.current = sl.id;
-                self.notify();
-                return;
-            }
-        }
-    }
-
-    const desktop_listener = blk: {
-        var l: [6]*const anyopaque = @splat(@ptrCast(&ignore));
-        l[0] = @ptrCast(&desktopId);
-        l[2] = @ptrCast(&desktopActivated);
-        break :blk l;
-    };
-
-    const desktop_management_listener = blk: {
-        var l: [4]*const anyopaque = @splat(@ptrCast(&ignore));
-        l[0] = @ptrCast(&desktopCreated);
-        break :blk l;
-    };
-
-    fn showDesktop(data: ?*anyopaque, _: *Proxy, state: u32) callconv(.c) void {
-        const self: *Windows = @ptrCast(@alignCast(data));
-        self.show_desktop = state != 0;
-        self.notify();
-    }
-
-    fn windowWithUuid(data: ?*anyopaque, wm: *Proxy, _: u32, uuid: [*:0]const u8) callconv(.c) void {
-        const self: *Windows = @ptrCast(@alignCast(data));
-        const win = self.gpa.create(Window) catch return;
-        var args = [_]Arg{ .{ .n = 0 }, .{ .s = uuid } };
-        const p = wl.marshal(wm, 2, &window_interface, self.version, 0, &args) orelse {
-            self.gpa.destroy(win);
-            return;
-        };
-        win.* = .{ .owner = self, .proxy = p };
-        const u = std.mem.span(uuid);
-        @memcpy(win.uuid[0..@min(u.len, 48)], u[0..@min(u.len, 48)]);
-        self.list.append(self.gpa, win) catch {
-            self.gpa.destroy(win);
-            return;
-        };
-        _ = wl.add_listener(p, &Window.listener, win);
-    }
-
-    fn remove(self: *Windows, win: *Window) void {
-        for (self.list.items, 0..) |w, i| {
-            if (w == win) {
-                _ = self.list.orderedRemove(i);
-                break;
-            }
-        }
-        var args = [_]Arg{.{ .u = 0 }};
-        _ = wl.marshal(win.proxy.?, 7, null, self.version, 1, &args);
-        self.gpa.destroy(win);
-        self.notify();
-    }
-
-    const listener = blk: {
-        var l: [5]*const anyopaque = @splat(@ptrCast(&ignore));
-        l[0] = @ptrCast(&showDesktop);
-        l[4] = @ptrCast(&windowWithUuid);
-        break :blk l;
-    };
-
-    fn connectRemote(self: *Windows) bool {
-        const r = self.gpa.create(Remote) catch return false;
-        r.* = .{ .gpa = self.gpa, .owner = self };
-        self.remote = r;
-        const t = std.Thread.spawn(.{}, Remote.run, .{r}) catch return false;
-        t.detach();
-        return true;
-    }
 
     pub fn send(self: *Windows, order: link.Order) void {
         const r = self.remote orelse return;
@@ -980,14 +695,14 @@ pub const Windows = struct {
                 const w = self.withId(v.id) orelse blk: {
                     const x = try self.gpa.create(Window);
                     errdefer self.gpa.destroy(x);
-                    x.* = .{ .owner = self, .proxy = null, .id = v.id };
+                    x.* = .{ .owner = self, .id = v.id };
                     try self.list.append(self.gpa, x);
                     break :blk x;
                 };
                 w.uuid = @splat(0);
                 if (v.ident.len > 0 and v.ident.len <= w.uuid.len) @memcpy(w.uuid[0..v.ident.len], v.ident) else _ = std.fmt.bufPrint(&w.uuid, "{d}", .{v.id}) catch {};
                 w.seen = true;
-                w.flags = @intFromBool(v.focused);
+                w.focused = v.focused;
                 w.here = v.here;
                 w.minimized = v.minimized;
                 w.x = v.x;
@@ -1000,104 +715,15 @@ pub const Windows = struct {
         }
     }
 
-    pub fn connect(self: *Windows, shell: *Shell) bool {
-        const name = shell.wm_name orelse return shell.river and self.connectRemote();
-        const v = @min(shell.wm_version, 16);
-        if (v < 13) return false;
-        var args = [_]Arg{ .{ .u = name }, .{ .s = window_management_interface.name }, .{ .u = v }, .{ .n = 0 } };
-        if (shell.vd_name) |vd| {
-            const vv = @min(shell.vd_version, 2);
-            var vargs = [_]Arg{ .{ .u = vd }, .{ .s = desktop_management_interface.name }, .{ .u = vv }, .{ .n = 0 } };
-            if (wl.marshal(shell.registry, 0, &desktop_management_interface, vv, 0, &vargs)) |m| {
-                self.vd = m;
-                _ = wl.add_listener(m, &desktop_management_listener, self);
-            }
-        }
-        self.proxy = wl.marshal(shell.registry, 0, &window_management_interface, v, 0, &args) orelse return false;
-        self.version = v;
-        _ = wl.add_listener(self.proxy.?, &listener, self);
-        _ = wl.roundtrip(shell.display);
-        _ = wl.roundtrip(shell.display);
-        _ = wl.roundtrip(shell.display);
+    pub fn connect(self: *Windows, shell: *const Shell) bool {
+        if (!shell.river) return false;
+        const r = self.gpa.create(Remote) catch return false;
+        r.* = .{ .gpa = self.gpa, .owner = self };
+        self.remote = r;
+        const t = std.Thread.spawn(.{}, Remote.run, .{r}) catch return false;
+        t.detach();
         return true;
     }
-};
-
-pub const max_desktops = 8;
-
-fn copyText(dst: anytype, src_z: [*:0]const u8) void {
-    const src = std.mem.span(src_z);
-    var n = @min(src.len, dst.len);
-    while (n > 0 and n < src.len and src[n] & 0xC0 == 0x80) n -= 1;
-    @memcpy(dst[0..n], src[0..n]);
-    dst[n] = 0;
-}
-
-pub const DesktopId = struct {
-    buf: [64]u8 = @splat(0),
-    len: u8 = 0,
-
-    fn from(id: [*:0]const u8) DesktopId {
-        const src = std.mem.span(id);
-        var d: DesktopId = .{};
-        const n = @min(src.len, d.buf.len);
-        @memcpy(d.buf[0..n], src[0..n]);
-        d.len = @intCast(n);
-        return d;
-    }
-
-    fn eql(a: DesktopId, b: DesktopId) bool {
-        return std.mem.eql(u8, a.buf[0..a.len], b.buf[0..b.len]);
-    }
-};
-
-const DesktopSlot = struct {
-    proxy: ?*Proxy = null,
-    id: DesktopId = .{},
-};
-
-var desktop_slots: [32]DesktopSlot = @splat(.{});
-
-fn desktopSlot(p: *Proxy) ?*DesktopSlot {
-    for (&desktop_slots) |*sl| if (sl.proxy == p) return sl;
-    for (&desktop_slots) |*sl| if (sl.proxy == null) return sl;
-    return null;
-}
-
-const desktop_interface: Interface = .{
-    .name = "org_kde_plasma_virtual_desktop",
-    .version = 2,
-    .method_count = 1,
-    .methods = &[_]Message{
-        .{ .name = "request_activate", .signature = "", .types = &none },
-    },
-    .event_count = 6,
-    .events = &[_]Message{
-        .{ .name = "desktop_id", .signature = "s", .types = &none },
-        .{ .name = "name", .signature = "s", .types = &none },
-        .{ .name = "activated", .signature = "", .types = &none },
-        .{ .name = "deactivated", .signature = "", .types = &none },
-        .{ .name = "done", .signature = "", .types = &none },
-        .{ .name = "removed", .signature = "", .types = &none },
-    },
-};
-
-const desktop_management_interface: Interface = .{
-    .name = "org_kde_plasma_virtual_desktop_management",
-    .version = 2,
-    .method_count = 3,
-    .methods = &[_]Message{
-        .{ .name = "get_virtual_desktop", .signature = "ns", .types = &[_]?*const Interface{ &desktop_interface, null, null, null, null } },
-        .{ .name = "request_create_virtual_desktop", .signature = "su", .types = &none },
-        .{ .name = "request_remove_virtual_desktop", .signature = "s", .types = &none },
-    },
-    .event_count = 4,
-    .events = &[_]Message{
-        .{ .name = "desktop_created", .signature = "su", .types = &none },
-        .{ .name = "desktop_removed", .signature = "s", .types = &none },
-        .{ .name = "done", .signature = "", .types = &none },
-        .{ .name = "rows", .signature = "2u", .types = &none },
-    },
 };
 
 const linux = std.os.linux;

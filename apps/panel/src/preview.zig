@@ -1,10 +1,5 @@
 const std = @import("std");
-const tray = @import("tray.zig");
 const live = @import("live.zig");
-const Sd = tray.Sd;
-const Bus = tray.Bus;
-const Msg = tray.Msg;
-const Err = tray.Err;
 
 pub const max = 12;
 const alloc = std.heap.c_allocator;
@@ -27,7 +22,6 @@ pub const Thumb = struct {
 
 pub const Previews = struct {
     io: std.Io,
-    kwin: ?struct { sd: Sd, bus: *Bus },
     wake: *const fn () void,
     pipe: [2]c_int = .{ -1, -1 },
     mutex: std.Io.Mutex = .init,
@@ -37,17 +31,11 @@ pub const Previews = struct {
     once: bool = false,
     ready: [max]?Thumb = @splat(null),
 
-    pub fn start(gpa: std.mem.Allocator, io: std.Io, river: bool, wake: *const fn () void) ?*Previews {
+    pub fn start(gpa: std.mem.Allocator, io: std.Io, wake: *const fn () void) ?*Previews {
         const self = gpa.create(Previews) catch return null;
-        self.* = .{ .io = io, .kwin = null, .wake = wake };
-        if (!river) {
-            const sd = Sd.load() orelse return null;
-            var bus: ?*Bus = null;
-            if (sd.open_user(&bus) < 0) return null;
-            self.kwin = .{ .sd = sd, .bus = bus.? };
-        }
+        self.* = .{ .io = io, .wake = wake };
         if (std.c.pipe(&self.pipe) != 0) return null;
-        const t = (if (river) std.Thread.spawn(.{}, live.run, .{self}) else std.Thread.spawn(.{}, run, .{self})) catch return null;
+        const t = std.Thread.spawn(.{}, live.run, .{self}) catch return null;
         t.detach();
         return self;
     }
@@ -75,40 +63,6 @@ pub const Previews = struct {
         return t;
     }
 
-    fn asked(self: *Previews) u64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        return self.generation;
-    }
-
-    fn run(self: *Previews) void {
-        var last_gen: u64 = 0;
-        while (true) {
-            self.mutex.lockUncancelable(self.io);
-            const n = self.target_n;
-            const gen = self.generation;
-            const once = self.once;
-            var targets: [max]Target = undefined;
-            @memcpy(targets[0..n], self.targets[0..n]);
-            self.mutex.unlock(self.io);
-
-            var fds = [_]std.posix.pollfd{.{ .fd = self.pipe[0], .events = std.posix.POLL.IN, .revents = 0 }};
-            const timeout: i32 = if (n == 0) -1 else if (gen != last_gen) 0 else if (once) -1 else 2000;
-            if (std.posix.poll(&fds, timeout) catch 0 > 0) {
-                var b: [64]u8 = undefined;
-                _ = std.c.read(self.pipe[0], &b, b.len);
-                continue;
-            }
-            last_gen = gen;
-            for (targets[0..n], 0..) |t, i| {
-                if (self.asked() != gen) break;
-                const thumb = self.capture(&t) orelse continue;
-                self.put(i, gen, thumb);
-                self.wake();
-            }
-        }
-    }
-
     pub fn put(self: *Previews, i: usize, gen: u64, thumb: Thumb) void {
         self.mutex.lockUncancelable(self.io);
         if (self.generation == gen) {
@@ -123,81 +77,6 @@ pub const Previews = struct {
         defer self.mutex.unlock(self.io);
         out.* = self.targets;
         return .{ self.target_n, self.generation };
-    }
-
-    fn capture(self: *Previews, t: *const Target) ?Thumb {
-        const kwin = &(self.kwin orelse return null);
-        const sd = &kwin.sd;
-        var p: [2]c_int = undefined;
-        if (std.c.pipe(&p) != 0) return null;
-        var rfd_open = true;
-        defer if (rfd_open) {
-            _ = std.c.close(p[0]);
-        };
-        var m: ?*Msg = null;
-        if (sd.new_method_call(kwin.bus, &m, "org.kde.KWin", "/org/kde/KWin/ScreenShot2", "org.kde.KWin.ScreenShot2", "CaptureWindow") < 0) {
-            _ = std.c.close(p[1]);
-            return null;
-        }
-        defer _ = sd.unref(m);
-        const uuid_ptr: [*:0]const u8 = &t.uuid;
-        _ = sd.append_basic(m.?, 's', @ptrCast(uuid_ptr));
-        _ = sd.open_container(m.?, 'a', "{sv}");
-        _ = sd.close_container(m.?);
-        _ = sd.append_basic(m.?, 'h', @ptrCast(&p[1]));
-        var err: Err = .{};
-        var reply: ?*Msg = null;
-        const r = sd.call(kwin.bus, m.?, 3 * std.time.us_per_s, &err, &reply);
-        _ = std.c.close(p[1]);
-        sd.error_free(&err);
-        if (r < 0) return null;
-        defer _ = sd.unref(reply);
-
-        var width: u32 = 0;
-        var height: u32 = 0;
-        var stride: u32 = 0;
-        var format: u32 = 0;
-        if (sd.enter(reply.?, 'a', "{sv}") > 0) {
-            while (sd.enter(reply.?, 'e', "sv") > 0) {
-                var key: [*:0]const u8 = "";
-                _ = sd.read_basic(reply.?, 's', @ptrCast(&key));
-                var ty: u8 = 0;
-                var contents: ?[*:0]const u8 = null;
-                _ = sd.peek(reply.?, &ty, &contents);
-                if (sd.enter(reply.?, 'v', contents) > 0) {
-                    var inner: u8 = 0;
-                    var inner_c: ?[*:0]const u8 = null;
-                    _ = sd.peek(reply.?, &inner, &inner_c);
-                    if (inner == 'u') {
-                        var v: u32 = 0;
-                        _ = sd.read_basic(reply.?, 'u', @ptrCast(&v));
-                        const k = std.mem.span(key);
-                        if (std.mem.eql(u8, k, "width")) width = v;
-                        if (std.mem.eql(u8, k, "height")) height = v;
-                        if (std.mem.eql(u8, k, "stride")) stride = v;
-                        if (std.mem.eql(u8, k, "format")) format = v;
-                    } else _ = sd.skip(reply.?, null);
-                    _ = sd.exit(reply.?);
-                }
-                _ = sd.exit(reply.?);
-            }
-            _ = sd.exit(reply.?);
-        }
-        if (width == 0 or height == 0 or stride < width * 4) return null;
-        const size = @as(usize, stride) * height;
-        const raw = alloc.alloc(u8, size) catch return null;
-        defer alloc.free(raw);
-        var got: usize = 0;
-        while (got < size) {
-            var fds = [_]std.posix.pollfd{.{ .fd = p[0], .events = std.posix.POLL.IN, .revents = 0 }};
-            if ((std.posix.poll(&fds, 3000) catch 0) <= 0) return null;
-            const n = std.c.read(p[0], raw[got..].ptr, size - got);
-            if (n <= 0) return null;
-            got += @intCast(n);
-        }
-        _ = std.c.close(p[0]);
-        rfd_open = false;
-        return scale(raw, width, height, stride, format, t.w, t.h);
     }
 };
 
