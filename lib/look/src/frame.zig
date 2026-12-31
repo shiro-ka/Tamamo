@@ -31,7 +31,10 @@ fn hitTest(_: ?*sdl.SDL_Window, at: [*c]const sdl.SDL_Point, _: ?*anyopaque) cal
 pub fn begin() void {
     var w: c_int = 0;
     _ = sdl.SDL_GetWindowSize(handle, &w, null);
-    scale = @as(f32, @floatFromInt(w)) / @max(1, dvui.windowRectPixels().w);
+    const drawn = dvui.windowRectPixels();
+    scale = @as(f32, @floatFromInt(w)) / @max(1, drawn.w);
+    var now: [2]c_int = .{ 0, 0 };
+    if (sdl.SDL_GetWindowSizeInPixels(handle, &now[0], &now[1]) and (@as(f32, @floatFromInt(now[0])) != drawn.w or @as(f32, @floatFromInt(now[1])) != drawn.h)) dvui.refresh(null, @src(), null);
     solid_count = 0;
     look.watchKeys();
 }
