@@ -350,7 +350,9 @@ pub fn button(src: std.lang.SourceLocation, text: []const u8, main_one: bool, op
     return dvui.button(src, text, .{ .draw_focus = false }, plain().override(.{ .style = if (main_one) .highlight else .control }).override(opts));
 }
 
-pub const section_h = 32;
+pub fn sectionHeight() f32 {
+    return 12 + 20 * look.big();
+}
 
 pub fn section(text: []const u8, idx: usize, above: f32) void {
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = idx, .expand = .horizontal, .margin = .{ .y = above, .h = 2 } });

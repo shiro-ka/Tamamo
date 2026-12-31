@@ -5,6 +5,7 @@ const tamamo_theme = @import("tamamo_theme");
 
 pub const frame = @import("frame.zig");
 pub const kit = @import("kit.zig");
+pub const rows = @import("rows.zig");
 
 const Color = dvui.Color;
 const Point = dvui.Point.Physical;

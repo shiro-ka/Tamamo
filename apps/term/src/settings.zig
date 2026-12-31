@@ -4,11 +4,13 @@ const tamamo_theme = @import("tamamo_theme");
 const hud = @import("tamamo_look");
 const prefs = @import("prefs.zig");
 const kit = hud.kit;
+const rows = hud.rows;
 const sdl = dvui.backend.c;
 
-const width = 460;
-const row_h = 44;
-const height: f32 = kit.head_height + 24 + 2 * kit.section_h + 24 + 6 * row_h + 22;
+const width = 540;
+const edge: dvui.Rect = .{ .x = 26, .y = 12, .w = 26, .h = 12 };
+const between = 24;
+const row_n = 6;
 const live_ns = 150 * std.time.ns_per_ms;
 
 pub fn open() void {
@@ -45,42 +47,38 @@ pub fn takeOver() void {
 pub fn init(win: *dvui.Window) !void {
     try tamamo_theme.open(win);
     tamamo_theme.app.start(dvui.io);
-    const w: c_int = @round(width * @max(1, hud.big()));
-    const h: c_int = @round(height);
-    const handle = win.backend.impl.window;
-    _ = sdl.SDL_SetWindowTitle(handle, "ターミナルの設定");
-    _ = sdl.SDL_SetWindowSize(handle, w, h);
-    _ = sdl.SDL_SetWindowMinimumSize(handle, w, h);
-    _ = sdl.SDL_SetWindowMaximumSize(handle, w, h);
+    _ = sdl.SDL_SetWindowTitle(win.backend.impl.window, "ターミナルの設定");
+    fit(win);
     hud.frame.fixed = true;
     kit.dress(win);
 }
 
-fn line(idx: usize, name: []const u8) *dvui.BoxWidget {
-    const box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = idx, .expand = .horizontal, .min_size_content = .{ .h = row_h } });
-    dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{}, .expand = .horizontal, .gravity_y = 0.5, .font = hud.font(15), .color_text = .{ .color = hud.ink } });
-    return box;
+var fitted: f32 = 0;
+
+fn fit(win: *dvui.Window) void {
+    if (fitted == hud.big()) return;
+    fitted = hud.big();
+    const w: c_int = @round(width * @max(1, fitted));
+    const h: c_int = @round(kit.head_height + edge.y + 2 * kit.sectionHeight() + between + row_n * rows.height + 20 * fitted + edge.h);
+    const handle = win.backend.impl.window;
+    _ = sdl.SDL_SetWindowMinimumSize(handle, 0, 0);
+    _ = sdl.SDL_SetWindowMaximumSize(handle, 0, 0);
+    _ = sdl.SDL_SetWindowSize(handle, w, h);
+    _ = sdl.SDL_SetWindowMinimumSize(handle, w, h);
+    _ = sdl.SDL_SetWindowMaximumSize(handle, w, h);
 }
 
-fn slide(idx: usize, name: []const u8, part: *f32, step: f32, text: []const u8) bool {
-    const box = line(idx, name);
-    defer box.deinit();
-    const moved = kit.slider(@src(), part, step, &.{}, true, .{ .gravity_y = 0.5, .min_size_content = .{ .w = 190, .h = 24 } });
-    dvui.labelNoFmt(@src(), text, .{ .align_x = 1 }, .{ .padding = .{}, .gravity_y = 0.5, .min_size_content = .{ .w = 58 }, .font = hud.font(15), .color_text = .{ .color = hud.ink } });
-    return moved;
-}
-
-fn pair(idx: usize, name: []const u8, names: [2][]const u8, on: bool) ?bool {
-    const box = line(idx, name);
-    defer box.deinit();
-    const picked = kit.choose(@src(), &names, if (on) 0 else 1, .{ .margin = .{} }) orelse return null;
-    return picked == 0;
+fn choose(label: []const u8, idx: usize, names: []const []const u8, value: anytype) void {
+    const T = @TypeOf(value.*);
+    var at: usize = if (T == bool) @intFromBool(!value.*) else @backingInt(value.*);
+    if (rows.choose(label, idx, names, &at)) value.* = if (T == bool) at == 0 else @fromBackingInt(@intCast(at));
 }
 
 pub fn frame() !dvui.App.Result {
     const gpa = dvui.currentWindow().gpa;
     const all = kit.begin(@src());
     defer kit.end(all);
+    fit(dvui.currentWindow());
     kit.title(.gear, "ターミナルの設定");
     var close = tamamo_theme.app.wantsClose();
     for (dvui.events()) |*e| {
@@ -90,37 +88,21 @@ pub fn frame() !dvui.App.Result {
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const a = arena.allocator();
-    var now = prefs.wanted(a);
+    var now = prefs.wanted(arena.allocator());
     const before = now;
     {
-        var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .padding = .{ .x = 26, .y = 12, .w = 26, .h = 12 } });
+        var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .padding = edge });
         defer page.deinit();
         kit.section("見た目", 0, 0);
-        {
-            var part = @as(f32, @floatFromInt(@min(100, now.see_through))) / 100;
-            const text = try std.fmt.allocPrint(a, "{d} %", .{now.see_through});
-            if (slide(0, "透け具合", &part, 0.05, text)) now.see_through = @round(@round(part * 20) * 5);
-        }
-        {
-            const span = prefs.max_font - prefs.min_font;
-            var part = std.math.clamp((@as(f32, @floatFromInt(now.font_size)) - prefs.min_font) / span, 0, 1);
-            const text = try std.fmt.allocPrint(a, "{d}", .{now.font_size});
-            if (slide(1, "文字の大きさ", &part, 1 / span, text)) now.font_size = @round(prefs.min_font + std.math.clamp(part, 0, 1) * span);
-        }
-        {
-            const box = line(5, "カーソルの形");
-            defer box.deinit();
-            if (kit.choose(@src(), &.{ "線", "四角", "下線" }, @backingInt(now.cursor), .{ .margin = .{} })) |i| now.cursor = @fromBackingInt(@intCast(i));
-        }
-        kit.section("操作", 1, 24);
-        {
-            const box = line(2, "副のボタンを押すと");
-            defer box.deinit();
-            if (kit.choose(@src(), &.{ "メニュー", "貼り付け" }, @backingInt(now.menu_button), .{ .margin = .{} })) |i| now.menu_button = @fromBackingInt(@intCast(i));
-        }
-        if (pair(3, "処理の途中で閉じるとき", .{ "聞く", "そのまま閉じる" }, now.ask_close)) |on| now.ask_close = on;
-        if (pair(4, "長い処理が終わったとき", .{ "知らせる", "知らせない" }, now.tell_done)) |on| now.tell_done = on;
+        var clear: f32 = @floatFromInt(@min(100, now.see_through));
+        if (rows.slide("透け具合", 0, "{d:.0} %", &clear, 0, 100, 5)) now.see_through = @round(clear);
+        var letters = std.math.clamp(@as(f32, @floatFromInt(now.font_size)), prefs.min_font, prefs.max_font);
+        if (rows.slide("文字の大きさ", 1, "{d:.0}", &letters, prefs.min_font, prefs.max_font, 1)) now.font_size = @round(letters);
+        choose("カーソルの形", 2, &.{ "線", "四角", "下線" }, &now.cursor);
+        kit.section("操作", 1, between);
+        choose("副のボタンを押すと", 3, &.{ "メニュー", "貼り付け" }, &now.menu_button);
+        choose("処理の途中で閉じるとき", 4, &.{ "聞く", "そのまま閉じる" }, &now.ask_close);
+        choose("長い処理が終わったとき", 5, &.{ "知らせる", "知らせない" }, &now.tell_done);
         if (prefs.unsaved) dvui.labelNoFmt(@src(), "保存できませんでした", .{}, .{ .padding = .{}, .font = hud.font(13), .style = .err });
     }
     if (!std.meta.eql(now, before)) _ = prefs.change(gpa, now, .on);
