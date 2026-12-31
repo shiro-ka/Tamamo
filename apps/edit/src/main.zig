@@ -36,7 +36,6 @@ pub fn main(main_init: std.process.Init) !u8 {
     _ = args.next();
     if (args.next()) |a| start_at = try main_init.arena.allocator().dupe(u8, a);
     cells.start();
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     return tamamo_theme.app.main(main_init, "tamamo-edit");
 }
 pub const panic = dvui.App.panic;
@@ -855,16 +854,11 @@ fn frame() !dvui.App.Result {
         if (buf.dirty()) keepDraft(true);
         left_ready.store(true, .release);
     }
-    for (dvui.events()) |*e| {
-        const leaving = switch (e.evt) {
-            .window => |w| w.action == .close,
-            .app => |a| a.action == .quit,
-            else => false,
-        };
-        if (!leaving or !buf.dirty()) continue;
+    if (tamamo_theme.app.closeAsked()) askClose();
+    if (buf.dirty()) for (dvui.events()) |*e| if (e.evt == .app and e.evt.app.action == .quit) {
         e.handled = true;
         askClose();
-    }
+    };
     lookOutside();
     {
         const all = kit.begin(@src());

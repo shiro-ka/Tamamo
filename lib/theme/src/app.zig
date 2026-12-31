@@ -5,6 +5,7 @@ const sdl = dvui.backend.c;
 
 pub fn main(init: std.process.Init, id: [:0]const u8) !u8 {
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_APP_ID, id);
+    _ = sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     const session = if (std.c.getenv("XDG_CURRENT_DESKTOP")) |d| std.mem.span(d) else "";
     if (std.mem.find(u8, session, "GNOME") == null) _ = sdl.SDL_SetHint(sdl.SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0");
@@ -33,6 +34,16 @@ pub fn takeCtrl(code: dvui.enums.Key) bool {
         return true;
     }
     return false;
+}
+
+pub fn closeAsked() bool {
+    var asked = false;
+    for (dvui.events()) |*e| {
+        if (e.handled or e.evt != .window or e.evt.window.action != .close) continue;
+        e.handled = true;
+        asked = true;
+    }
+    return asked;
 }
 
 pub fn wantsClose() bool {

@@ -3343,12 +3343,7 @@ fn frame() !dvui.App.Result {
     if (tamamo_theme.follow()) look.wear(dvui.currentWindow());
     look.frame.begin();
     defer look.frame.end(kit.head_height);
-    if (job != null) for (dvui.events()) |*e| {
-        if (e.handled or e.evt != .window or e.evt.window.action != .close) continue;
-        e.handled = true;
-        showInfo("作業が終わってから閉じてください");
-    };
-    const closing = mode == .browse and tamamo_theme.app.takeCtrl(.q);
+    const closing = tamamo_theme.app.closeAsked() or (mode == .browse and tamamo_theme.app.takeCtrl(.q));
     const tab_closing = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.w);
     const tab_opening = mode == .browse and typing() and tamamo_theme.app.takeCtrl(.t);
     const gpa = dvui.currentWindow().gpa;

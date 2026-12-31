@@ -9,7 +9,6 @@ const fp = @import("flatpak.zig");
 const work = @import("work.zig");
 const App = catalog.App;
 
-const sdl = dvui.backend.c;
 
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
@@ -26,7 +25,6 @@ pub const dvui_app: dvui.App = .{
 
 pub fn main(main_init: std.process.Init) !u8 {
     fp.load() catch return 1;
-    _ = sdl.SDL_SetHint(sdl.SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     return tamamo_theme.app.main(main_init, "tamamo-store");
 }
 pub const panic = dvui.App.panic;
@@ -181,17 +179,8 @@ fn search() void {
 var search_asked = false;
 
 fn frame() !dvui.App.Result {
-    var closing = tamamo_theme.app.wantsClose();
-    for (dvui.events()) |*e| {
-        const leave = switch (e.evt) {
-            .window => |w| w.action == .close,
-            .app => |x| x.action == .quit,
-            else => false,
-        };
-        if (!leave) continue;
-        e.handled = true;
-        closing = true;
-    }
+    const by_key = tamamo_theme.app.wantsClose();
+    var closing = tamamo_theme.app.closeAsked() or by_key;
     search_asked = tamamo_theme.app.takeCtrl(.f);
     sync();
     const all = kit.begin(@src());
