@@ -363,9 +363,12 @@ fn askBar(gpa: std.mem.Allocator) void {
     defer group.deinit();
     if (kit.button(@src(), "閉じる", false, .{})) return shut(gpa, what);
     var stay = kit.button(@src(), "続ける", true, .{});
-    for (dvui.events()) |*e| if (e.evt == .key and !e.handled and e.evt.key.action != .up and e.evt.key.code == .escape) {
-        e.handle(@src(), row.data());
-        stay = true;
+    for (dvui.events()) |*e| if (e.evt == .key and !e.handled and e.evt.key.action != .up) switch (e.evt.key.code) {
+        .escape, .enter, .kp_enter => {
+            e.handle(@src(), row.data());
+            stay = true;
+        },
+        else => {},
     };
     if (!stay) return;
     asking = null;
