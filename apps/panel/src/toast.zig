@@ -1,7 +1,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const hud = @import("tamamo_look");
-const tamamo_theme = @import("tamamo_theme");
 const main = @import("main.zig");
 const notify = @import("notify.zig");
 

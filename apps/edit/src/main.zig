@@ -931,8 +931,6 @@ fn newWindow() void {
     tamamo_theme.app.launch(&.{"/proc/self/exe"}) catch {};
 }
 
-const Field = struct { changed: bool, entered: bool };
-
 fn field(src: std.lang.SourceLocation, which: ?kit.Glyph, b: []u8, hint: []const u8, w: f32, first: bool, part: ?[2]usize) kit.Field {
     const now_first = first and focus_field;
     if (now_first) focus_field = false;

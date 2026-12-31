@@ -12,7 +12,6 @@ const clip = @import("clip.zig");
 const away = @import("away.zig");
 const moving = @import("transfer.zig");
 const look = @import("tamamo_look");
-const desktop = @import("tamamo_desktop");
 const hud = @import("parts.zig");
 const kit = look.kit;
 

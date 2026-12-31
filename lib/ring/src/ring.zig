@@ -7,7 +7,7 @@ pub const Item = link.Item;
 pub const Mod = enum { shift, ctrl, alt, super };
 pub const Trigger = struct { both: bool = false, button: ?u32 = null, key: ?u32 = null, mods: []const Mod = &.{} };
 
-pub const Motion = enum { desktop, on, off };
+pub const Motion = desktop.Windows.Motion;
 
 pub const Settings = struct {
     on: bool = true,
@@ -38,8 +38,7 @@ pub fn load(a: std.mem.Allocator, io: std.Io) Settings {
 }
 
 pub fn moves(a: std.mem.Allocator, io: std.Io, s: Settings) bool {
-    if (s.motion != .desktop) return s.motion == .on;
-    return desktop.kdeMoves(a, io);
+    return desktop.moves(a, io, if (s.motion == .desktop) desktop.load(a, io).windows.motion else s.motion);
 }
 
 pub fn far(a: [2]i32, b: [2]i32, d: i32) bool {

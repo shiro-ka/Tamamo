@@ -5,7 +5,6 @@ const tamamo_theme = @import("tamamo_theme");
 const desktop = @import("tamamo_desktop");
 const config = @import("tamamo_config");
 const keys = @import("keys.zig");
-const Pty = @import("pty.zig").Pty;
 const Line = @import("pty.zig").Line;
 const url = @import("url.zig");
 const prefs = @import("prefs.zig");
@@ -63,7 +62,6 @@ const mono_path = font_dir ++ "google-noto/NotoSansMono-Regular.ttf";
 const bold_path = font_dir ++ "google-noto/NotoSansMono-Bold.ttf";
 const symbol_path = font_dir ++ "google-noto/NotoSansSymbols2-Regular.ttf";
 
-const pad: f32 = 6;
 const hold_limit_ns = 1 * std.time.ns_per_s;
 const click_ms = 400;
 const default_font: f32 = @floatFromInt((desktop.Term{}).font_size);
@@ -372,6 +370,16 @@ fn askBar(gpa: std.mem.Allocator) void {
     };
     if (!stay) return;
     asking = null;
+    dvui.refresh(null, @src(), null);
+}
+
+fn failBar() void {
+    if (!prefs.unsaved) return;
+    var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .x = 14, .y = 2, .w = 14, .h = 8 } });
+    defer row.deinit();
+    dvui.labelNoFmt(@src(), "設定を保存できませんでした", .{}, .{ .margin = .all(4), .font = hud.font(14) });
+    if (!kit.act(@src(), .cross, "閉じる")) return;
+    prefs.unsaved = false;
     dvui.refresh(null, @src(), null);
 }
 
@@ -832,7 +840,7 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
             held_button = null;
             const sent = sendMouse(grid, .press, b, me.mod, me.p);
             if (b == .right and !sent) {
-                if (!rightPastes(gpa)) return noteLink(gpa, grid.cell(me.p));
+                if (like.menu_button != .paste) return noteLink(gpa, grid.cell(me.p));
                 e.handle(@src(), wd);
                 return pasteText(gpa, sdl.SDL_GetClipboardText());
             }
@@ -877,12 +885,6 @@ fn onMouse(gpa: std.mem.Allocator, wd: *dvui.WidgetData, e: *dvui.Event, me: dvu
         .position => dvui.cursorSet(if (me.mod.control() and urlAt(gpa, grid.cell(me.p)) != null) .hand else .ibeam),
         else => {},
     }
-}
-
-fn rightPastes(gpa: std.mem.Allocator) bool {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    return prefs.wanted(arena.allocator()).menu_button == .paste;
 }
 
 var link_buf: [2048]u8 = undefined;
@@ -984,6 +986,7 @@ fn frame() !dvui.App.Result {
     defer kit.end(column);
     tabBar(gpa);
     if (tabs.items.len == 0) return .close;
+    failBar();
     askBar(gpa);
     if (leaving or tabs.items.len == 0) return .close;
     if (finding) findBar(gpa);

@@ -9,7 +9,6 @@ const fp = @import("flatpak.zig");
 const work = @import("work.zig");
 const App = catalog.App;
 
-
 pub const dvui_app: dvui.App = .{
     .config = .{ .options = .{
         .size = .{ .w = 940, .h = 740 },

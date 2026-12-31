@@ -46,11 +46,6 @@ fn alongRect(r: dvui.Rect.Physical) f32 {
     return (if (set.vertical()) (r.y + r.h / 2) / scale else (r.x + r.w / 2) / scale) + @as(f32, @floatFromInt(set.float));
 }
 
-fn middleAlong() f32 {
-    const r = dvui.windowRect();
-    return (if (set.vertical()) r.h else r.w) / 2;
-}
-
 fn unit() f32 {
     return @floatFromInt(@max(1, set.size));
 }
@@ -1938,7 +1933,7 @@ fn loadWidgets() void {
     const all = desktop.load(arena.allocator(), io);
     timer.set = all.timer;
     clip_set = all.clipboard;
-    motion_ms = if (desktop.moves(arena.allocator(), io, all.windows)) @min(all.windows.glide_ms, 1000) else 0;
+    motion_ms = if (desktop.moves(arena.allocator(), io, all.windows.motion)) @min(all.windows.glide_ms, 1000) else 0;
     if (notes_set.corner != all.notifications.corner) cards_dirty = true;
     notes_set = all.notifications;
     if (center) |n| {

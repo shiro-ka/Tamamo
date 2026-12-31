@@ -405,7 +405,7 @@ pub fn readMotion() void {
     var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    still = !desktop.moves(a, dvui.io, desktop.load(a, dvui.io).windows);
+    still = !desktop.moves(a, dvui.io, desktop.load(a, dvui.io).windows.motion);
 }
 
 pub fn glide(id: dvui.Id, name: []const u8, target: f32, seconds: f32) f32 {

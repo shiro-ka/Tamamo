@@ -146,8 +146,8 @@ pub fn kdeMoves(a: std.mem.Allocator, io: std.Io) bool {
     return !stillIn(text);
 }
 
-pub fn moves(a: std.mem.Allocator, io: std.Io, w: Windows) bool {
-    return switch (w.motion) {
+pub fn moves(a: std.mem.Allocator, io: std.Io, motion: Windows.Motion) bool {
+    return switch (motion) {
         .desktop => kdeMoves(a, io),
         .on => true,
         .off => false,
