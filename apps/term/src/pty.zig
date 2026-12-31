@@ -59,14 +59,62 @@ pub const Pty = struct {
         self.close();
     }
 
+    fn front(self: Pty) ?c_int {
+        var got: c_int = 0;
+        const ok = linux.errno(linux.ioctl(self.fd, linux.T.IOCGPGRP, @intFromPtr(&got))) == .SUCCESS;
+        return if (ok and got > 1) got else null;
+    }
+
+    fn job(self: Pty) ?c_int {
+        const got = self.front() orelse return null;
+        return if (got == self.pid) null else got;
+    }
+
+    pub fn running(self: Pty, buf: *Name, of_shell: bool) ?[]const u8 {
+        const got = self.front() orelse return null;
+        const text = nameOf(got, buf);
+        if (got != self.pid) return text;
+        if (of_shell) return null;
+        for ([_][]const u8{ "sh", "bash", "zsh", "fish", "dash" }) |x| if (std.mem.eql(u8, text, x)) return null;
+        return text;
+    }
+
     pub fn terminate(self: Pty) void {
-        var front: c_int = 0;
-        if (linux.errno(linux.ioctl(self.fd, linux.T.IOCGPGRP, @intFromPtr(&front))) == .SUCCESS and front > 1 and front != self.pid) _ = std.c.kill(-front, .HUP);
+        if (self.job()) |x| _ = std.c.kill(-x, .HUP);
         _ = std.c.kill(self.pid, .HUP);
     }
 
     pub fn close(self: Pty) void {
         _ = linux.close(self.fd);
+    }
+};
+
+pub const Name = [32]u8;
+
+fn nameOf(pid: c_int, buf: *Name) []const u8 {
+    var path: [32]u8 = undefined;
+    const z = std.fmt.bufPrintSentinel(&path, "/proc/{d}/comm", .{pid}, 0) catch return "";
+    const fd = linux.open(z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(fd) != .SUCCESS) return "";
+    defer _ = linux.close(@intCast(fd));
+    const n = linux.read(@intCast(fd), buf, buf.len);
+    return if (linux.errno(n) == .SUCCESS) std.mem.trimEnd(u8, buf[0..n], "\n") else "";
+}
+
+fn milliseconds() i64 {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(ts.nsec, 1_000_000);
+}
+
+pub const Work = struct {
+    since: i64,
+    took: i64 = 0,
+    name: Name = undefined,
+    len: usize = 0,
+
+    pub fn text(self: *const Work) []const u8 {
+        return self.name[0..self.len];
     }
 };
 
@@ -77,7 +125,12 @@ pub const Line = struct {
     waiting: std.ArrayList(u8) = .empty,
     bell: i32 = -1,
     child: i32 = -1,
+    look_at: ?i64 = null,
+    typed: i64 = 0,
+    work: ?Work = null,
+    done: ?Work = null,
 
+    const look_ms = 1000;
     const last_words_ms = 300;
 
     pub fn init(gpa: std.mem.Allocator, p: Pty) Line {
@@ -107,6 +160,32 @@ pub const Line = struct {
         _ = linux.write(self.bell, @ptrCast(&one), 8);
     }
 
+    pub fn takeDone(self: *Line) ?Work {
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
+        defer self.done = null;
+        return self.done;
+    }
+
+    fn lookStart(self: *Line) void {
+        const at = self.look_at orelse return;
+        if (milliseconds() < at) return;
+        self.look_at = null;
+        const pid = self.pty.job() orelse return;
+        self.work = .{ .since = self.typed };
+        const w = &self.work.?;
+        w.len = nameOf(pid, &w.name).len;
+    }
+
+    fn lookEnd(self: *Line) void {
+        if (self.work == null or self.pty.job() != null) return;
+        self.work.?.took = milliseconds() - self.work.?.since;
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+        self.done = self.work;
+        _ = std.c.pthread_mutex_unlock(&self.mutex);
+        self.work = null;
+    }
+
     fn send(self: *Line) bool {
         _ = std.c.pthread_mutex_lock(&self.mutex);
         defer _ = std.c.pthread_mutex_unlock(&self.mutex);
@@ -133,18 +212,26 @@ pub const Line = struct {
                 .{ .fd = self.bell, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = if (gone) -1 else self.child, .events = linux.POLL.IN, .revents = 0 },
             };
-            const rc = linux.poll(&fds, fds.len, if (gone) last_words_ms else -1);
+            const rest: i32 = if (gone) last_words_ms else if (self.look_at) |at| @intCast(std.math.clamp(at - milliseconds(), 0, look_ms)) else -1;
+            const rc = linux.poll(&fds, fds.len, rest);
             if (linux.errno(rc) == .INTR) continue;
-            if (rc == 0) break;
+            if (rc == 0 and gone) break;
+            self.lookStart();
             if (fds[1].revents != 0) {
                 var n: u64 = 0;
                 _ = linux.read(self.bell, @ptrCast(&n), 8);
+                self.typed = milliseconds();
+                if (self.work == null) self.look_at = self.typed + look_ms;
             }
             if (fds[2].revents != 0) gone = true;
             if (fds[0].revents & ~@as(i16, linux.POLL.OUT) == 0) continue;
             const got = linux.read(self.pty.fd, buf.ptr, buf.len);
             switch (linux.errno(got)) {
-                .SUCCESS => if (got == 0) break else take(context, buf[0..got]),
+                .SUCCESS => {
+                    if (got == 0) break;
+                    self.lookEnd();
+                    take(context, buf[0..got]);
+                },
                 .INTR, .AGAIN => {},
                 else => break,
             }
@@ -187,12 +274,6 @@ test "起動して出力を読む" {
 test "送った文字が届く" {
     const got = try listen(&.{ "sh", "-c", "stty -echo; echo go; read x; echo got:$x" }, null, &.{}, .{ .cols = 80, .rows = 24 }, true);
     try std.testing.expect(std.mem.endsWith(u8, got.text[0..got.n], "got:あ\r\n"));
-}
-
-fn milliseconds() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return @as(i64, ts.sec) * 1000 + @divTrunc(ts.nsec, 1_000_000);
 }
 
 test "裏の処理が残っていても、シェルが終われば終わる" {

@@ -73,6 +73,8 @@ pub const Term = struct {
     menu_button: MenuButton = .menu,
     see_through: u8 = 25,
     font_size: u8 = 12,
+    ask_close: bool = true,
+    tell_done: bool = true,
 
     pub const old_names = .{.{ "right", "menu_button" }};
     pub const MenuButton = enum { menu, paste };

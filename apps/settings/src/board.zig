@@ -328,7 +328,7 @@ fn drawStage(s: config.Settings, room: arrange.Room) void {
 }
 
 fn controls(what: []const u8, idx: usize, fill: bool, length: f32, only: bool, range: [2]f32, hint: []const u8, above: f32) struct { flip: bool, length: ?f32 } {
-    ui.title(what, idx, above);
+    look.kit.section(what, idx, above);
     var on = fill;
     const flip = ui.check("いっぱいに広げる", idx + 1, &on);
     const moved = ui.notches(if (fill) "広げる割合" else if (stage.up) "高さ" else "長さ", idx + 2, &plates.stops, if (fill) @max(1, length) else length, range, !(fill and only));
@@ -420,7 +420,7 @@ pub fn frame(s: config.Settings) bool {
             };
             above = 16;
         }
-        ui.title("使っていない部品", 120, above);
+        look.kit.section("使っていない部品", 120, above);
         drawChips(s);
     }
     if (hand) |h| if (h.on) {

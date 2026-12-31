@@ -183,12 +183,10 @@ pub const Strip = struct {
         return hit;
     }
 
-    pub fn gear(_: *Strip, on: bool, where: *dvui.Rect.Physical) bool {
+    pub fn gear(_: *Strip) bool {
         var place = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5, .margin = .{ .w = 10 } });
         defer place.deinit();
-        where.* = place.data().contentRectScale().r;
-        look.frame.solid(where.*);
-        if (on) where.fill(.all(4 * place.data().contentRectScale().s), .{ .color = .{ .color = white(0.12) }, .fade = 1 });
+        look.frame.solid(place.data().contentRectScale().r);
         return small(@src(), .gear, "設定", true, .{ .w = 30, .h = 30 }, 18);
     }
 
@@ -344,49 +342,30 @@ pub fn slider(src: std.lang.SourceLocation, part: *f32, step: f32, marks: []cons
     return moved;
 }
 
-pub const Sheet = struct {
-    float: dvui.FloatingWidget,
-    bubble: *dvui.BoxWidget,
-
-    pub fn deinit(self: *Sheet) void {
-        self.bubble.deinit();
-        self.float.deinit();
-    }
-};
-
-pub fn sheet(self: *Sheet, src: std.lang.SourceLocation, open: *bool, from: dvui.Rect.Physical, size: dvui.Size) bool {
-    const at = from.toNatural();
-    const x = @max(8, @min(at.x + at.w / 2 - size.w + 40, dvui.windowRect().w - size.w - 8));
-    const spot: dvui.Rect = .{ .x = x, .y = at.y + at.h + 1, .w = size.w, .h = size.h };
-    const outer: dvui.Rect.Natural = .{ .x = spot.x, .y = spot.y, .w = spot.w, .h = spot.h };
-    for (dvui.events()) |*e| switch (e.evt) {
-        .mouse => |me| if (me.action == .press and !from.contains(me.p) and !outer.contains(me.p.toNatural())) {
-            open.* = false;
-        },
-        .key => |ke| if (!e.handled and ke.action == .down and ke.code == .escape) {
-            e.handled = true;
-            open.* = false;
-        },
-        else => {},
-    };
-    if (!open.* or tamamo_theme.app.lostFocus()) {
-        open.* = false;
-        dvui.refresh(null, @src(), null);
-        return false;
-    }
-    self.float.init(src, .{}, .{ .rect = spot });
-    self.bubble = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .margin = .{ .y = 8 }, .padding = .{ .x = 18, .y = 10, .w = 18, .h = 10 }, .corners = .all(9), .border = .all(1), .color_border = .{ .color = white(0.23) }, .background = true, .color_fill = .{ .color = look.bg } });
-    const tip = at.x + at.w / 2 - x;
-    const top = corner(self.bubble.data().borderRectScale());
-    top.fill(&.{ .{ tip, -6 }, .{ tip - 7, 1.5 }, .{ tip + 7, 1.5 } }, look.bg);
-    top.stroke(&.{ .{ tip - 6.5, 0.5 }, .{ tip, -6 }, .{ tip + 6.5, 0.5 } }, 1, white(0.23), false);
-    return true;
-}
-
 pub fn plain() dvui.Options {
     return .{ .gravity_y = 0.5, .margin = .{ .x = 6 }, .padding = .{ .x = 13, .y = 5, .w = 13, .h = 5 }, .font = look.font(14) };
 }
 
 pub fn button(src: std.lang.SourceLocation, text: []const u8, main_one: bool, opts: dvui.Options) bool {
     return dvui.button(src, text, .{ .draw_focus = false }, plain().override(.{ .style = if (main_one) .highlight else .control }).override(opts));
+}
+
+pub const section_h = 32;
+
+pub fn section(text: []const u8, idx: usize, above: f32) void {
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = idx, .expand = .horizontal, .margin = .{ .y = above, .h = 2 } });
+    defer box.deinit();
+    {
+        var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .h = 7 } });
+        defer line.deinit();
+        const mark = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 9, .h = 9 }, .gravity_y = 0.5 });
+        look.Pen.middle(mark.contentRectScale()).diamond(0, 0, 4.24, look.accent);
+        dvui.labelNoFmt(@src(), text, .{}, .{ .padding = .{ .x = 9 }, .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = look.accent } });
+    }
+    const rule = dvui.spacer(@src(), .{ .expand = .horizontal, .min_size_content = .{ .h = 3 } }).contentRectScale();
+    const p: look.Pen = .{ .x = rule.r.x, .y = @floor(rule.r.y + rule.r.h / 2) + 0.5, .s = rule.s };
+    const w = rule.r.w / rule.s;
+    p.stroke(&.{ .{ 0, 0 }, .{ w, 0 } }, 1 / p.s, look.line, false);
+    p.dot(1.5, 0, 1.5, look.dim);
+    p.dot(w - 1.5, 0, 1.5, look.dim);
 }

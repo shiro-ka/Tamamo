@@ -12,25 +12,7 @@ pub fn fine() dvui.Font {
 
 pub fn heading(text: []const u8, idx: usize) void {
     if (idx == 0 and std.mem.eql(u8, text, page_name)) return;
-    title(text, idx, if (idx == 0) 0 else 24);
-}
-
-pub fn title(text: []const u8, idx: usize, above: f32) void {
-    var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = idx, .expand = .horizontal, .margin = .{ .y = above, .h = 2 } });
-    defer box.deinit();
-    {
-        var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .h = 7 } });
-        defer line.deinit();
-        const mark = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 9, .h = 9 }, .gravity_y = 0.5 });
-        look.Pen.middle(mark.contentRectScale()).diamond(0, 0, 4.24, look.accent);
-        dvui.labelNoFmt(@src(), text, .{}, .{ .padding = .{ .x = 9 }, .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = look.accent } });
-    }
-    const rule = dvui.spacer(@src(), .{ .expand = .horizontal, .min_size_content = .{ .h = 3 } }).contentRectScale();
-    const p: look.Pen = .{ .x = rule.r.x, .y = @floor(rule.r.y + rule.r.h / 2) + 0.5, .s = rule.s };
-    const w = rule.r.w / rule.s;
-    p.stroke(&.{ .{ 0, 0 }, .{ w, 0 } }, 1 / p.s, look.line, false);
-    p.dot(1.5, 0, 1.5, look.dim);
-    p.dot(w - 1.5, 0, 1.5, look.dim);
+    look.kit.section(text, idx, if (idx == 0) 0 else 24);
 }
 
 pub fn note(text: []const u8, idx: usize) void {

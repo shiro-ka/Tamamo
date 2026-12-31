@@ -9,6 +9,7 @@ var grip: f32 = 0;
 var solids: [64]dvui.Rect = undefined;
 var solid_count: usize = 0;
 var scale: f32 = 1;
+pub var fixed = false;
 
 pub fn open(win: *dvui.Window) void {
     handle = win.backend.impl.window;
@@ -72,8 +73,8 @@ pub fn controls() bool {
     var box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1, .gravity_y = 0.5 });
     defer box.deinit();
     solid(box.data().borderRectScale().r);
-    if (control(.minimize, "最小化", 0)) _ = sdl.SDL_MinimizeWindow(handle);
-    if (control(.maximize, "最大化", 1)) _ = if (flags() & sdl.SDL_WINDOW_MAXIMIZED != 0) sdl.SDL_RestoreWindow(handle) else sdl.SDL_MaximizeWindow(handle);
+    if (!fixed and control(.minimize, "最小化", 0)) _ = sdl.SDL_MinimizeWindow(handle);
+    if (!fixed and control(.maximize, "最大化", 1)) _ = if (flags() & sdl.SDL_WINDOW_MAXIMIZED != 0) sdl.SDL_RestoreWindow(handle) else sdl.SDL_MaximizeWindow(handle);
     return control(.close, "閉じる", 2);
 }
 
