@@ -54,6 +54,7 @@ pub const Windows = struct {
 pub const Idle = struct {
     lock_minutes: u16 = 15,
     screen_off_minutes: u16 = 15,
+    locked_screen_off_minutes: u16 = 1,
     sleep_minutes: u16 = 0,
 
     pub const old_names = .{ .{ "lock", "lock_minutes" }, .{ "screen_off", "screen_off_minutes" }, .{ "sleep", "sleep_minutes" } };

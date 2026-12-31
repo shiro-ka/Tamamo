@@ -36,6 +36,7 @@ const Wl = struct {
     compositor_interface: *const Interface,
     region_interface: *const Interface,
     callback_interface: *const Interface,
+    seat_interface: *const Interface,
 };
 
 var wl: Wl = undefined;
@@ -52,6 +53,7 @@ fn load() bool {
         .{ "compositor_interface", "wl_compositor_interface" },
         .{ "region_interface", "wl_region_interface" },
         .{ "callback_interface", "wl_callback_interface" },
+        .{ "seat_interface", "wl_seat_interface" },
     }) |pair| {
         const p = std.c.dlsym(lib, pair[1]) orelse return false;
         @field(wl, pair[0]) = @ptrCast(@alignCast(p));
@@ -157,6 +159,82 @@ const lock_manager_interface: Interface = .{
     },
     .event_count = 0,
     .events = null,
+};
+
+const idle_notification_interface: Interface = .{
+    .name = "ext_idle_notification_v1",
+    .version = 2,
+    .method_count = 1,
+    .methods = &[_]Message{
+        .{ .name = "destroy", .signature = "", .types = &none },
+    },
+    .event_count = 2,
+    .events = &[_]Message{
+        .{ .name = "idled", .signature = "", .types = &none },
+        .{ .name = "resumed", .signature = "", .types = &none },
+    },
+};
+
+const idle_notifier_interface: Interface = .{
+    .name = "ext_idle_notifier_v1",
+    .version = 2,
+    .method_count = 3,
+    .methods = &[_]Message{
+        .{ .name = "destroy", .signature = "", .types = &none },
+        .{ .name = "get_idle_notification", .signature = "nuo", .types = &[_]?*const Interface{ &idle_notification_interface, null, null } },
+        .{ .name = "get_input_idle_notification", .signature = "2nuo", .types = &[_]?*const Interface{ &idle_notification_interface, null, null } },
+    },
+    .event_count = 0,
+    .events = null,
+};
+
+pub const Untouched = struct {
+    notifier: ?*Proxy = null,
+    seat: ?*Proxy = null,
+    now: bool = false,
+    wake: ?*const fn () void = null,
+
+    fn global(data: ?*anyopaque, registry: *Proxy, name: u32, iface: [*:0]const u8, version: u32) callconv(.c) void {
+        const self: *Untouched = @ptrCast(@alignCast(data));
+        if (std.mem.orderZ(u8, iface, idle_notifier_interface.name) == .eq and version >= 2) {
+            var args = [_]Arg{ .{ .u = name }, .{ .s = idle_notifier_interface.name }, .{ .u = 2 }, .{ .n = 0 } };
+            self.notifier = wl.marshal(registry, 0, &idle_notifier_interface, 2, 0, &args);
+        } else if (std.mem.orderZ(u8, iface, "wl_seat") == .eq and self.seat == null) {
+            var args = [_]Arg{ .{ .u = name }, .{ .s = "wl_seat" }, .{ .u = 1 }, .{ .n = 0 } };
+            self.seat = wl.marshal(registry, 0, wl.seat_interface, 1, 0, &args);
+        }
+    }
+
+    fn gone(_: ?*anyopaque, _: *Proxy, _: u32) callconv(.c) void {}
+
+    fn idled(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
+        const self: *Untouched = @ptrCast(@alignCast(data));
+        self.now = true;
+        if (self.wake) |f| f();
+    }
+
+    fn resumed(data: ?*anyopaque, _: *Proxy) callconv(.c) void {
+        const self: *Untouched = @ptrCast(@alignCast(data));
+        self.now = false;
+        if (self.wake) |f| f();
+    }
+
+    const registry_listener = [_]*const anyopaque{ @ptrCast(&global), @ptrCast(&gone) };
+    const listener = [_]*const anyopaque{ @ptrCast(&idled), @ptrCast(&resumed) };
+
+    pub fn start(self: *Untouched, on: *anyopaque, ms: u32, wake: *const fn () void) bool {
+        if (!load()) return false;
+        const display: *Proxy = @ptrCast(on);
+        self.* = .{ .wake = wake };
+        var args = [_]Arg{.{ .n = 0 }};
+        const registry = wl.marshal(display, 1, wl.registry_interface, wl.get_version(display), 0, &args) orelse return false;
+        _ = wl.add_listener(registry, &registry_listener, self);
+        _ = wl.roundtrip(display);
+        var fresh = [_]Arg{ .{ .n = 0 }, .{ .u = ms }, .{ .o = self.seat orelse return false } };
+        const p = wl.marshal(self.notifier orelse return false, 2, &idle_notification_interface, 2, 0, &fresh) orelse return false;
+        _ = wl.add_listener(p, &listener, self);
+        return true;
+    }
 };
 
 pub const Lock = struct {

@@ -2,6 +2,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const layer = @import("tamamo_wl");
 const tamamo_theme = @import("tamamo_theme");
+const desktop = @import("tamamo_desktop");
 const pam = @import("pam.zig");
 const secrets = @import("tamamo_secret");
 
@@ -82,6 +83,7 @@ pub fn main(init: std.process.Init) !u8 {
             return 0;
         }
         if (!told) return 1;
+        light(true);
         fast = if (seconds() - began < 5) fast + 1 else 0;
         if (fast >= 3) {
             if (standIn()) return 0;
@@ -120,6 +122,28 @@ fn standIn() bool {
     return status == 0;
 }
 
+fn light(on: bool) void {
+    const middle = std.c.fork();
+    if (middle < 0) return;
+    if (middle == 0) {
+        if (std.c.fork() == 0) {
+            const up = [_:null]?[*:0]const u8{ "/usr/libexec/tamamo-key", "wake", null };
+            const down = [_:null]?[*:0]const u8{ "/usr/bin/wlopm", "--off", "*", null };
+            const argv: [*:null]const ?[*:0]const u8 = if (on) &up else &down;
+            _ = std.c.execve(argv[0].?, argv, std.c.environ);
+        }
+        std.c._exit(0);
+    }
+    var status: c_int = 0;
+    while (std.c.waitpid(middle, &status, 0) < 0) {}
+}
+
+fn darkAfter() u32 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    return @as(u32, desktop.load(arena.allocator(), io).idle.locked_screen_off_minutes) * 60_000;
+}
+
 fn seconds() i64 {
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.MONOTONIC, &ts);
@@ -145,11 +169,19 @@ fn show(ready: i32) !u8 {
     if (!lock.start(display, &wake)) return error.NoLock;
     try addScreens(&lock);
     var told = false;
+    var untouched: layer.Untouched = .{};
+    var dark = false;
     while (true) {
         if (lock.finished) return refused;
         if (lock.locked and !told) {
             told = true;
             _ = linux.write(ready, "1", 1);
+            const ms = darkAfter();
+            if (ms > 0) _ = untouched.start(display, ms, &wake);
+        }
+        if (untouched.now != dark) {
+            dark = untouched.now;
+            light(!dark);
         }
         const nstime = c.SDL_GetTicksNS();
         for (screens[0..screen_n]) |s| {
@@ -160,7 +192,7 @@ fn show(ready: i32) !u8 {
         }
         if (stateNow() == .ok and lock.locked) return if (lock.unlock()) opened else 1;
         var e: c.SDL_Event = undefined;
-        if (!c.SDL_WaitEventTimeout(&e, untilNextMinute())) {
+        if (!c.SDL_WaitEventTimeout(&e, if (dark) -1 else untilNextMinute())) {
             if (stateNow() == .wrong or stateNow() == .broken) state.store(@backingInt(State.typing), .release);
             continue;
         }

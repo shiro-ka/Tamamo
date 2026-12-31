@@ -76,8 +76,9 @@ pub fn powerFrame(gpa: std.mem.Allocator) void {
     ui.heading("触っていないとき", 0);
     var changed = after("ロックするまで", 0, &i.lock_minutes);
     if (after("画面を消すまで", 1, &i.screen_off_minutes)) changed = true;
+    if (after("ロック中に画面を消すまで", 3, &i.locked_screen_off_minutes)) changed = true;
     if (after("スリープするまで", 2, &i.sleep_minutes)) changed = true;
-    ui.note("動画の再生中など、アプリが止めている間は数えません。スリープするときは、いつもロックします。", 0);
+    ui.note("動画の再生中など、アプリが止めている間は数えません。ロックしたあとは、いつも数えます。スリープするときは、いつもロックします。", 0);
     if (!changed) return;
     store(gpa);
     run.act(&.{ "pkill", "-f", "^swayidle -w timeout" });
