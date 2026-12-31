@@ -95,6 +95,7 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 const patience_ms = 4000;
+const most_offs = 3;
 
 fn heard(fd: i32, ms: i32) bool {
     var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -171,6 +172,8 @@ fn show(ready: i32) !u8 {
     var told = false;
     var untouched: layer.Untouched = .{};
     var dark = false;
+    var off_at: ?i64 = null;
+    var offs: u8 = 0;
     while (true) {
         if (lock.finished) return refused;
         if (lock.locked and !told) {
@@ -181,8 +184,15 @@ fn show(ready: i32) !u8 {
         }
         if (untouched.now != dark) {
             dark = untouched.now;
+            off_at = null;
+            offs = 0;
             light(!dark);
         }
+        if (off_at) |at| if (seconds() >= at) {
+            off_at = null;
+            offs += 1;
+            light(false);
+        };
         const nstime = c.SDL_GetTicksNS();
         for (screens[0..screen_n]) |s| {
             if (s.surf.ack()) |size| _ = c.SDL_SetWindowSize(s.window, @intCast(size[0]), @intCast(size[1]));
@@ -192,7 +202,7 @@ fn show(ready: i32) !u8 {
         }
         if (stateNow() == .ok and lock.locked) return if (lock.unlock()) opened else 1;
         var e: c.SDL_Event = undefined;
-        if (!c.SDL_WaitEventTimeout(&e, if (dark) -1 else untilNextMinute())) {
+        if (!c.SDL_WaitEventTimeout(&e, if (off_at != null) 500 else if (dark) -1 else untilNextMinute())) {
             if (stateNow() == .wrong or stateNow() == .broken) state.store(@backingInt(State.typing), .release);
             continue;
         }
@@ -206,6 +216,7 @@ fn show(ready: i32) !u8 {
         if (changed) {
             dropScreens();
             try addScreens(&lock);
+            if (dark and offs < most_offs) off_at = seconds() + 3;
         }
     }
 }
