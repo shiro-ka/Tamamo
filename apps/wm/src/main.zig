@@ -201,6 +201,7 @@ const Window = struct {
     told_own: ?bool = null,
     fresh: bool = true,
     ready: enum { waiting, sized, yes } = .waiting,
+    wait_until: i128 = 0,
     born: i128 = 0,
     closed: bool = false,
     want_close: bool = false,
@@ -809,6 +810,7 @@ fn addWindow(obj: *river.WindowV1) !void {
     const w = try gpa.create(Window);
     next_id += 1;
     w.* = .{ .obj = obj, .node = try obj.getNode(), .id = next_id, .born = nowNs() };
+    w.wait_until = w.born + wait_new_ns;
     try windows.append(gpa, w);
     obj.setListener(*Window, onWindow, w);
 }
@@ -875,8 +877,15 @@ fn adopt(w: *Window, parent: ?*river.WindowV1) void {
 
 fn lift(w: *Window) void {
     w.floating = true;
-    w.w = 0;
-    w.h = 0;
+    if (!w.fullscreen) {
+        w.maximized = false;
+        w.w = 0;
+        w.h = 0;
+        for (w.space.stack.items) |x| if (x.fullscreen) {
+            x.fullscreen = false;
+            x.maximized = true;
+        };
+    }
     w.space.settle(w) catch |err| std.log.err("settle: {}", .{err});
 }
 
@@ -1111,6 +1120,7 @@ fn nowMs() u32 {
 }
 
 const chord_ns = 300 * std.time.ns_per_ms;
+const wait_new_ns = 400 * std.time.ns_per_ms;
 
 const echo_ns = std.time.ns_per_s;
 
@@ -1124,8 +1134,8 @@ fn waitMs() i32 {
     for ([_]i128{ restore_at, scatter_at, ring_rest, glide_at }) |t| if (t != 0) {
         next = @min(next, t);
     };
-    for (windows.items) |w| if (w.watch.at != 0) {
-        next = @min(next, w.watch.at);
+    for (windows.items) |w| for ([_]i128{ w.watch.at, w.wait_until }) |t| if (t != 0) {
+        next = @min(next, t);
     };
     if (next == std.math.maxInt(i128)) return -1;
     return @intCast(@min(60_000, @divTrunc(@max(0, next - nowNs()) + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
@@ -1147,9 +1157,10 @@ fn onTime() bool {
     if (takeDue(&ring_rest, now)) again = true;
     if (takeDue(&glide_at, now)) again = true;
     if (scatter_at != 0 and now >= scatter_at) again = true;
-    for (windows.items) |w| if (lookAt(w, now)) {
-        again = true;
-    };
+    for (windows.items) |w| {
+        if (lookAt(w, now)) again = true;
+        if (takeDue(&w.wait_until, now)) again = true;
+    }
     if (takeDue(&restore_at, now)) spawn("tamamo-settings --restore-screens");
     return again;
 }
@@ -2679,6 +2690,7 @@ fn manage() !void {
         for (seats.items) |s| s.refocus = true;
     } else if (w.ready == .sized) {
         w.ready = .yes;
+        w.wait_until = 0;
     };
     for (seats.items) |s| {
         if (s.xkb) |x| if (s.watching != (mode == .switching)) {
@@ -2826,7 +2838,7 @@ fn arrange(o: *Output) void {
     if (s.top()) |t| s.tiles.activate(t);
     s.tiles.layout(a.inset(gap), gap);
     const coming = for (s.stack.items) |w| {
-        if (w.ready != .yes and w.isTiled()) break true;
+        if (w.wait_until != 0 and w.isTiled()) break true;
     } else false;
     for (s.stack.items) |w| {
         if (w.minimized) continue;
@@ -2972,7 +2984,7 @@ fn show(o: *Output, w: *Window) void {
         const around = if (!w.float_known) a else w.float;
         const width = @min(w.w + 2 * border, a.w);
         const height = @min(w.h + 2 * border + w.barHeight(), a.h);
-        const middle = !w.float_known or w.parent != null;
+        const middle = !w.float_known or w.fixed or w.parent != null;
         const x = if (middle) around.x + @divTrunc(around.w - width, 2) else around.x;
         const y = if (middle) around.y + @divTrunc(around.h - height, 2) else around.y;
         w.float = .{ .x = x, .y = y, .w = width, .h = height };
