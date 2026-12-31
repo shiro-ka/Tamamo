@@ -22,7 +22,7 @@ const body_h = 226;
 const icon_y = 25;
 const label_y = 54;
 const line_h = 31;
-const left_w = 290;
+const least_left = 290;
 const shot_h = 60;
 const shot_w = 112;
 const shot_gap = 12;
@@ -328,6 +328,7 @@ const Layout = struct {
     rs: dvui.RectScale,
     x: f32,
     w: f32,
+    left: f32,
     line: f32,
     body: f32,
     grid: Rect,
@@ -348,10 +349,13 @@ const Layout = struct {
         l.w = w - 52;
         l.body = bottom - 18 - body_h;
         l.line = l.body - line_h;
-        const gx = l.x + left_w + 26;
-        l.grid = .{ .x = gx, .y = l.body, .w = l.x + l.w - 14 - gx, .h = rows * row_h };
-        l.cols = @max(1, @as(usize, @trunc(l.grid.w / 106)));
-        l.cell = l.grid.w / @as(f32, @floatFromInt(l.cols));
+        const right = l.w - 14 - least_left - 26;
+        const all: usize = @max(1, @as(usize, @trunc(right / 106)));
+        l.cell = right / @as(f32, @floatFromInt(all));
+        const given = all / 10;
+        l.cols = all - given;
+        l.left = least_left + @as(f32, @floatFromInt(given)) * l.cell;
+        l.grid = .{ .x = l.x + l.left + 26, .y = l.body, .w = right + least_left - l.left, .h = rows * row_h };
         const n: f32 = @floatFromInt(shot_n);
         l.shots_x = l.x + @max(0, (l.w - n * shot_w - (n - 1) * shot_gap) / 2);
         return l;
@@ -747,7 +751,7 @@ fn board(p: hud.Pen, w: f32, h: f32, tip: f32, t: f32) void {
 const Knob = enum { play, next };
 
 fn knobRect(l: Layout, k: Knob) Rect {
-    return .{ .x = l.x + left_w - (if (k == .play) @as(f32, 62) else 32), .y = l.body + row_h + row_h / 2 - 17, .w = 30, .h = 34 };
+    return .{ .x = l.x + l.left - (if (k == .play) @as(f32, 62) else 32), .y = l.body + row_h + row_h / 2 - 17, .w = 30, .h = 34 };
 }
 
 fn knobAt(l: Layout, p: dvui.Point.Physical) ?Knob {
@@ -773,7 +777,7 @@ fn player(l: Layout) void {
         p.dot(-6.5, 7, 3, hud.dim);
         p.dot(4.5, 5, 3, hud.dim);
     }
-    const w = left_w - 52 - 70;
+    const w = l.left - 52 - 70;
     const font = dvui.themeGet().font_body;
     if (s.artist.len == 0) text(l, s.title, font.withSize(13), .{ .x = l.x + 52, .y = y, .w = w, .h = 42 }, false, hud.ink) else {
         text(l, s.title, font.withSize(13), .{ .x = l.x + 52, .y = y + 2, .w = w, .h = 19 }, false, hud.ink);
@@ -1124,15 +1128,15 @@ fn nameRect(l: Layout, at: usize) Rect {
 fn search(l: Layout) void {
     const y = l.body + row_h / 2 - 23;
     const p = l.pen(l.x, y);
-    p.fill(&.{ .{ 14, 2 }, .{ 2, 44 }, .{ left_w - 14, 44 }, .{ left_w - 2, 2 } }, Color{ .r = 255, .g = 255, .b = 255, .a = 23 });
+    p.fill(&.{ .{ 14, 2 }, .{ 2, 44 }, .{ l.left - 14, 44 }, .{ l.left - 2, 2 } }, Color{ .r = 255, .g = 255, .b = 255, .a = 23 });
     p.stroke(&.{ .{ 14, 2 }, .{ 2, 44 } }, 1.2, hud.accent, false);
     const glass = Color{ .r = 255, .g = 255, .b = 255, .a = 115 };
-    p.arc(left_w - 28, 21.5, 5.5, 0, std.math.tau, 1.4, glass);
-    p.stroke(&.{ .{ left_w - 24.1, 25.4 }, .{ left_w - 20.1, 29.4 } }, 1.4, glass, false);
-    const font = dvui.themeGet().font_body.withSize(19);
+    p.arc(l.left - 28, 21.5, 5.5, 0, std.math.tau, 1.4, glass);
+    p.stroke(&.{ .{ l.left - 24.1, 25.4 }, .{ l.left - 20.1, 29.4 } }, 1.4, glass, false);
+    const font = dvui.themeGet().font_body.withSize(15);
     const h = @ceil(font.textHeight());
     var te: dvui.TextEntryWidget = undefined;
-    te.init(@src(), .{ .text = .{ .buffer = query[0 .. query.len - 1] } }, .{ .rect = .{ .x = l.x + 24, .y = y + @round((46 - h) / 2), .w = left_w - 66, .h = h }, .margin = .{}, .padding = .{}, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.ink } });
+    te.init(@src(), .{ .text = .{ .buffer = query[0 .. query.len - 1] } }, .{ .rect = .{ .x = l.x + 24, .y = y + @round((46 - h) / 2), .w = l.left - 66, .h = h }, .margin = .{}, .padding = .{}, .border = .{}, .background = false, .font = font, .color_text = .{ .color = hud.ink } });
     te.processEvents();
     te.drawBeforeText();
     te.textLayout.addText(te.getText(), te.data().options.strip());
@@ -1182,12 +1186,12 @@ fn person(l: Layout) void {
     p.arc(0, 0, 17, 0, std.math.tau, 1.6, hud.ink);
     p.arc(0, -4, 5.5, 0, std.math.tau, 1.6, hud.ink);
     p.arc(0, 14, 11, std.math.pi * 1.08, std.math.pi * 1.92, 1.6, hud.ink);
-    text(l, user, dvui.themeGet().font_body.withSize(15), .{ .x = l.x + 44, .y = y, .w = left_w - 44 - 148, .h = 38 }, false, hud.ink);
+    text(l, user, dvui.themeGet().font_body.withSize(15), .{ .x = l.x + 44, .y = y, .w = l.left - 44 - 148, .h = 38 }, false, hud.ink);
 }
 
 fn buttonRect(l: Layout, b: Button) Rect {
     const i: f32 = @floatFromInt(@backingInt(b));
-    return .{ .x = l.x + left_w - 144 + i * 36, .y = l.body + 2 * row_h + row_h / 2 - 18, .w = 36, .h = 36 };
+    return .{ .x = l.x + l.left - 144 + i * 36, .y = l.body + 2 * row_h + row_h / 2 - 18, .w = 36, .h = 36 };
 }
 
 fn pressed(l: Layout) ?Button {
