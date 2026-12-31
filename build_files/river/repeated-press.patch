@@ -1,0 +1,23 @@
+--- a/river/Keyboard.zig
++++ b/river/Keyboard.zig
+@@ -38,6 +38,7 @@
+ /// Not equivalent to wlr_keyboard.keycodes.
+ /// This state is necessary to handle removing keyboards from groups properly.
+ pressed: std.AutoArrayHashMapUnmanaged(u32, void) = .empty,
++down: [768]bool = @splat(false),
+ /// Only null during initialization or due to allocation failure.
+ group: ?*KeyboardGroup = null,
+ 
+@@ -217,6 +218,12 @@
+     const keyboard: *Keyboard = @fieldParentPtr("key", listener);
+     assert(!keyboard.device_destroyed);
+ 
++    if (event.keycode < keyboard.down.len) {
++        const down = &keyboard.down[event.keycode];
++        if (event.state == .pressed and down.*) return;
++        down.* = event.state == .pressed;
++    }
++
+     if (keyboard.group) |group| {
+         if (group.processKeyBuiltin(event)) {
+             return;
