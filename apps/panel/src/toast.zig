@@ -20,6 +20,14 @@ const body_h = 24;
 const face_h = 44;
 const wide_h = 120;
 const button_h = 30;
+const face_gap = 8;
+const wide_gap = 10;
+const bar_gap = 10;
+const bar_h = 4;
+const button_gap = 10;
+const open_ms = 620;
+const shut_ms = 260;
+const glide_ms = 200;
 const body_lines = 4;
 const most = 2 * notify.max_notes;
 
@@ -71,19 +79,15 @@ pub fn lively() bool {
 }
 
 fn moves(s: *const Slot, now: i128) bool {
-    return part(now, s.born, 620) < 1 or s.gone != 0 or part(now, s.moved, 200) < 1;
+    return part(now, s.born, open_ms) < 1 or s.gone != 0 or part(now, s.moved, glide_ms) < 1;
 }
 
 pub fn opened() void {
     spot_n = std.math.maxInt(usize);
 }
 
-fn big() f32 {
-    return tamamo_theme.current.font_size / 17;
-}
-
 fn tall(px: f32) f32 {
-    return @round(px * big());
+    return @round(px * hud.big());
 }
 
 fn titleFont() dvui.Font {
@@ -184,11 +188,11 @@ fn measure(s: *Slot) void {
     h += tall(body_h) * @as(f32, @floatFromInt(s.body_n));
     h += switch (s.picture) {
         .none => 0,
-        .face => face_h + 8,
-        .wide => wide_h + 10,
+        .face => face_h + face_gap,
+        .wide => wide_h + wide_gap,
     };
-    if (n.value != null) h += 14;
-    if (n.action_n > 0) h += 10 + tall(button_h);
+    if (n.value != null) h += bar_gap + bar_h;
+    if (n.action_n > 0) h += button_gap + tall(button_h);
     s.h = @ceil(h);
 }
 
@@ -202,7 +206,7 @@ fn part(now: i128, since: i128, ms: f32) f32 {
 }
 
 fn yNow(s: *const Slot, now: i128) f32 {
-    return s.from + (s.y - s.from) * hud.easeOut(part(now, s.moved, 200));
+    return s.from + (s.y - s.from) * hud.easeOut(part(now, s.moved, glide_ms));
 }
 
 fn stack(now: i128, bottom: bool, room: f32) void {
@@ -348,7 +352,11 @@ fn mark(p: hud.Pen, which: Mark, size: f32, color: Color) void {
 fn gem(p: hud.Pen, s: *const Slot, look: Look, k: f32) void {
     if (k <= 0) return;
     const q = p.scaled(k);
-    const back = look.top.opacity(255.0 / 251.0);
+    const back = solid: {
+        var c = look.top;
+        c.a = 255;
+        break :solid c;
+    };
     q.diamond(0, 0, 28.3, (Color{ .r = 255, .g = 255, .b = 255, .a = 255 }).opacity(0.19));
     q.diamond(0, 0, 26.9, back);
     q.diamond(0, 0, 22.6, look.on);
@@ -426,8 +434,8 @@ fn draw(cc: *notify.Center, s: *Slot, now: i128) void {
     rs.r.y = @round(rs.r.y);
     rs.r.h = bottom - rs.r.y;
     const hair = @max(1, @round(rs.s));
-    const open = part(now, s.born, 620);
-    const shut = if (s.gone == 0) 0 else part(now, s.gone, 260);
+    const open = part(now, s.born, open_ms);
+    const shut = if (s.gone == 0) 0 else part(now, s.gone, shut_ms);
     const spread = if (s.gone == 0) hud.easeOut(open / 0.45) else 1 - hud.easeOut((shut - 0.55) / 0.45);
     const fall = if (s.gone == 0) hud.easeOut((open - 0.45) / 0.55) else 1 - 0.96 * hud.easeOut(shut / 0.55);
     if (moves(s, now)) dvui.refresh(null, @src(), null);
@@ -460,25 +468,25 @@ fn draw(cc: *notify.Center, s: *Slot, now: i128) void {
         at += tall(body_h);
     }
     if (s.picture != .none) {
-        const gap: f32 = if (s.picture == .wide) 10 else 8;
+        const gap: f32 = if (s.picture == .wide) wide_gap else face_gap;
         drawPicture(rs, s, at + gap);
         at += gap + @as(f32, if (s.picture == .wide) wide_h else face_h);
     }
     if (n.value) |v| {
-        const p = (hud.Pen{ .x = rs.r.x, .y = rs.r.y, .s = rs.s }).moved(side, at + 10);
-        const bar: dvui.Rect.Physical = .{ .x = p.x, .y = @round(p.y), .w = inner * rs.s, .h = @round(4 * rs.s) };
+        const p = (hud.Pen{ .x = rs.r.x, .y = rs.r.y, .s = rs.s }).moved(side, at + bar_gap);
+        const bar: dvui.Rect.Physical = .{ .x = p.x, .y = @round(p.y), .w = inner * rs.s, .h = @round(bar_h * rs.s) };
         bar.fill(.all(0), .{ .color = .{ .color = .{ .r = 255, .g = 255, .b = 255, .a = 36 } }, .fade = 0 });
         var filled = bar;
         filled.w = @round(bar.w * @as(f32, @floatFromInt(v)) / 100);
         if (v > 0) filled.fill(.all(0), .{ .color = .{ .color = look.on }, .fade = 0 });
-        at += 14;
+        at += bar_gap + bar_h;
     }
     if (s.gone != 0) return;
     if (n.action_n > 0) {
         const count: f32 = @floatFromInt(n.action_n);
         const w = (inner - 8 * (count - 1)) / count;
         for (n.actions[0..n.action_n], 0..) |a, i| {
-            if (plate(@src(), i, a.label.get(), .{ .x = side + (w + 8) * @as(f32, @floatFromInt(i)), .y = at + 10, .w = w, .h = tall(button_h) })) cc.invoke(n.id, a.key.get());
+            if (plate(@src(), i, a.label.get(), .{ .x = side + (w + 8) * @as(f32, @floatFromInt(i)), .y = at + button_gap, .w = w, .h = tall(button_h) })) cc.invoke(n.id, a.key.get());
         }
     }
     if (box.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt) and main.notes_inside) {
@@ -493,7 +501,7 @@ pub fn frame(cc: *notify.Center, bottom: bool, room: f32) ?[]const [4]i32 {
     const now = main.nowNs();
     var i: usize = 0;
     while (i < slot_n) {
-        if (slots[i].gone != 0 and part(now, slots[i].gone, 260) >= 1) remove(i) else i += 1;
+        if (slots[i].gone != 0 and part(now, slots[i].gone, shut_ms) >= 1) remove(i) else i += 1;
     }
     stack(now, bottom, room - above);
     var all = dvui.overlay(@src(), .{ .expand = .both });

@@ -212,7 +212,7 @@ pub fn active() bool {
     return !trip.dropped.load(.acquire) and !trip.over.load(.acquire);
 }
 
-pub fn finished() bool {
+pub fn settle() bool {
     const trip = now orelse return true;
     if (!trip.over.load(.acquire)) return false;
     now = null;
