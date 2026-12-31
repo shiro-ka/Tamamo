@@ -12,7 +12,7 @@ commands=(
     7z awk bluetoothctl brightnessctl busctl cut dbus-update-activation-environment env ffmpegthumbnailer
     flatpak gio grep grim gsettings gzip kreadconfig6 kwriteconfig6 loginctl nmcli notify-send pactl pkill playerctl pw-dump pw-play rfkill river
     rpm-ostree setsid sh slurp startplasma-wayland swayidle swaylock systemctl systemd-inhibit tail tamamo tar unar wl-copy
-    wlopm wlr-randr wpctl xdg-open xdg-user-dir
+    wlopm wlr-randr wpctl xdg-open xdg-user-dir xrdb
 )
 for name in "${commands[@]}"; do
     command -v "${name}" > /dev/null || miss "command ${name}"
