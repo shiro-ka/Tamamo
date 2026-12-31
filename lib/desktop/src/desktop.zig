@@ -73,11 +73,13 @@ pub const Term = struct {
     menu_button: MenuButton = .menu,
     see_through: u8 = 25,
     font_size: u8 = 12,
+    cursor: Cursor = .line,
     ask_close: bool = true,
     tell_done: bool = true,
 
     pub const old_names = .{.{ "right", "menu_button" }};
     pub const MenuButton = enum { menu, paste };
+    pub const Cursor = enum { line, block, underline };
 };
 
 pub const Tank = struct {

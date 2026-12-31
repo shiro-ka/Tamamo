@@ -110,6 +110,7 @@ const Tab = struct {
             .cols = 80,
             .rows = 24,
             .max_scrollback_bytes = 10_000_000,
+            .default_cursor_style = cursorOf(like),
             .colors = .{
                 .background = .init(rgb(theme.bg)),
                 .foreground = .init(rgb(theme.text)),
@@ -222,7 +223,20 @@ fn init(win: *dvui.Window) !void {
     kit.dress(win);
 }
 
+fn cursorOf(t: desktop.Term) vt.CursorStyle {
+    return switch (t.cursor) {
+        .line => .bar,
+        .block => .block,
+        .underline => .underline,
+    };
+}
+
 fn wear(t: desktop.Term) void {
+    if (t.cursor != like.cursor) for (tabs.items) |x| {
+        x.lock.lockUncancelable(dvui.io);
+        defer x.lock.unlock(dvui.io);
+        x.term.setDefaultCursorStyle(cursorOf(t));
+    };
     like = t;
     glass.a = @intCast((100 - @as(u32, @min(100, t.see_through))) * 255 / 100);
     font_size = std.math.clamp(@as(f32, @floatFromInt(t.font_size)), prefs.min_font, prefs.max_font);
@@ -1206,12 +1220,14 @@ fn draw(wd: *dvui.WidgetData, grid: Grid, fonts: *const Fonts, focused: bool) !v
         if (cur_x) |cx| if (cx < n) {
             const wide: usize = if (cells.get(cx).raw.wide == .wide) 2 else 1;
             const r = grid.rect(cx, y, wide);
-            const c = if (cur.view.colors.cursor) |v| color(v) else theme.accent;
+            const full = if (cur.view.colors.cursor) |v| color(v) else theme.accent;
+            const style = cur.view.cursor.visual_style;
+            const c = if (focused or style == .block) full else full.opacity(0.5);
             if (block) {
                 r.fill(.{}, .{ .color = .{ .color = c } });
-            } else if (!focused) {
+            } else if (!focused and style == .block) {
                 r.insetAll(line_w / 2).stroke(.{}, .{ .thickness = line_w, .color = .{ .color = c }, .closed = true });
-            } else switch (cur.view.cursor.visual_style) {
+            } else switch (style) {
                 .underline => (dvui.Rect.Physical{ .x = r.x, .y = r.y + r.h - 2 * line_w, .w = r.w, .h = 2 * line_w }).fill(.{}, .{ .color = .{ .color = c } }),
                 else => (dvui.Rect.Physical{ .x = r.x, .y = r.y, .w = 2 * line_w, .h = r.h }).fill(.{}, .{ .color = .{ .color = c } }),
             }

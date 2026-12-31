@@ -8,7 +8,7 @@ const sdl = dvui.backend.c;
 
 const width = 460;
 const row_h = 44;
-const height: f32 = kit.head_height + 24 + 2 * kit.section_h + 24 + 5 * row_h + 22;
+const height: f32 = kit.head_height + 24 + 2 * kit.section_h + 24 + 6 * row_h + 22;
 const live_ns = 150 * std.time.ns_per_ms;
 
 pub fn open() void {
@@ -107,6 +107,11 @@ pub fn frame() !dvui.App.Result {
             var part = std.math.clamp((@as(f32, @floatFromInt(now.font_size)) - prefs.min_font) / span, 0, 1);
             const text = try std.fmt.allocPrint(a, "{d}", .{now.font_size});
             if (slide(1, "文字の大きさ", &part, 1 / span, text)) now.font_size = @round(prefs.min_font + std.math.clamp(part, 0, 1) * span);
+        }
+        {
+            const box = line(5, "カーソルの形");
+            defer box.deinit();
+            if (kit.choose(@src(), &.{ "線", "四角", "下線" }, @backingInt(now.cursor), .{ .margin = .{} })) |i| now.cursor = @fromBackingInt(@intCast(i));
         }
         kit.section("操作", 1, 24);
         {
