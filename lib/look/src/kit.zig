@@ -128,6 +128,7 @@ pub fn filterBack(wd: *dvui.WidgetData) void {
 
 pub fn dress(win: *dvui.Window) void {
     look.wear(win);
+    look.readMotion();
     look.frame.open(win);
 }
 

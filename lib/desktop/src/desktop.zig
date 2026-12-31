@@ -119,6 +119,36 @@ pub fn save(a: std.mem.Allocator, io: std.Io, s: Settings) !void {
     return config.save(Settings, a, io, file, s);
 }
 
+fn stillIn(text: []const u8) bool {
+    var on = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len > 0 and line[0] == '[') {
+            on = std.mem.eql(u8, line, "[KDE]");
+            continue;
+        }
+        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
+        if (!on or !std.mem.eql(u8, std.mem.trim(u8, line[0..eq], " "), "AnimationDurationFactor")) continue;
+        return (std.fmt.parseFloat(f32, std.mem.trim(u8, line[eq + 1 ..], " ")) catch 1) == 0;
+    }
+    return false;
+}
+
+pub fn kdeMoves(a: std.mem.Allocator, io: std.Io) bool {
+    const path = std.fs.path.join(a, &.{ config.folder(a) catch return true, "kdeglobals" }) catch return true;
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return true;
+    return !stillIn(text);
+}
+
+pub fn moves(a: std.mem.Allocator, io: std.Io, w: Windows) bool {
+    return switch (w.motion) {
+        .desktop => kdeMoves(a, io),
+        .on => true,
+        .off => false,
+    };
+}
+
 pub fn placed(part: f32, whole: i32, size: i32) i32 {
     return @intFromFloat(@round(std.math.clamp(part, 0, 1) * @as(f32, @floatFromInt(@max(0, whole - size)))));
 }
@@ -196,4 +226,10 @@ test "the old file is read until the new one is saved, and stays" {
     try config.write(Settings, a, t.io, names[0], now);
     try t.expectEqual(8, config.readFirst(Settings, a, t.io, &names).idle.lock_minutes);
     try t.expectEqualStrings(old_text, try tmp.dir.readFileAlloc(t.io, "w.zon", a, .limited(1000)));
+}
+
+test "motion follows the desktop" {
+    try std.testing.expect(stillIn("[General]\nx=1\n[KDE]\nAnimationDurationFactor=0\n"));
+    try std.testing.expect(!stillIn("[KDE]\nAnimationDurationFactor=0.5\n"));
+    try std.testing.expect(!stillIn("[Other]\nAnimationDurationFactor=0\n"));
 }

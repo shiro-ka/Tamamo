@@ -262,11 +262,7 @@ fn init(win: *dvui.Window) !void {
     tamamo_theme.app.before_exit = &stopJob;
     tamamo_theme.app.start(dvui.io);
     look.wear(win);
-    {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        look.still = desktop.load(arena.allocator(), dvui.io).windows.motion == .off;
-    }
+    look.readMotion();
 
     const home = std.mem.span(std.c.getenv("HOME") orelse "/");
     home_path = try gpa.dupe(u8, home);

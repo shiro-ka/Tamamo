@@ -1,5 +1,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
+const desktop = @import("tamamo_desktop");
 const tamamo_theme = @import("tamamo_theme");
 
 pub const frame = @import("frame.zig");
@@ -52,13 +53,17 @@ const orbit = hex(0x5f6165);
 pub const off = hex(0x6f737d);
 pub const off_lit = hex(0xa3a7b1);
 
+pub fn big() f32 {
+    return tamamo_theme.current.font_size / 17;
+}
+
 pub fn font(px: f32) dvui.Font {
-    return dvui.themeGet().font_body.withSize(px * 0.783 * tamamo_theme.current.font_size / 17);
+    return dvui.themeGet().font_body.withSize(px * 0.783 * big());
 }
 
 pub fn wear(win: *dvui.Window) void {
     var t = win.theme;
-    const body = t.font_body.withSize(16 * 0.783 * tamamo_theme.current.font_size / 17);
+    const body = t.font_body.withSize(16 * 0.783 * big());
     t.name = "tamamo hud";
     t.font_body = body;
     t.font_heading = body;
@@ -395,6 +400,13 @@ pub fn more(side: anytype) [3]Spot {
 }
 
 pub var still = false;
+
+pub fn readMotion() void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    still = !desktop.moves(a, dvui.io, desktop.load(a, dvui.io).windows);
+}
 
 pub fn glide(id: dvui.Id, name: []const u8, target: f32, seconds: f32) f32 {
     if (still) {

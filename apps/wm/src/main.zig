@@ -2003,12 +2003,7 @@ fn loadLook() void {
     title_bar = look.title_bar;
     drag_gaps = look.drag_gaps;
     when_small = look.when_small;
-    const moves = switch (look.motion) {
-        .desktop => ring.desktopMoves(arena.allocator(), io),
-        .on => true,
-        .off => false,
-    };
-    glide_ms = if (moves) @min(look.glide_ms, 1000) else 0;
+    glide_ms = if (desktop.moves(arena.allocator(), io, look)) @min(look.glide_ms, 1000) else 0;
     var bar = panel.load(gpa, io);
     defer bar.deinit();
     away = switch (bar.settings.side) {

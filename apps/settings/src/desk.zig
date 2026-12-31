@@ -41,9 +41,20 @@ fn load(gpa: std.mem.Allocator) void {
     base = set.?;
 }
 
+var kde_moves: ?bool = null;
+
 pub fn moves() bool {
     load(std.heap.c_allocator);
-    return set.?.windows.motion != .off;
+    return switch (set.?.windows.motion) {
+        .desktop => kde_moves orelse asked: {
+            var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+            defer arena.deinit();
+            kde_moves = desktop.kdeMoves(arena.allocator(), dvui.io);
+            break :asked kde_moves.?;
+        },
+        .on => true,
+        .off => false,
+    };
 }
 
 const minutes = [_]u16{ 0, 1, 3, 5, 10, 15, 30, 60, 120 };

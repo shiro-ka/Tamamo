@@ -1938,12 +1938,7 @@ fn loadWidgets() void {
     const all = desktop.load(arena.allocator(), io);
     timer.set = all.timer;
     clip_set = all.clipboard;
-    const moves = switch (all.windows.motion) {
-        .desktop => ring.desktopMoves(arena.allocator(), io),
-        .on => true,
-        .off => false,
-    };
-    motion_ms = if (moves) @min(all.windows.glide_ms, 1000) else 0;
+    motion_ms = if (desktop.moves(arena.allocator(), io, all.windows)) @min(all.windows.glide_ms, 1000) else 0;
     if (notes_set.corner != all.notifications.corner) cards_dirty = true;
     notes_set = all.notifications;
     if (center) |n| {

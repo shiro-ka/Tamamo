@@ -1,5 +1,6 @@
 const std = @import("std");
 const config = @import("tamamo_config");
+const desktop = @import("tamamo_desktop");
 const link = @import("tamamo_link");
 
 pub const Item = link.Item;
@@ -36,31 +37,9 @@ pub fn load(a: std.mem.Allocator, io: std.Io) Settings {
     return config.load(Settings, a, io, file);
 }
 
-pub fn stillIn(text: []const u8) bool {
-    var on = false;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len > 0 and line[0] == '[') {
-            on = std.mem.eql(u8, line, "[KDE]");
-            continue;
-        }
-        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
-        if (!on or !std.mem.eql(u8, std.mem.trim(u8, line[0..eq], " "), "AnimationDurationFactor")) continue;
-        return (std.fmt.parseFloat(f32, std.mem.trim(u8, line[eq + 1 ..], " ")) catch 1) == 0;
-    }
-    return false;
-}
-
 pub fn moves(a: std.mem.Allocator, io: std.Io, s: Settings) bool {
     if (s.motion != .desktop) return s.motion == .on;
-    return desktopMoves(a, io);
-}
-
-pub fn desktopMoves(a: std.mem.Allocator, io: std.Io) bool {
-    const path = std.fs.path.join(a, &.{ config.folder(a) catch return true, "kdeglobals" }) catch return true;
-    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return true;
-    return !stillIn(text);
+    return desktop.kdeMoves(a, io);
 }
 
 pub fn far(a: [2]i32, b: [2]i32, d: i32) bool {
@@ -124,12 +103,6 @@ test "arrows combine into diagonals" {
     try std.testing.expectEqual(@as(usize, 7), step(6, 0));
     try std.testing.expectEqual(@as(usize, 4), step(0, 4));
     try std.testing.expectEqual(@as(usize, 2), step(1, 2));
-}
-
-test "motion follows the desktop" {
-    try std.testing.expect(stillIn("[General]\nx=1\n[KDE]\nAnimationDurationFactor=0\n"));
-    try std.testing.expect(!stillIn("[KDE]\nAnimationDurationFactor=0.5\n"));
-    try std.testing.expect(!stillIn("[Other]\nAnimationDurationFactor=0\n"));
 }
 
 test "settings written before the names changed keep every value" {
