@@ -96,6 +96,7 @@ pub fn main(init: std.process.Init) !u8 {
 
 const patience_ms = 4000;
 const most_offs = 3;
+const relight_s = 4;
 
 fn heard(fd: i32, ms: i32) bool {
     var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -174,6 +175,7 @@ fn show(ready: i32) !u8 {
     var dark = false;
     var off_at: ?i64 = null;
     var offs: u8 = 0;
+    var lit_at: ?i64 = null;
     while (true) {
         if (lock.finished) return refused;
         if (lock.locked and !told) {
@@ -187,6 +189,7 @@ fn show(ready: i32) !u8 {
             off_at = null;
             offs = 0;
             light(!dark);
+            lit_at = if (dark) null else seconds();
         }
         if (off_at) |at| if (seconds() >= at) {
             off_at = null;
@@ -200,7 +203,10 @@ fn show(ready: i32) !u8 {
             draw();
             _ = try s.win.end(.{});
         }
-        if (stateNow() == .ok and lock.locked) return if (lock.unlock()) opened else 1;
+        if (stateNow() == .ok and lock.locked) {
+            if (dark) light(true);
+            return if (lock.unlock()) opened else 1;
+        }
         var e: c.SDL_Event = undefined;
         if (!c.SDL_WaitEventTimeout(&e, if (off_at != null) 500 else if (dark) -1 else untilNextMinute())) {
             if (stateNow() == .wrong or stateNow() == .broken) state.store(@backingInt(State.typing), .release);
@@ -210,7 +216,13 @@ fn show(ready: i32) !u8 {
         while (true) {
             if (e.type == c.SDL_EVENT_QUIT) return 1;
             if (e.type == c.SDL_EVENT_DISPLAY_ADDED or e.type == c.SDL_EVENT_DISPLAY_REMOVED) changed = true;
-            if (e.type == c.SDL_EVENT_KEY_DOWN) onKey(&e.key);
+            if (e.type == c.SDL_EVENT_KEY_DOWN) {
+                if (lit_at) |at| if (seconds() - at >= relight_s) {
+                    lit_at = seconds();
+                    light(true);
+                };
+                onKey(&e.key);
+            }
             if (!c.SDL_PollEvent(&e)) break;
         }
         if (changed) {
