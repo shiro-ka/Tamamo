@@ -546,7 +546,6 @@ pub fn main(init: std.process.Init) !u8 {
     limbo = .init();
     ring_arena = .init(gpa);
     ring_set = ring.load(ring_arena.allocator(), io);
-    ring_moves = ring.moves(ring_arena.allocator(), io, ring_set);
 
     const display = wl.Display.connect(null) catch return no_display;
     display_obj = display;
@@ -2026,6 +2025,7 @@ fn loadLook() void {
     drag_gaps = look.drag_gaps;
     when_small = look.when_small;
     glide_ms = if (desktop.moves(arena.allocator(), io, look.motion)) @min(look.glide_ms, 1000) else 0;
+    ring_moves = ring.moves(arena.allocator(), io, ring_set);
     var bar = panel.load(gpa, io);
     defer bar.deinit();
     away = switch (bar.settings.side) {
