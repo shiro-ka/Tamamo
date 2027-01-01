@@ -1,0 +1,18 @@
+--- a/river/InputRelay.zig
++++ b/river/InputRelay.zig
+@@ -93,13 +93,13 @@
+     if (!input_method.client_active) return;
+     const text_input = relay.text_input orelse return;
+ 
+-    if (input_method.current.preedit.text) |preedit_text| {
++    if (input_method.current.preedit.text) |preedit_text| if (preedit_text[0] != 0) {
+         text_input.wlr_text_input.sendPreeditString(
+             preedit_text,
+             input_method.current.preedit.cursor_begin,
+             input_method.current.preedit.cursor_end,
+         );
+-    }
++    };
+ 
+     if (input_method.current.commit_text) |commit_text| {
+         text_input.wlr_text_input.sendCommitString(commit_text);
