@@ -115,9 +115,22 @@ pub fn crumbs(list: []const Crumb) CrumbHit {
     defer rest.deinit();
     const p = level(rest.data().contentRectScale());
     const w = rest.data().contentRect().w;
-    if (w > 30) p.stroke(&.{ .{ 4, 0 }, .{ w, 0 } }, hair(p), look.ink.opacity(0.13), false);
+    if (w > 60) fading(p, 4, @min(w - 20, 240));
     if (dvui.clicked(rest.data(), .{ .hover_cursor = .ibeam })) hit = .edit;
     return hit;
+}
+
+fn fading(p: look.Pen, from: f32, to: f32) void {
+    const cw = dvui.currentWindow();
+    var tri = dvui.Triangles.Builder.init(cw.lifo(), 6, 12) catch return;
+    defer tri.deinit(cw.lifo());
+    const thick = @max(1, @round(p.s));
+    const top = @floor(p.y);
+    for ([_]f32{ from, from + (to - from) * 0.35, to }, [_]f32{ 0.16, 0.12, 0 }) |x, seen| {
+        for ([_]f32{ top, top + thick }) |y| tri.appendVertex(.{ .pos = .{ .x = p.x + x * p.s, .y = y }, .col = .fromColor(look.ink.opacity(seen)) });
+    }
+    for ([_]dvui.Vertex.Index{ 0, 2 }) |at| tri.appendTriangles(&.{ at, at + 1, at + 3, at, at + 3, at + 2 });
+    dvui.renderTriangles(tri.build_unowned(), null) catch {};
 }
 
 fn folded(list: []const Crumb) ?usize {
