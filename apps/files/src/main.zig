@@ -231,6 +231,7 @@ var ext_shift = false;
 const DragPress = struct { p: dvui.Point.Physical, uid: u64, name: []u8 };
 var drag_press: ?DragPress = null;
 var band: ?Band = null;
+var band_seen = false;
 var drag_active = false;
 var ext_copy = false;
 var drag_src: ?u64 = null;
@@ -2967,7 +2968,14 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     const field = scroll.data().contentRectScale();
     dvui.dataSet(null, pane_id, "seen", [3]f32{ field.r.y, field.r.y + field.r.h, field.s });
     var band_done = false;
+    var let_go = false;
+    if (band) |b| band_seen = band_seen or b.uid == tab_uid;
     for (dvui.events()) |*e| {
+        if (e.evt == .mouse and e.evt.mouse.button == .left) switch (e.evt.mouse.action) {
+            .press => let_go = false,
+            .release => let_go = left_p != null,
+            else => {},
+        };
         if (e.evt == .mouse) if (band) |*b| if (b.uid == tab_uid) {
             const me = e.evt.mouse;
             if (me.action == .motion) {
@@ -3049,9 +3057,11 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 const named = if (grid) at.x > 6 and at.x < tile_w - 14 and at.y < row_h - 14 else at.x < 48 + font.textSize(shownName(entry)).w;
                 if (named or (is_marked and !left_mod.control() and !left_mod.shift())) {
                     taken = true;
-                    if (gpa.dupe(u8, entry.name)) |name| {
-                        drag_press = .{ .p = p, .uid = tab_uid, .name = name };
-                    } else |_| {}
+                    if (!let_go) {
+                        if (gpa.dupe(u8, entry.name)) |name| {
+                            drag_press = .{ .p = p, .uid = tab_uid, .name = name };
+                        } else |_| {}
+                    }
                 }
             };
             if (drop_p) |p| if (entry.is_dir and view == .folder and row.data().borderRectScale().r.contains(p) and !(is_marked and drag_src != null and drag_src.? == tab_uid)) {
@@ -3119,8 +3129,15 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     if (band_done) clicked = null;
     if (left_p) |p| if (!taken and mode == .browse) {
         forgetBand(gpa);
-        if (gpa.dupe(bool, marks.items)) |before| {
+        const only = !left_mod.control() and !left_mod.shift();
+        if (let_go) {
+            if (only and !on_row) {
+                @memset(marks.items, false);
+                dvui.refresh(null, @src(), null);
+            }
+        } else if (gpa.dupe(bool, marks.items)) |before| {
             band = .{ .uid = tab_uid, .gen = entries_gen, .from = bandPoint(p, field, si.viewport.y), .p = p, .press = p, .how = if (left_mod.control()) .flip else if (left_mod.shift()) .add else .only, .before = before, .blank = !on_row };
+            band_seen = true;
         } else |_| {}
     };
     if (band) |*b| if (b.uid == tab_uid and b.on) {
@@ -3571,6 +3588,8 @@ fn frame() !dvui.App.Result {
                 else => {},
             };
             if (drag_active) dvui.cursorSet(.hand);
+            band_seen = false;
+            defer if (!band_seen) forgetBand(gpa);
             const ext_now: ?dvui.Point.Physical = if (ext_drop_at) |p| naturalToPhysical(p) else null;
             const drop_p: ?dvui.Point.Physical = drop_now orelse ext_now orelse drag_point orelse if (ext_hover) |p| naturalToPhysical(p) else null;
             const last_hint = drop_hint;
