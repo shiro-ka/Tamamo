@@ -63,6 +63,12 @@ pub const Region = struct {
         self.len = n;
     }
 
+    pub fn same(self: *const Region, other: *const Region) bool {
+        if (self.overflow != other.overflow or self.len != other.len) return false;
+        for (self.rects[0..self.len], other.rects[0..other.len]) |x, y| if (!std.meta.eql(x, y)) return false;
+        return true;
+    }
+
     pub fn area(self: *const Region) i64 {
         var a: i64 = 0;
         for (self.rects[0..self.len]) |r| a += r.area();
@@ -103,6 +109,19 @@ pub const Region = struct {
         return b;
     }
 };
+
+pub fn withoutGaps(screen: Rect, covers: []const Rect, from: Region, wide: i32) Region {
+    var spots = Region.init(.{ .x0 = screen.x0, .y0 = screen.y0, .x1 = screen.x1 - wide, .y1 = screen.y1 - wide });
+    for (covers) |r| spots.subtract(.{ .x0 = r.x0 - wide, .y0 = r.y0 - wide, .x1 = r.x1, .y1 = r.y1 });
+    if (spots.overflow) return from;
+    var gaps = Region.init(screen);
+    for (covers) |r| gaps.subtract(r);
+    for (spots.rects[0..spots.len]) |s| gaps.subtract(.{ .x0 = s.x0, .y0 = s.y0, .x1 = s.x1 + wide, .y1 = s.y1 + wide });
+    if (gaps.overflow) return from;
+    var out = from;
+    for (gaps.rects[0..gaps.len]) |g| out.subtract(g);
+    return if (out.overflow) from else out;
+}
 
 fn join(a: Rect, b: Rect) Rect {
     return .{ .x0 = @min(a.x0, b.x0), .y0 = @min(a.y0, b.y0), .x1 = @max(a.x1, b.x1), .y1 = @max(a.y1, b.y1) };
@@ -164,4 +183,22 @@ test "上と下の細い部分は別々に残す" {
     r.subtract(.{ .x0 = 0, .y0 = 30, .x1 = 1280, .y1 = 760 });
     r.reduce(8);
     try std.testing.expectEqual(@as(i64, 1280 * 30 + 1280 * 40), r.area());
+}
+
+fn holds(r: *const Region, x: i32, y: i32) bool {
+    for (r.rects[0..r.len]) |a| if (x >= a.x0 and x < a.x1 and y >= a.y0 and y < a.y1) return true;
+    return false;
+}
+
+test "ウィンドウの間と縁は外し、広い所は残す" {
+    const all = Region.init(test_screen);
+    const two = [_]Rect{ .{ .x0 = 8, .y0 = 8, .x1 = 600, .y1 = 792 }, .{ .x0 = 608, .y0 = 8, .x1 = 1272, .y1 = 792 } };
+    const tiled = withoutGaps(test_screen, &two, all, 32);
+    for ([_][2]i32{ .{ 604, 400 }, .{ 4, 400 }, .{ 700, 3 }, .{ 1276, 799 } }) |p| try std.testing.expect(!holds(&tiled, p[0], p[1]));
+    for ([_][2]i32{ .{ 300, 400 }, .{ 900, 20 } }) |p| try std.testing.expect(holds(&tiled, p[0], p[1]));
+    const half = withoutGaps(test_screen, two[0..1], all, 32);
+    for ([_][2]i32{ .{ 604, 400 }, .{ 900, 3 }, .{ 1279, 799 } }) |p| try std.testing.expect(holds(&half, p[0], p[1]));
+    try std.testing.expect(!holds(&half, 300, 3) and !holds(&half, 4, 400));
+    const none = withoutGaps(test_screen, &.{}, all, 32);
+    try std.testing.expectEqual(all.area(), none.area());
 }

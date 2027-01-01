@@ -7,6 +7,7 @@ const layer = @import("tamamo_wl");
 const visible = @import("visible.zig");
 const looks = @import("look.zig");
 const desktop = @import("tamamo_desktop");
+const panel = @import("tamamo_panel");
 
 var wake_type: u32 = 0;
 
@@ -210,12 +211,16 @@ fn buildDots(gpa: std.mem.Allocator, n: u32) ![]Vertex {
 }
 
 var clear_term = false;
+var narrow: i32 = 32;
 
 fn wantedTank(gpa: std.mem.Allocator, io: std.Io) desktop.Tank {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const all = desktop.load(arena.allocator(), io);
     clear_term = all.term.see_through > 0;
+    var bar = panel.load(gpa, io);
+    defer bar.deinit();
+    narrow = @as(i32, @min(all.windows.gap, 64)) + 24 + @as(i32, bar.settings.size) + 2 * @as(i32, bar.settings.float);
     return all.tank;
 }
 
@@ -480,6 +485,8 @@ const Wall = struct {
     rect: visible.Rect,
     shown: Shown = .{},
     bare: Shown = .{},
+    fishy: visible.Region = .{},
+    lively: visible.Region = .{},
     veiled: bool = false,
     trail: Marks = .{},
     told_at: u64 = 0,
@@ -736,7 +743,7 @@ fn spotsOf(wall: *const Wall, here: *const Marks) Shown {
     const h = wall.rect.y1 - wall.rect.y0;
     for ([_]*const Marks{ &wall.trail, here }) |m| for (m.rects[0..m.len]) |b| {
         const r: visible.Rect = .{ .x0 = @max(@divFloor(b.x0, grid) * grid, 0), .y0 = @max(@divFloor(b.y0, grid) * grid, 0), .x1 = @min((@divFloor(b.x1, grid) + 1) * grid, w), .y1 = @min((@divFloor(b.y1, grid) + 1) * grid, h) };
-        for (wall.shown.rects[0..wall.shown.len]) |s| {
+        for (wall.lively.rects[0..wall.lively.len]) |s| {
             const cut: visible.Rect = .{ .x0 = @max(r.x0, s.x0), .y0 = @max(r.y0, s.y0), .x1 = @min(r.x1, s.x1), .y1 = @min(r.y1, s.y1) };
             if (cut.empty()) continue;
             if (spots.len == spots.rects.len) return .{ .all = true };
@@ -866,7 +873,7 @@ pub fn main(init: std.process.Init) !void {
     var empty_vao: u32 = 0;
     gl.glGenVertexArrays(1, &empty_vao);
     var clock: f64 = 0;
-    const watcher = config.Watcher.start(gpa, init.io, &.{ "theme.zon", "desktop.zon" }, &wakeLoop);
+    const watcher = config.Watcher.start(gpa, init.io, &.{ "theme.zon", "desktop.zon", "panel.zon" }, &wakeLoop);
     const cam = [3]f32{ 0.0, 0.5, 9.0 };
 
     const frame_ns: u64 = 1_000_000_000 / fps;
@@ -1000,6 +1007,10 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("描く場所を作れない: {d}x{d}\n", .{ w, h });
                 return error.Canvas;
             };
+            if (!tracking) {
+                wall.fishy = .init(.{ .x0 = 0, .y0 = 0, .x1 = wall.logicalWidth(), .y1 = wall.rect.y1 - wall.rect.y0 });
+                wall.lively = wall.fishy;
+            }
             const crop = cropFor(wall.rect, span);
             const viewproj = mul(crop, base);
             const lw: f32 = @floatFromInt(wall.logicalWidth());
@@ -1044,16 +1055,23 @@ pub fn main(init: std.process.Init) !void {
                 gl.glDrawArrays(GL_TRIANGLES, 0, floor_mesh.count);
 
                 gl.glBindVertexArray(fish_mesh.vao);
-                for (fishes) |f| {
-                    switch (fishSpot(f, viewproj, lw, lh)) {
-                        .away => continue,
-                        .close => {},
-                        .at => |r| if (r.x1 <= b.x0 or r.x0 >= b.x1 or r.y1 <= b.y0 or r.y0 >= b.y1) continue,
+                for (wall.fishy.rects[0..wall.fishy.len]) |piece| {
+                    const part: visible.Rect = .{ .x0 = @max(b.x0, piece.x0), .y0 = @max(b.y0, piece.y0), .x1 = @min(b.x1, piece.x1), .y1 = @min(b.y1, piece.y1) };
+                    if (part.empty()) continue;
+                    const cut = wall.pixels(part);
+                    gl.glScissor(cut.x0, h - cut.y1, cut.x1 - cut.x0, cut.y1 - cut.y0);
+                    for (fishes) |f| {
+                        switch (fishSpot(f, viewproj, lw, lh)) {
+                            .away => continue,
+                            .close => {},
+                            .at => |spot| if (spot.x1 <= part.x0 or spot.x0 >= part.x1 or spot.y1 <= part.y0 or spot.y0 >= part.y1) continue,
+                        }
+                        gl.glUniform4f(p.fish, f.pos[0], f.pos[1], f.pos[2], f.heading);
+                        gl.glUniform4f(p.swim, f.phase, f.scale, 0.12, 0);
+                        gl.glDrawArrays(GL_TRIANGLES, 0, fish_mesh.count);
                     }
-                    gl.glUniform4f(p.fish, f.pos[0], f.pos[1], f.pos[2], f.heading);
-                    gl.glUniform4f(p.swim, f.phase, f.scale, 0.12, 0);
-                    gl.glDrawArrays(GL_TRIANGLES, 0, fish_mesh.count);
                 }
+                gl.glScissor(px.x0, h - px.y1, px.x1 - px.x0, px.y1 - px.y0);
 
                 if (scene.back) |k| {
                     gl.glUseProgram(k.id);
@@ -1201,12 +1219,26 @@ fn keep(out: *Shown, from: visible.Region, r: visible.Rect) void {
     }
 }
 
+fn onWall(from: visible.Region, r: visible.Rect) visible.Region {
+    var out = if (from.overflow) visible.Region.init(r) else from;
+    for (out.rects[0..out.len]) |*b| b.* = .{ .x0 = b.x0 - r.x0, .y0 = b.y0 - r.y0, .x1 = b.x1 - r.x0, .y1 = b.y1 - r.y0 };
+    return out;
+}
+
 var behind = false;
 
 fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
     var total: i64 = 0;
     var seen: i64 = 0;
     var bare: i64 = 0;
+    var buf: [64]visible.Rect = undefined;
+    var n: usize = 0;
+    for (wins.list.items) |w| {
+        if (w.minimized or w.w == 0 or !w.here or n == buf.len) continue;
+        buf[n] = .{ .x0 = w.x, .y0 = w.y, .x1 = w.x + @as(i32, @intCast(w.w)), .y1 = w.y + @as(i32, @intCast(w.h)) };
+        n += 1;
+    }
+    const covers_all = buf[0..n];
     for (walls.slice()) |*wall| {
         const r = wall.rect;
         var region = visible.Region.init(r);
@@ -1235,6 +1267,10 @@ fn updateShown(wins: *layer.Windows, walls: *Walls, paused: *bool) f64 {
         if (area == 0) continue;
         keep(&wall.shown, region, r);
         if (open.overflow or open.len > 0) keep(&wall.bare, open, r);
+        const fishy = onWall(visible.withoutGaps(r, covers_all, .init(r), narrow), r);
+        if (!fishy.same(&wall.fishy)) wall.full = true;
+        wall.fishy = fishy;
+        wall.lively = onWall(visible.withoutGaps(r, covers_all, region, narrow), r);
     }
     wins.changed = false;
     if (std.c.getenv("TANK_DEBUG") != null) {
