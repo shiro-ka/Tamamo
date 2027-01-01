@@ -355,7 +355,7 @@ fn askBar(gpa: std.mem.Allocator) void {
     var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .x = 14, .y = 2, .w = 14, .h = 8 } });
     defer row.deinit();
     const arena = dvui.currentWindow().arena();
-    const text = if (n == 1) arena.print("{s} が動いています。閉じると途中で止まります", .{first}) else arena.print("{s} など{d}つが動いています。閉じると途中で止まります", .{ first, n });
+    const text = if (n == 1) arena.print("{s} が動いています。閉じると途中で止まります", .{first}) else arena.print("{s} など{d}個の処理が動いています。閉じると途中で止まります", .{ first, n });
     dvui.labelNoFmt(@src(), text catch "", .{}, .{ .margin = .all(4), .font = hud.font(14) });
     var group = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer group.deinit();
@@ -393,7 +393,7 @@ fn tellDone(gpa: std.mem.Allocator) void {
         var buf: [48]u8 = undefined;
         const s: u64 = @intCast(@divTrunc(work.took, 1000));
         const time = (if (s < 60) std.fmt.bufPrint(&buf, "{d}秒", .{s}) else if (s < 3600) std.fmt.bufPrint(&buf, "{d}分{d}秒", .{ s / 60, s % 60 }) else std.fmt.bufPrint(&buf, "{d}時間{d}分", .{ s / 3600, s / 60 % 60 })) catch "";
-        tamamo_theme.app.launch(&.{ "notify-send", "-a", "ターミナル", "-i", "utilities-terminal", "--", title, time }) catch {};
+        tamamo_theme.app.launch(&.{ "notify-send", "-a", "Tamamo Term", "-i", "utilities-terminal", "--", title, time }) catch {};
     }
 }
 
