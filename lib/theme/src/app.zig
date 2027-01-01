@@ -1,6 +1,8 @@
 const std = @import("std");
 const dvui = @import("dvui");
 
+pub const landed = @import("tamamo_config").landed;
+
 const sdl = dvui.backend.c;
 
 pub fn main(init: std.process.Init, id: [:0]const u8) !u8 {

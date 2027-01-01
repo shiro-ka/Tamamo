@@ -43,28 +43,31 @@ fn load() ?*const Sd {
 }
 
 const per_call = 16;
-const patience_us = 400 * std.time.us_per_ms;
+const most = 500;
+const patience = 400 * std.time.ns_per_ms;
 
 pub const Grant = struct {
     bus: *Bus,
     buf: [128]u8 = undefined,
     len: usize = 0,
+    io: std.Io,
+    until: i128,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, names: []const []const u8) ?Grant {
-        if (names.len == 0) return null;
-        const began = now(io);
+        if (names.len == 0 or names.len > most) return null;
+        const until = now(io) + patience;
         const sd = load() orelse return null;
         var writable = true;
         for (names) |name| {
             const full = std.fs.path.joinZ(gpa, &.{ dir, name }) catch return null;
             defer gpa.free(full);
-            const about = std.Io.Dir.cwd().statFile(io, full, .{}) catch return null;
+            const about = std.Io.Dir.cwd().statFile(io, full, .{ .follow_symlinks = false }) catch return null;
             if (about.kind != .file) return null;
             if (std.c.access(full, std.posix.W_OK) != 0) writable = false;
         }
         var bus: ?*Bus = null;
         if (sd.open_user(&bus) < 0) return null;
-        var out: Grant = .{ .bus = bus orelse return null };
+        var out: Grant = .{ .bus = bus orelse return null, .io = io, .until = until };
         out.begin(sd, writable) catch {
             out.close();
             return null;
@@ -72,8 +75,6 @@ pub const Grant = struct {
         var rest = names;
         while (rest.len > 0) {
             const n = @min(rest.len, per_call);
-            const spent: i128 = now(io) - began;
-            if (spent > patience_us * std.time.ns_per_us) break;
             out.add(gpa, sd, dir, rest[0..n]) catch break;
             rest = rest[n..];
         }
@@ -146,7 +147,9 @@ pub const Grant = struct {
         var err: Err = .{};
         defer sd.error_free(&err);
         var reply: ?*Msg = null;
-        try ok(sd.call(self.bus, m, patience_us, &err, &reply));
+        const left = @divTrunc(self.until - now(self.io), std.time.ns_per_us);
+        if (left <= 0) return error.Portal;
+        try ok(sd.call(self.bus, m, @intCast(left), &err, &reply));
         return reply orelse error.Portal;
     }
 };

@@ -363,3 +363,26 @@ test "saving keeps what another window changed" {
     mine.rows = &.{ .{ .name = "a" }, .{ .name = "b" } };
     try t.expectEqual(2, merge(Sample, base, mine, theirs).rows.len);
 }
+
+pub fn landed(buf: []u8, dropped: []const u8) []const u8 {
+    const home = std.mem.span(std.c.getenv("HOME") orelse return dropped);
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = std.mem.span(std.c.realpath(std.c.getenv("HOME").?, &real_buf) orelse return dropped);
+    return underHome(buf, dropped, home, real);
+}
+
+fn underHome(buf: []u8, dropped: []const u8, home: []const u8, real: []const u8) []const u8 {
+    if (real.len < 2 or !std.mem.startsWith(u8, dropped, real)) return dropped;
+    const rest = dropped[real.len..];
+    if (rest.len > 0 and rest[0] != '/') return dropped;
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ std.mem.trimEnd(u8, home, "/"), rest }) catch dropped;
+}
+
+test "a dropped path comes back under the home the user knows" {
+    const t = std.testing;
+    var buf: [99]u8 = undefined;
+    try t.expectEqualStrings("/home/a/b.png", underHome(&buf, "/var/home/a/b.png", "/home/a", "/var/home/a"));
+    try t.expectEqualStrings("/home/a", underHome(&buf, "/var/home/a", "/home/a/", "/var/home/a"));
+    try t.expectEqualStrings("/var/home/ab/c", underHome(&buf, "/var/home/ab/c", "/home/a", "/var/home/a"));
+    try t.expectEqualStrings("/mnt/x", underHome(&buf, "/mnt/x", "/home/a", "/var/home/a"));
+}

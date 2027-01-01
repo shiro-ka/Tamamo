@@ -2536,7 +2536,12 @@ fn ownDrop(gpa: std.mem.Allocator) bool {
     for (l.names, ext_paths.items) |name, path| {
         const full = std.fs.path.join(gpa, &.{ l.dir, name }) catch return false;
         defer gpa.free(full);
-        if (!std.mem.eql(u8, full, path)) return false;
+        if (std.mem.eql(u8, full, path)) continue;
+        const a = fileops.realPath(gpa, full) catch return false;
+        defer gpa.free(a);
+        const b = fileops.realPath(gpa, path) catch return false;
+        defer gpa.free(b);
+        if (!std.mem.eql(u8, a, b)) return false;
     }
     return true;
 }
@@ -2564,7 +2569,8 @@ fn sdlWatch(_: ?*anyopaque, ev: [*c]sdl.SDL_Event) callconv(.c) bool {
         sdl.SDL_EVENT_DROP_POSITION => ext_hover = .{ .x = e.drop.x, .y = e.drop.y },
         sdl.SDL_EVENT_DROP_FILE => {
             if (e.drop.data != null) {
-                const dup = win.gpa.dupe(u8, std.mem.span(e.drop.data)) catch return true;
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const dup = win.gpa.dupe(u8, tamamo_theme.app.landed(&buf, std.mem.span(e.drop.data))) catch return true;
                 ext_paths.append(win.gpa, dup) catch win.gpa.free(dup);
             }
             ext_hover = .{ .x = e.drop.x, .y = e.drop.y };

@@ -586,7 +586,8 @@ fn pasteText(gpa: std.mem.Allocator, raw: [*c]u8) void {
 
 fn onSdl(_: ?*anyopaque, e: [*c]sdl.SDL_Event) callconv(.c) bool {
     if (e.*.type != sdl.SDL_EVENT_DROP_FILE or e.*.drop.data == null) return true;
-    shell.quote(&landed.writer, std.mem.span(e.*.drop.data)) catch return true;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    shell.quote(&landed.writer, tamamo_theme.app.landed(&buf, std.mem.span(e.*.drop.data))) catch return true;
     landed.writer.writeByte(' ') catch {};
     dvui.refresh(app_win, @src(), null);
     return true;

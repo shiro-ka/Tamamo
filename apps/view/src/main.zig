@@ -96,7 +96,8 @@ fn watchDrop(_: ?*anyopaque, ev: [*c]sdl.SDL_Event) callconv(.c) bool {
     _ = std.c.pthread_mutex_lock(&drop_mutex);
     defer _ = std.c.pthread_mutex_unlock(&drop_mutex);
     if (dropped) |old| std.heap.c_allocator.free(old);
-    dropped = std.heap.c_allocator.dupe(u8, std.mem.span(ev.*.drop.data)) catch null;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    dropped = std.heap.c_allocator.dupe(u8, tamamo_theme.app.landed(&buf, std.mem.span(ev.*.drop.data))) catch null;
     dvui.refresh(eng.win, @src(), null);
     return true;
 }
