@@ -2726,17 +2726,23 @@ fn createBars(shell: *layer.Shell) void {
     var count: c_int = 0;
     const ids = c.SDL_GetDisplays(&count) orelse return;
     defer c.SDL_free(ids);
-    const primary = c.SDL_GetPrimaryDisplay();
-    for (ids[0..@intCast(count)]) |id| {
+    const main_id = mainDisplay();
+    for ([_]bool{ true, false }) |first| for (ids[0..@intCast(count)]) |id| {
         if (bar_n == max_bars) break;
-        if (set.screens == .primary and id != primary) continue;
+        if ((id == main_id) != first or (!first and set.screens == .primary)) continue;
         var r: c.SDL_Rect = undefined;
         if (!c.SDL_GetDisplayBounds(id, &r)) continue;
         const output = c.SDL_GetPointerProperty(c.SDL_GetDisplayProperties(id), c.SDL_PROP_DISPLAY_WAYLAND_WL_OUTPUT_POINTER, null) orelse continue;
         const p = popup.Popup.create(gpa, io, shell, barShape(output), &wakeLoop, true, bar_n) orelse continue;
         bars[bar_n] = .{ .p = p, .display = id, .bounds = r, .output = output };
         bar_n += 1;
-    }
+    };
+}
+
+fn mainDisplay() c.SDL_DisplayID {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    return desktop.screens.mainDisplay(c, desktop.screens.load(arena.allocator(), io).main);
 }
 
 fn barShape(output: ?*anyopaque) layer.SurfaceOptions {
@@ -2905,7 +2911,7 @@ pub fn main(init: std.process.Init) !void {
             loadWidgets();
             const next = config.load(gpa, io);
             const same = config.sameLook(gpa, set, next.settings);
-            const moved = next.settings.screens != set.screens;
+            const moved = next.settings.screens != set.screens or mainDisplay() != bars[0].display;
             if (!samePins(set.pins, next.settings.pins)) {
                 gpa.free(pinned);
                 pinned = pins.load(gpa, io, home, next.settings.pins);

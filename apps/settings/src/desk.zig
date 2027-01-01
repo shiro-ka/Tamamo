@@ -97,6 +97,7 @@ pub fn notesFrame(gpa: std.mem.Allocator) void {
         n.corner = @fromBackingInt(@intCast(at));
         store(gpa);
     }
+    ui.note("画面が2枚以上あるときは、「画面」で選んだメインの画面に出ます。", 1);
 }
 
 var letters: ?u16 = null;

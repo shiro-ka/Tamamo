@@ -2,6 +2,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const look = @import("tamamo_look");
 const config = @import("tamamo_panel");
+const desktop = @import("tamamo_desktop");
 const icons = @import("tamamo_icons");
 const pins = @import("tamamo_pins");
 const arrange = @import("arrange.zig");
@@ -73,7 +74,7 @@ fn screenLength(s: config.Settings) i32 {
     var count: c_int = 0;
     const ids = c.SDL_GetDisplays(&count) orelse return 1080;
     defer c.SDL_free(ids);
-    const first = c.SDL_GetPrimaryDisplay();
+    const first = desktop.screens.mainDisplay(c, desktop.screens.load(dvui.currentWindow().arena(), dvui.io).main);
     var out: i32 = std.math.maxInt(i32);
     for (ids[0..@intCast(count)]) |id| {
         if (s.screens == .primary and id != first) continue;

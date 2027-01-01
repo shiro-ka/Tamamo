@@ -5,9 +5,11 @@ const run = @import("run.zig");
 const ui = @import("ui.zig");
 const kde_screens = @import("kde_screens.zig");
 const config = @import("tamamo_config");
+const desktop = @import("tamamo_desktop");
 const link = @import("tamamo_link");
 
 const linux = std.os.linux;
+const c = dvui.backend.c;
 
 var sources = [_]run.Source{.{ .argv = &.{ "wlr-randr", "--json" } }};
 pub var feed: run.Feed = .{ .sources = &sources, .every_ms = 1500 };
@@ -17,6 +19,7 @@ const Mode = struct { w: i32, h: i32, hz: f64, preferred: bool = false };
 const Screen = struct {
     name: []const u8,
     about: []const u8,
+    label: []const u8 = "",
     modes: []Mode,
     on: bool,
     mode: usize = 0,
@@ -37,21 +40,8 @@ const Screen = struct {
     }
 };
 
-pub const Saved = struct {
-    name: []const u8,
-    about: []const u8 = "",
-    on: bool = true,
-    width: i32 = 0,
-    height: i32 = 0,
-    hz: f64 = 0,
-    x: i32 = 0,
-    y: i32 = 0,
-    scale: f64 = 1,
-    turn: Turn = .normal,
-    vrr: bool = false,
-};
-pub const Turn = enum { normal, @"90", @"180", @"270" };
-pub const File = struct { screens: []const Saved = &.{} };
+const Saved = desktop.screens.Saved;
+const File = desktop.screens.File;
 
 const turn_names = [_][]const u8{ "normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270" };
 const turn_labels = [_][]const u8{ "通常", "左へ 90°", "180°", "右へ 90°" };
@@ -65,6 +55,7 @@ var before: []Screen = &.{};
 var seen: u64 = 0;
 var edited = false;
 var picked: usize = 0;
+var main_label: []const u8 = "";
 var trying_until: i128 = 0;
 var applying: std.atomic.Value(bool) = .init(false);
 var guard: std.atomic.Value(i32) = .init(-1);
@@ -80,6 +71,7 @@ fn parse(a: std.mem.Allocator, text: []const u8) ![]Screen {
         var s: Screen = .{
             .name = run.str(run.get(o, "name")),
             .about = try about(a, o),
+            .label = run.str(run.get(o, "description")),
             .modes = &.{},
             .on = run.yes(run.get(o, "enabled")),
             .scale = @max(0.5, run.num(run.get(o, "scale"))),
@@ -143,7 +135,7 @@ fn argvFor(a: std.mem.Allocator, all: []const Screen) ![]const []const u8 {
 }
 
 fn load(a: std.mem.Allocator, io: std.Io) File {
-    return config.load(File, a, io, "screens.zon");
+    return desktop.screens.load(a, io);
 }
 
 fn sameScreen(s: *const Screen, v: Saved) bool {
@@ -190,7 +182,7 @@ fn save(a: std.mem.Allocator, io: std.Io) !void {
         } else false;
         if (!here) try out.append(a, v);
     }
-    try config.save(File, a, io, "screens.zon", .{ .screens = out.items });
+    try desktop.screens.save(a, io, .{ .main = old.main, .screens = out.items });
 }
 
 fn nearestMode(s: *const Screen, w: i32, h: i32, hz: f64, reach: f64) ?usize {
@@ -560,6 +552,39 @@ fn refreshState(gpa: std.mem.Allocator) void {
     screens = parse(a, kept) catch &.{};
     before = a.dupe(Screen, screens) catch &.{};
     if (picked >= screens.len) picked = 0;
+    main_label = mainNow(a);
+}
+
+fn mainNow(a: std.mem.Allocator) []const u8 {
+    const name = c.SDL_GetDisplayName(desktop.screens.mainDisplay(c, load(a, dvui.io).main)) orelse return "";
+    return a.dupe(u8, std.mem.span(name)) catch "";
+}
+
+fn mainRow(gpa: std.mem.Allocator) void {
+    var labels: [max_screens][]const u8 = undefined;
+    var names: [max_screens][]const u8 = undefined;
+    var n: usize = 0;
+    for (screens) |s| if (s.on) {
+        labels[n] = s.label;
+        names[n] = nameOf(&s);
+        n += 1;
+    };
+    if (n < 2) return;
+    var at = desktop.screens.find(main_label, labels[0..n]) orelse 0;
+    if (ui.choose("メインの画面", 6, names[0..n], &at)) {
+        var ar: std.heap.ArenaAllocator = .init(gpa);
+        defer ar.deinit();
+        var all = load(ar.allocator(), dvui.io);
+        all.main = labels[at];
+        if (desktop.screens.save(ar.allocator(), dvui.io, all)) |_| {
+            main_label = labels[at];
+        } else |_| run.say("設定を保存できませんでした");
+    }
+    ui.note("通知とタイマーは、この画面に出ます。パネルを「メインの画面だけ」にしたときも、この画面に出ます。", 6);
+}
+
+fn nameOf(s: *const Screen) []const u8 {
+    return dvui.currentWindow().arena().print("{s}  {s}", .{ s.name, s.about }) catch s.name;
 }
 
 pub fn frame(gpa: std.mem.Allocator) void {
@@ -599,7 +624,8 @@ pub fn frame(gpa: std.mem.Allocator) void {
     if (screens.len > 1) {
         map();
         var names: [max_screens][]const u8 = undefined;
-        for (screens, names[0..screens.len]) |s, *n| n.* = dvui.currentWindow().arena().print("{s}  {s}", .{ s.name, s.about }) catch s.name;
+        mainRow(gpa);
+        for (screens, names[0..screens.len]) |*s, *n| n.* = nameOf(s);
         _ = ui.choose("設定する画面", 3, names[0..screens.len], &picked);
     }
     const s = &screens[picked];

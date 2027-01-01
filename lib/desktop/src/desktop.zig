@@ -1,5 +1,6 @@
 const std = @import("std");
 const config = @import("tamamo_config");
+pub const screens = @import("screens.zig");
 
 pub const Timer = struct {
     on: bool = false,
@@ -237,4 +238,8 @@ test "motion follows the desktop" {
     try std.testing.expect(stillIn("[General]\nx=1\n[KDE]\nAnimationDurationFactor=0\n"));
     try std.testing.expect(!stillIn("[KDE]\nAnimationDurationFactor=0.5\n"));
     try std.testing.expect(!stillIn("[Other]\nAnimationDurationFactor=0\n"));
+}
+
+test {
+    _ = screens;
 }
