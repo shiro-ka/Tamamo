@@ -1,4 +1,5 @@
 const std = @import("std");
+const portal = @import("portal.zig");
 
 const Interface = opaque {};
 const Proxy = opaque {};
@@ -40,6 +41,7 @@ var now: ?*Trip = null;
 const Trip = struct {
     gpa: std.mem.Allocator,
     text: []u8,
+    grant: ?portal.Grant,
     queue: *anyopaque,
     source: *Proxy,
     dropped: std.atomic.Value(bool) = .init(false),
@@ -49,6 +51,7 @@ const Trip = struct {
     fn letGo(self: *Trip) void {
         if (self.holders.fetchSub(1, .acq_rel) != 1) return;
         self.gpa.free(self.text);
+        if (self.grant) |*g| g.close();
         self.gpa.destroy(self);
     }
 };
@@ -148,10 +151,11 @@ fn ready(fd: c_int, what: i16, ms: i32) bool {
     return n > 0;
 }
 
-fn send(data: ?*anyopaque, _: *Proxy, _: [*:0]const u8, fd: c_int) callconv(.c) void {
+fn send(data: ?*anyopaque, _: *Proxy, mime: [*:0]const u8, fd: c_int) callconv(.c) void {
     const trip: *Trip = @ptrCast(@alignCast(data));
     defer _ = std.c.close(fd);
-    writeAll(fd, trip.text, 3000);
+    const granted = if (trip.grant) |*g| (if (std.mem.eql(u8, std.mem.span(mime), portal.mime)) g.key() else null) else null;
+    writeAll(fd, granted orelse trip.text, 3000);
 }
 
 fn writeAll(fd: c_int, text: []const u8, patience_ms: i32) void {
@@ -227,7 +231,7 @@ pub fn giveUp() void {
     trip.letGo();
 }
 
-pub fn start(gpa: std.mem.Allocator, surface: ?*anyopaque, list: []u8) bool {
+pub fn start(gpa: std.mem.Allocator, surface: ?*anyopaque, list: []u8, grant: ?portal.Grant) bool {
     const d = display orelse return false;
     const from = surface orelse return false;
     if (press == 0) return false;
@@ -252,8 +256,9 @@ pub fn start(gpa: std.mem.Allocator, surface: ?*anyopaque, list: []u8) bool {
     defer _ = wl.flush(d);
     const trip = if (met) gpa.create(Trip) catch null else null;
     if (trip) |t| {
-        t.* = .{ .gpa = gpa, .text = list, .queue = queue, .source = source };
+        t.* = .{ .gpa = gpa, .text = list, .grant = grant, .queue = queue, .source = source };
         _ = wl.add_listener(source, &source_events, t);
+        if (grant != null) call(source, 0, &.{.{ .s = portal.mime }});
         call(source, 0, &.{.{ .s = "text/uri-list" }});
         call(source, 2, &.{.{ .u = copy }});
         call(device, 0, &.{ .{ .o = source }, .{ .o = from }, .{ .o = null }, .{ .u = press } });

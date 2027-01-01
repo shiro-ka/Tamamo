@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const portal = @import("portal.zig");
 const fileUri = @import("thumbs.zig").fileUri;
 const percentDecode = @import("fileops.zig").percentDecode;
 
@@ -14,6 +15,7 @@ pub const Data = struct {
     marked: []u8,
     plain: []u8,
     cut: bool,
+    grant: ?portal.Grant = null,
 
     pub fn make(gpa: std.mem.Allocator, dir: []const u8, names: []const []const u8, cut: bool) !Data {
         var list: std.ArrayList(u8) = .empty;
@@ -41,6 +43,7 @@ pub const Data = struct {
 
     pub fn get(self: *const Data, mime: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, mime, uris)) return self.list;
+        if (std.mem.eql(u8, mime, portal.mime)) return if (self.grant) |*g| g.key() else null;
         if (std.mem.eql(u8, mime, gnome)) return self.marked;
         if (std.mem.eql(u8, mime, kde)) return if (self.cut) "1" else "0";
         for (texts) |t| if (std.mem.eql(u8, mime, t)) return self.plain;
@@ -51,6 +54,7 @@ pub const Data = struct {
         gpa.free(self.list);
         gpa.free(self.marked);
         gpa.free(self.plain);
+        if (self.grant) |*g| g.close();
     }
 };
 

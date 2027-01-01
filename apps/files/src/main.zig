@@ -10,6 +10,7 @@ const desktop_entry = @import("tamamo_entry");
 const thumbs = @import("thumbs.zig");
 const clip = @import("clip.zig");
 const away = @import("away.zig");
+const portal = @import("portal.zig");
 const moving = @import("transfer.zig");
 const look = @import("tamamo_look");
 const hud = @import("parts.zig");
@@ -1813,8 +1814,10 @@ fn setClip(gpa: std.mem.Allocator, cut: bool) !void {
         job_gpa.destroy(d);
         return err;
     };
-    var mimes = [_][*c]const u8{ clip.uris, clip.gnome, clip.kde, clip.texts[0], clip.texts[1], clip.texts[2] };
-    if (!sdl.SDL_SetClipboardData(placedData, placedGone, d, &mimes, mimes.len)) return error.NoClipboard;
+    if (!cut) d.grant = portal.Grant.open(job_gpa, dvui.io, current_path, names.items);
+    var mimes = [_][*c]const u8{ portal.mime, clip.uris, clip.gnome, clip.kde, clip.texts[0], clip.texts[1], clip.texts[2] };
+    const offered = mimes[@intFromBool(d.grant == null)..];
+    if (!sdl.SDL_SetClipboardData(placedData, placedGone, d, offered.ptr, offered.len)) return error.NoClipboard;
     showInfo(if (cut) "切り取りました" else "コピーしました");
 }
 
@@ -2530,7 +2533,9 @@ fn sendOut(gpa: std.mem.Allocator) bool {
     const data = clip.Data.make(gpa, l.dir, @ptrCast(l.names), false) catch return false;
     gpa.free(data.marked);
     gpa.free(data.plain);
-    if (away.start(gpa, wayland(sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER), data.list)) return true;
+    const grant = portal.Grant.open(gpa, dvui.io, l.dir, @ptrCast(l.names));
+    if (away.start(gpa, wayland(sdl.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER), data.list, grant)) return true;
+    if (grant) |g| g.close();
     gpa.free(data.list);
     return false;
 }
