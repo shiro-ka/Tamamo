@@ -760,6 +760,10 @@ fn knobAt(l: Layout, p: dvui.Point.Physical) ?Knob {
     return null;
 }
 
+const cover_size = 42.0;
+const cover_round = 8;
+const beside_cover = cover_size + 10;
+
 fn player(l: Layout) void {
     media.take(main.io, &song);
     const s = song orelse return;
@@ -767,21 +771,21 @@ fn player(l: Layout) void {
     if (clear <= 0) return;
     const before = dvui.alpha(clear);
     defer dvui.alphaSet(before);
-    const y = l.body + row_h + row_h / 2 - 21;
-    const box = l.phys(.{ .x = l.x, .y = y, .w = 42, .h = 42 });
-    const shown = if (s.cover) |bytes| if (dvui.renderImage(.{ .imageFile = .{ .bytes = bytes, .name = "cover", .invalidation = .bytes } }, .{ .r = box, .s = l.rs.s }, .{ .corners = .all(5) })) |_| true else |_| false else false;
+    const y = l.body + row_h + row_h / 2 - cover_size / 2;
+    const box = l.phys(.{ .x = l.x, .y = y, .w = cover_size, .h = cover_size });
+    const shown = if (s.cover) |bytes| if (dvui.renderImage(.{ .imageFile = .{ .bytes = bytes, .name = "cover", .invalidation = .bytes } }, .{ .r = box, .s = l.rs.s }, .{ .corners = .round(cover_round), .fade = 1 })) |_| true else |_| false else false;
     if (!shown) {
-        box.fill(.round(5 * l.rs.s), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 28 } } });
-        const p = l.pen(l.x + 21, y + 21);
+        box.fill(.round(cover_round * l.rs.s), .{ .color = .{ .color = Color{ .r = 255, .g = 255, .b = 255, .a = 28 } }, .fade = 1 });
+        const p = l.pen(l.x + cover_size / 2, y + cover_size / 2);
         p.stroke(&.{ .{ -4, 7 }, .{ -4, -8 }, .{ 7, -10 }, .{ 7, 5 } }, 1.6, hud.dim, false);
         p.dot(-6.5, 7, 3, hud.dim);
         p.dot(4.5, 5, 3, hud.dim);
     }
-    const w = l.left - 52 - 70;
+    const w = l.left - beside_cover - 70;
     const font = dvui.themeGet().font_body;
-    if (s.artist.len == 0) text(l, s.title, font.withSize(13), .{ .x = l.x + 52, .y = y, .w = w, .h = 42 }, false, hud.ink) else {
-        text(l, s.title, font.withSize(13), .{ .x = l.x + 52, .y = y + 2, .w = w, .h = 19 }, false, hud.ink);
-        text(l, s.artist, font.withSize(12), .{ .x = l.x + 52, .y = y + 21, .w = w, .h = 19 }, false, hud.dim);
+    if (s.artist.len == 0) text(l, s.title, font.withSize(13), .{ .x = l.x + beside_cover, .y = y, .w = w, .h = cover_size }, false, hud.ink) else {
+        text(l, s.title, font.withSize(13), .{ .x = l.x + beside_cover, .y = y + 2, .w = w, .h = 19 }, false, hud.ink);
+        text(l, s.artist, font.withSize(12), .{ .x = l.x + beside_cover, .y = y + 21, .w = w, .h = 19 }, false, hud.dim);
     }
     for (std.enums.values(Knob)) |k| {
         const r = knobRect(l, k);
@@ -1037,7 +1041,7 @@ fn windowsRow(l: Layout, wins: *layer.Windows) void {
             if (seen < 1) dvui.refresh(null, @src(), null);
             const before = dvui.alpha(seen);
             defer dvui.alphaSet(before);
-            dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(t.pixels), .width = t.w, .height = t.h, .invalidation = .ptr } }, .{ .r = l.phys(box), .s = l.rs.s }, .{ .corners = .all(5) }) catch {};
+            dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(t.pixels), .width = t.w, .height = t.h, .invalidation = .ptr } }, .{ .r = l.phys(box), .s = l.rs.s }, .{ .corners = .round(5), .fade = 1 }) catch {};
         } else if (now_ns - asked_at < give_up) {
             dvui.timer(dvui.parentGet().data().id.update("shots"), @intCast(@divTrunc(asked_at + give_up - now_ns, 1000) + 1));
         } else if (main.matcher.lookup(w.appIdText())) |pin| drawIcon(l, pin.id, .{ .x = r.x + r.w / 2 - 16, .y = r.y + r.h / 2 - 16, .w = 32, .h = 32 });
@@ -1181,12 +1185,13 @@ fn look() void {
 const Button = enum { power, lock, leave, settings };
 
 fn person(l: Layout) void {
-    const y = l.body + 2 * row_h + row_h / 2 - 19;
-    const p = l.pen(l.x + 19, y + 19).scaled(30.0 / 36.0);
-    p.arc(0, 0, 17, 0, std.math.tau, 1.6, hud.ink);
-    p.arc(0, -4, 5.5, 0, std.math.tau, 1.6, hud.ink);
-    p.arc(0, 14, 11, std.math.pi * 1.08, std.math.pi * 1.92, 1.6, hud.ink);
-    text(l, user, dvui.themeGet().font_body.withSize(15), .{ .x = l.x + 44, .y = y, .w = l.left - 44 - 148, .h = 38 }, false, hud.ink);
+    const y = l.body + 2 * row_h + row_h / 2 - cover_size / 2;
+    const thin = 1.4;
+    const p = l.pen(l.x + cover_size / 2, y + cover_size / 2).scaled(cover_size / (2 * 17.0 + thin));
+    p.arc(0, 0, 17, 0, std.math.tau, thin, hud.ink);
+    p.arc(0, -4, 5.5, 0, std.math.tau, thin, hud.ink);
+    p.arc(0, 14, 11, std.math.pi * 1.08, std.math.pi * 1.92, thin, hud.ink);
+    text(l, user, dvui.themeGet().font_body.withSize(15), .{ .x = l.x + beside_cover, .y = y, .w = l.left - beside_cover - 148, .h = cover_size }, false, hud.ink);
 }
 
 fn buttonRect(l: Layout, b: Button) Rect {
