@@ -1190,7 +1190,20 @@ fn addWatch(gpa: std.mem.Allocator, path: []const u8) void {
     watch_n += 1;
 }
 
+fn unchanged(gpa: std.mem.Allocator) bool {
+    if (view != .folder) return false;
+    var fresh: std.ArrayList(Entry) = .empty;
+    defer freeEntries(gpa, &fresh);
+    loadEntries(gpa, current_path, &fresh) catch return false;
+    if (fresh.items.len != entries.items.len) return false;
+    for (fresh.items, entries.items) |a, b| {
+        if (a.is_dir != b.is_dir or a.size != b.size or a.mtime != b.mtime or !std.mem.eql(u8, a.name, b.name)) return false;
+    }
+    return true;
+}
+
 fn autoReload(gpa: std.mem.Allocator) !void {
+    if (unchanged(gpa)) return;
     var keep: std.ArrayList([]const u8) = .empty;
     defer {
         for (keep.items) |n| gpa.free(n);
@@ -2845,6 +2858,10 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         const y = pad + @as(f32, @floatFromInt(k / prev_cols)) * row_h;
         if (y < si.viewport.y) si.viewport.y = y else if (y + row_h > si.viewport.y + si.viewport.h) si.viewport.y = y + row_h - si.viewport.h;
     };
+    if (row_h > 0) {
+        const whole = @as(f32, @floatFromInt((n_vis + prev_cols - 1) / prev_cols)) * row_h + 2 * pad;
+        si.viewport.y = @min(si.viewport.y, @max(0, whole - si.viewport.h));
+    }
     defer dvui.dataSet(null, pane_id, "scroll", si);
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si, .vertical_bar = .auto_overlay }, .{ .expand = .both, .id_extra = tab_uid, .background = false });
     defer scroll.deinit();
