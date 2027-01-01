@@ -230,6 +230,7 @@ var ext_drop_at: ?dvui.Point.Natural = null;
 var ext_shift = false;
 const DragPress = struct { p: dvui.Point.Physical, uid: u64, name: []u8 };
 var drag_press: ?DragPress = null;
+var band: ?Band = null;
 var drag_active = false;
 var ext_copy = false;
 var drag_src: ?u64 = null;
@@ -1964,6 +1965,7 @@ fn deinit(win: *dvui.Window) void {
     if (drop_dest) |d| gpa.free(d);
     drop_dest = null;
     forgetPress(gpa);
+    forgetBand(gpa);
     clearPaths(gpa, &history_back);
     history_back.deinit(gpa);
     clearPaths(gpa, &history_fwd);
@@ -2590,6 +2592,66 @@ fn sdlWatch(_: ?*anyopaque, ev: [*c]sdl.SDL_Event) callconv(.c) bool {
     return true;
 }
 
+const Band = struct {
+    uid: u64,
+    gen: u64,
+    from: dvui.Point,
+    p: dvui.Point.Physical,
+    press: dvui.Point.Physical,
+    how: enum { only, add, flip },
+    before: []bool,
+    blank: bool,
+    on: bool = false,
+
+    fn rect(self: *const Band, to: dvui.Point) dvui.Rect {
+        const x = @min(self.from.x, to.x);
+        const y = @min(self.from.y, to.y);
+        return .{ .x = x, .y = y, .w = @max(self.from.x, to.x) - x, .h = @max(self.from.y, to.y) - y };
+    }
+};
+
+fn forgetBand(gpa: std.mem.Allocator) void {
+    if (band) |b| gpa.free(b.before);
+    band = null;
+}
+
+fn bandPoint(p: dvui.Point.Physical, field: dvui.RectScale, scrolled: f32) dvui.Point {
+    return .{ .x = (p.x - field.r.x) / field.s, .y = (p.y - field.r.y) / field.s + scrolled };
+}
+
+fn bandSpeed(p: f32, top: f32, bottom: f32, s: f32) f32 {
+    const edge = 24 * s;
+    if (p < top + edge) return -@min(top + edge - p, 120 * s) / s * 10;
+    if (p > bottom - edge) return @min(p - bottom + edge, 120 * s) / s * 10;
+    return 0;
+}
+
+fn markBand(b: *const Band, area: dvui.Rect, grid: bool, cols: usize, row_h: f32, tile_w: f32, pad: f32) void {
+    var vk: usize = 0;
+    var near: ?usize = null;
+    const down = area.y + area.h > b.from.y + 0.5;
+    var moved = false;
+    defer if (moved) dvui.refresh(null, @src(), null);
+    for (entries.items, marks.items, 0..) |_, *m, i| {
+        const was = b.before[i];
+        const old = m.*;
+        defer moved = moved or m.* != old;
+        m.* = was and b.how != .only;
+        if (!visible(i)) continue;
+        defer vk += 1;
+        const y = pad + @as(f32, @floatFromInt(vk / cols)) * row_h;
+        var cell: dvui.Rect = .{ .x = area.x, .y = y, .w = 1, .h = row_h };
+        if (grid) cell = .{ .x = pad + @as(f32, @floatFromInt(vk % cols)) * tile_w + 10, .y = y + 6, .w = tile_w - 20, .h = row_h - 14 };
+        if (cell.x > area.x + area.w or cell.x + cell.w <= area.x or cell.y >= area.y + area.h or cell.y + cell.h <= area.y) continue;
+        m.* = if (b.how == .flip) !was else true;
+        if (near == null or down) near = i;
+    }
+    if (near) |i| {
+        cursor = i;
+        anchor = i;
+    }
+}
+
 fn forgetPress(gpa: std.mem.Allocator) void {
     if (drag_press) |dp| gpa.free(dp.name);
     drag_press = null;
@@ -2868,6 +2930,18 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         const whole = @as(f32, @floatFromInt((n_vis + prev_cols - 1) / prev_cols)) * row_h + 2 * pad;
         si.viewport.y = @min(si.viewport.y, @max(0, whole - si.viewport.h));
     }
+    if (band) |*b| if (b.uid == tab_uid) {
+        if (b.gen != entries_gen or mode != .browse or b.before.len != entries.items.len) forgetBand(gpa) else if (b.on) {
+            const seen = dvui.dataGetPtrDefault(null, pane_id, "seen", [3]f32, .{ 0, 0, 1 });
+            const speed = bandSpeed(b.p.y, seen[0], seen[1], seen[2]);
+            const whole = @as(f32, @floatFromInt((n_vis + prev_cols - 1) / prev_cols)) * row_h + 2 * pad;
+            const to = std.math.clamp(si.viewport.y + speed * @min(dvui.secondsSinceLastFrame(), 0.05), 0, @max(0, whole - si.viewport.h));
+            if (to != si.viewport.y) {
+                si.viewport.y = to;
+                dvui.refresh(null, @src(), null);
+            }
+        }
+    };
     defer dvui.dataSet(null, pane_id, "scroll", si);
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &si, .vertical_bar = .auto_overlay }, .{ .expand = .both, .id_extra = tab_uid, .background = false });
     defer scroll.deinit();
@@ -2889,11 +2963,37 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
     var right_p: ?dvui.Point.Physical = null;
     var middle_row_p: ?dvui.Point.Physical = null;
     var left_p: ?dvui.Point.Physical = null;
+    var left_mod: dvui.enums.Mod = .none;
+    const field = scroll.data().contentRectScale();
+    dvui.dataSet(null, pane_id, "seen", [3]f32{ field.r.y, field.r.y + field.r.h, field.s });
+    var band_done = false;
     for (dvui.events()) |*e| {
+        if (e.evt == .mouse) if (band) |*b| if (b.uid == tab_uid) {
+            const me = e.evt.mouse;
+            if (me.action == .motion) {
+                b.p = me.p;
+                if (@abs(me.p.x - b.press.x) + @abs(me.p.y - b.press.y) > 6 * field.s) b.on = true;
+            } else if (me.action == .release and me.button == .left) {
+                if (b.on) {
+                    band_done = true;
+                } else if (b.blank and b.how == .only) {
+                    @memset(marks.items, false);
+                    dvui.refresh(null, @src(), null);
+                }
+                if (b.on) {
+                    b.p = me.p;
+                    markBand(b, b.rect(bandPoint(b.p, field, si.viewport.y)), grid, cols, row_h, tile_w, pad);
+                }
+                forgetBand(gpa);
+            }
+        };
         if (e.handled) continue;
         switch (e.evt) {
             .mouse => |me| if (me.action == .press and onTop(me.p) and scroll.data().borderRectScale().r.contains(me.p)) switch (me.button) {
-                .left => left_p = me.p,
+                .left => {
+                    left_p = me.p;
+                    left_mod = me.mod;
+                },
                 .right => right_p = me.p,
                 .middle => middle_row_p = me.p,
                 else => {},
@@ -2902,6 +3002,9 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         }
     }
     var right_row: ?usize = null;
+    var taken = false;
+    var on_row = false;
+    if (band) |*b| if (b.uid == tab_uid and b.on) markBand(b, b.rect(bandPoint(b.p, field, si.viewport.y)), grid, cols, row_h, tile_w, pad);
 
     var clicked: ?usize = null;
     var clicked_mod: dvui.enums.Mod = .none;
@@ -2941,9 +3044,15 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
             }
             if (left_p) |p| if (row.data().borderRectScale().r.contains(p)) {
                 forgetPress(gpa);
-                if (gpa.dupe(u8, entry.name)) |name| {
-                    drag_press = .{ .p = p, .uid = tab_uid, .name = name };
-                } else |_| {}
+                on_row = true;
+                const at = row.data().contentRectScale().pointFromPhysical(p);
+                const named = if (grid) at.x > 6 and at.x < tile_w - 14 and at.y < row_h - 14 else at.x < 48 + font.textSize(shownName(entry)).w;
+                if (named or (is_marked and !left_mod.control() and !left_mod.shift())) {
+                    taken = true;
+                    if (gpa.dupe(u8, entry.name)) |name| {
+                        drag_press = .{ .p = p, .uid = tab_uid, .name = name };
+                    } else |_| {}
+                }
             };
             if (drop_p) |p| if (entry.is_dir and view == .folder and row.data().borderRectScale().r.contains(p) and !(is_marked and drag_src != null and drag_src.? == tab_uid)) {
                 const full = try std.fs.path.join(gpa, &.{ current_path, entry.name });
@@ -3007,6 +3116,20 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
             dvui.label(@src(), "{s}", .{shown}, .{ .font = font, .expand = .horizontal, .gravity_y = 0.5, .padding = .{ .w = 12 } });
         }
     }
+    if (band_done) clicked = null;
+    if (left_p) |p| if (!taken and mode == .browse) {
+        forgetBand(gpa);
+        if (gpa.dupe(bool, marks.items)) |before| {
+            band = .{ .uid = tab_uid, .gen = entries_gen, .from = bandPoint(p, field, si.viewport.y), .p = p, .press = p, .how = if (left_mod.control()) .flip else if (left_mod.shift()) .add else .only, .before = before, .blank = !on_row };
+        } else |_| {}
+    };
+    if (band) |*b| if (b.uid == tab_uid and b.on) {
+        const area = b.rect(bandPoint(b.p, field, si.viewport.y));
+        const shown: dvui.Rect.Physical = .{ .x = field.r.x + area.x * field.s, .y = field.r.y + (area.y - si.viewport.y) * field.s, .w = area.w * field.s, .h = area.h * field.s };
+        if (bandSpeed(b.p.y, field.r.y, field.r.y + field.r.h, field.s) != 0) dvui.refresh(null, @src(), null);
+        shown.fill(.{}, .{ .color = .{ .color = look.accent.opacity(0.14) }, .fade = 0 });
+        shown.stroke(.{}, .{ .thickness = @max(1, @round(field.s)), .color = .{ .color = look.accent.opacity(0.8) }, .closed = true });
+    };
     if (grid) wantThumbs(thumb_seen[0], thumb_seen[1]);
     if (measure_id) |id| if (dvui.minSizeGet(id)) |ms| if (ms.h != row_h) {
         if (grid) sizes[1] = ms.h else sizes[0] = ms.h;
