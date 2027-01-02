@@ -1,0 +1,41 @@
+--- a/river/XdgToplevel.zig
++++ b/river/XdgToplevel.zig
+@@ -305,12 +305,19 @@
+     }
+ }
+ 
++fn claimedGeometry(toplevel: *const XdgToplevel) wlr.Box {
++    const claimed = toplevel.wlr_toplevel.base.current.geometry;
++    if (claimed.width > 0 and claimed.height > 0) return claimed;
++    return toplevel.wlr_toplevel.base.geometry;
++}
++
+ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
+     const toplevel: *XdgToplevel = @fieldParentPtr("commit", listener);
+     const window = toplevel.window;
+ 
+     // NB: the subsurface tree is never empty here
+-    window.capture_scene.tree.node.subsurfaceTreeSetClip(&toplevel.wlr_toplevel.base.geometry);
++    const claimed = toplevel.claimedGeometry();
++    window.capture_scene.tree.node.subsurfaceTreeSetClip(&claimed);
+ 
+     window.setDimensionsHint(.{
+         .min_width = @intCast(toplevel.wlr_toplevel.current.min_width),
+@@ -333,7 +340,7 @@
+     switch (toplevel.configure_state) {
+         .idle, .committed, .timed_out => {
+             const old_geometry = toplevel.geometry;
+-            toplevel.geometry = toplevel.wlr_toplevel.base.geometry;
++            toplevel.geometry = claimed;
+ 
+             const size_changed = toplevel.geometry.width != old_geometry.width or
+                 toplevel.geometry.height != old_geometry.height;
+@@ -358,7 +365,7 @@
+         // stashed buffer from when the transaction started.
+         .inflight => window.sendFrameDone(),
+         .acked, .timed_out_acked => {
+-            toplevel.geometry = toplevel.wlr_toplevel.base.geometry;
++            toplevel.geometry = claimed;
+ 
+             window.rendering_scheduled.width = @intCast(toplevel.geometry.width);
+             window.rendering_scheduled.height = @intCast(toplevel.geometry.height);
