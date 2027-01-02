@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$1
 
 dnf -y install rpm-build 'dnf5-command(builddep)' 'dnf5-command(download)'
-mkdir -p /tmp/river "$out"
+mkdir -p /tmp/river "$out/src"
 cd /tmp/river
 dnf download --source river
 rpm -i river-*.src.rpm
@@ -27,6 +27,7 @@ grep -q '^%patch -P 56' "$spec"
 sed -i -E 's/^(Release:.*)$/\1.tamamo/' "$spec"
 
 dnf -y builddep "$spec"
-rpmbuild -bb --nocheck --noclean "$spec"
+rpmbuild -ba --nocheck --noclean "$spec"
 find "$top/RPMS" -name 'river-[0-9]*.rpm' -exec cp {} "$out/" \;
-ls "$out"/river-*.rpm
+cp "$top"/SRPMS/river-*.tamamo.src.rpm "$out/src/"
+ls "$out"/river-*.rpm "$out"/src/*

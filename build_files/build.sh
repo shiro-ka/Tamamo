@@ -20,6 +20,8 @@ dnf5 remove -y dolphin konsole kate kwrite spectacle plasma-systemmonitor plasma
 dnf5 install -y tailscale ibus-mozc ibus-panel ffmpegthumbnailer glycin-thumbnailer papers-thumbnailer grim slurp swaylock brightnessctl playerctl swayidle wlopm xdg-desktop-portal-wlr wlr-randr unar 7zip poppler-glib glibc-gconv-extra /ctx-wlroots/wlroots-*.rpm /ctx-river/river-*.rpm
 [[ $(rpm -q wlroots) == *tamamo* ]]
 [[ $(rpm -q river) == *tamamo* ]]
+install -Dm644 -t /usr/share/licenses/wlroots /ctx-wlroots/src/wlroots-*.src.rpm
+install -Dm644 -t /usr/share/licenses/river /ctx-river/src/river-*.src.rpm
 rm -f /usr/share/locale/*/LC_MESSAGES/xdg-user-dirs.mo
 rm -f /usr/share/wayland-sessions/river.desktop
 update-desktop-database /usr/share/applications

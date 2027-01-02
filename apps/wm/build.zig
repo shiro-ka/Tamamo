@@ -41,9 +41,10 @@ pub fn build(b: *std.Build) void {
     scanner.generate("tamamo_farewell_v1", 1);
 
     const uses = &.{ "tamamo_link", "tamamo_desktop", "tamamo_panel", "tamamo_ring", "tamamo_tokens" };
-    const mod = kit.program("tamamo-wm", "src/main.zig", uses);
+    const mod = kit.module(b.path("src/main.zig"), uses);
     mod.addImport("wayland", kit.module(scanner.result, &.{}));
     mod.linkSystemLibrary("wayland-client", .{});
+    kit.install("tamamo-wm", mod, &.{b.dependency("wayland", .{}).builder});
     kit.check(mod);
     kit.tests(&.{ "src/tree.zig", "src/game.zig", "src/skin.zig", "src/kde_input.zig" }, uses);
 }

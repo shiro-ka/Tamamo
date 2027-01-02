@@ -1,5 +1,6 @@
 const std = @import("std");
 const Module = std.Build.Module;
+const notices = @import("notices.zig");
 
 const Part = struct { name: []const u8, file: []const u8, uses: []const []const u8 = &.{} };
 
@@ -70,9 +71,14 @@ pub const Kit = struct {
 
     pub fn program(kit: *Kit, name: []const u8, file: []const u8, uses: []const []const u8) *Module {
         const mod = kit.module(kit.b.path(file), uses);
+        kit.install(name, mod, &.{});
+        return mod;
+    }
+
+    pub fn install(kit: *Kit, name: []const u8, mod: *Module, also: []const *std.Build) void {
         mod.strip = kit.optimize != .debug;
         kit.b.installArtifact(kit.b.addExecutable(.{ .name = name, .root_module = mod }));
-        return mod;
+        notices.install(kit.b, kit.here, mod, also);
     }
 
     pub fn tests(kit: *Kit, files: []const []const u8, uses: []const []const u8) void {

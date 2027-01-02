@@ -59,5 +59,13 @@ done
 grep -qx 'Exec=/usr/libexec/tamamo-show-files' /usr/share/dbus-1/services/tamamo-show-files.service || miss "FileManager1"
 python3 -c 'from gi.repository import Gio, GLib' || miss "python3-gobject"
 
+for name in river wlroots; do
+    [[ -s "/usr/share/licenses/${name}/$(rpm -q --qf '%{SOURCERPM}' "${name}")" ]] || miss "source of ${name}"
+done
+for name in dvui freetype ghostty wayland zig; do
+    compgen -G "/usr/share/licenses/tamamo/${name}/*" > /dev/null || miss "license of ${name}"
+done
+[[ -z "${NVIDIA:-}" || -s /usr/share/licenses/tamamo/bazzite/LICENSE ]] || miss "license of bazzite"
+
 rpm -q river wlroots
 exit "${bad}"

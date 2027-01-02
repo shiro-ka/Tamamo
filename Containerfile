@@ -36,6 +36,7 @@ RUN set -eu; \
     done
 COPY lib /src/lib
 COPY apps /src/apps
+COPY licenses /src/licenses
 RUN set -eu; \
     for a in edit files lock monitor panel settings shot store tank term view wm; do \
         cd /src/apps/$a; \
@@ -103,6 +104,7 @@ ARG NVIDIA=""
 RUN --mount=type=bind,source=build_files,target=/ctx \
     --mount=type=bind,source=system_files,target=/ctx-system \
     --mount=type=bind,source=cosign.pub,target=/ctx-cosign.pub \
+    --mount=type=bind,source=licenses,target=/ctx-licenses \
     --mount=type=cache,dst=/var/cache \
     --mount=type=cache,dst=/var/log \
     --mount=type=tmpfs,dst=/tmp \
@@ -113,6 +115,7 @@ RUN --mount=type=bind,source=build_files,target=/ctx \
 
 COPY --from=tamamo-build /out/bin/tamamo /usr/bin/tamamo
 COPY --from=apps-build /out/bin/ /usr/bin/
+COPY --from=apps-build /out/share/licenses/tamamo/ /usr/share/licenses/tamamo/
 
 ARG TAMAMO_VERSION=0
 ARG GIT_SHA=""
