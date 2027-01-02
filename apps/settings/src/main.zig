@@ -204,7 +204,7 @@ fn side(now: i128, time: i128) void {
     }
     for (pens, lit, on, 0..) |p, l, o, i| {
         look.resting(p, 1 - o, l);
-        if (own_ring or i != here) look.orbits(p, o, time);
+        if (own_ring or i != here) orbit.fade(p, @intFromBool(i == here), o, time);
         look.picked(p, o);
         const color = look.icon_dim.lerp(.{ .r = 255, .g = 255, .b = 255, .a = 255 }, @max(l, o));
         look.icon(p, iconOf(@fromBackingInt(@intCast(i))), 20, color);

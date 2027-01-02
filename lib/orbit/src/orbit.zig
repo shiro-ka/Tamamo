@@ -1,8 +1,39 @@
 const std = @import("std");
+const dvui = @import("dvui");
 const patch = @import("tamamo_patch");
 const look = @import("tamamo_look");
 
 pub const reach = 219;
+
+pub const Still = struct {
+    pixels: []u32 = &.{},
+    drawn: ?patch.Paint = null,
+
+    pub fn paint(self: *Still, draw: *const fn (patch.Paint) void, place: patch.Place, now: i128, alpha: f32) void {
+        const w: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(place.w)) * place.density));
+        const h: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(place.h)) * place.density));
+        const a = std.heap.c_allocator;
+        const n = @as(usize, w) * h;
+        if (self.pixels.len != n) {
+            self.free();
+            self.pixels = a.alloc(u32, n) catch return;
+        }
+        const want: patch.Paint = .{ .pixels = self.pixels, .w = w, .h = h, .cx = place.cx, .cy = place.cy, .scale = place.scale, .now = now };
+        if (self.drawn == null or !std.meta.eql(self.drawn.?, want)) {
+            @memset(self.pixels, 0);
+            draw(want);
+            for (self.pixels) |*p| p.* = (p.* & 0xff00ff00) | ((p.* & 0xff) << 16) | ((p.* >> 16) & 0xff);
+            self.drawn = want;
+        }
+        const r: dvui.Rect.Physical = .{ .x = @as(f32, @floatFromInt(place.x)) * place.density, .y = @as(f32, @floatFromInt(place.y)) * place.density, .w = @floatFromInt(w), .h = @floatFromInt(h) };
+        dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(self.pixels), .width = w, .height = h, .interpolation = .nearest, .invalidation = .bytes } }, .{ .r = r, .s = place.scale }, .{ .colormod = dvui.Color.white.opacity(alpha) }) catch {};
+    }
+
+    pub fn free(self: *Still) void {
+        std.heap.c_allocator.free(self.pixels);
+        self.* = .{};
+    }
+};
 
 const Arc = struct { from: f32, len: f32 };
 

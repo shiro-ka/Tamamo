@@ -153,40 +153,17 @@ const Moving = struct {
     draw: *const fn (patch.Paint) void,
     patch: ?*patch.Patch = null,
     live: bool = false,
-    pixels: []u32 = &.{},
-    drawn: ?patch.Paint = null,
+    still: art.Still = .{},
 
     fn show(self: *Moving, place: patch.Place, now: i128) void {
         self.live = place.shown and self.patch != null;
         if (self.patch) |p| if (p.swap(place)) dvui.refresh(null, @src(), null);
-        if (!self.live) self.byHand(place, now - @mod(now, wait_ms * std.time.ns_per_ms));
-    }
-
-    fn byHand(self: *Moving, place: patch.Place, now: i128) void {
-        const w: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(place.w)) * place.density));
-        const h: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(place.h)) * place.density));
-        const a = std.heap.c_allocator;
-        const n = @as(usize, w) * h;
-        if (self.pixels.len != n) {
-            a.free(self.pixels);
-            self.pixels = &.{};
-            self.drawn = null;
-            self.pixels = a.alloc(u32, n) catch return;
-        }
-        const want: patch.Paint = .{ .pixels = self.pixels, .w = w, .h = h, .cx = place.cx, .cy = place.cy, .scale = place.scale, .now = now };
-        if (self.drawn == null or !std.meta.eql(self.drawn.?, want)) {
-            @memset(self.pixels, 0);
-            self.draw(want);
-            for (self.pixels) |*p| p.* = (p.* & 0xff00ff00) | ((p.* & 0xff) << 16) | ((p.* >> 16) & 0xff);
-            self.drawn = want;
-        }
-        const r: Rect.Physical = .{ .x = @as(f32, @floatFromInt(place.x)) * place.density, .y = @as(f32, @floatFromInt(place.y)) * place.density, .w = @floatFromInt(w), .h = @floatFromInt(h) };
-        dvui.renderImage(.{ .pixelsPMA = .{ .rgba = @ptrCast(self.pixels), .width = w, .height = h, .interpolation = .nearest, .invalidation = .bytes } }, .{ .r = r, .s = place.scale }, .{}) catch {};
+        if (!self.live) self.still.paint(self.draw, place, now - @mod(now, wait_ms * std.time.ns_per_ms), 1);
     }
 
     fn stop(self: *Moving) void {
         if (self.patch) |p| p.stop();
-        std.heap.c_allocator.free(self.pixels);
+        self.still.free();
         self.* = .{ .draw = self.draw };
     }
 };

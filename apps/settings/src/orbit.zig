@@ -56,10 +56,20 @@ fn placed(cx: f32, cy: f32, scale: f32, x0: f32, y0: f32, x1: f32, y1: f32) patc
     };
 }
 
+fn around(p: look.Pen) patch.Place {
+    const r = 30 * p.s;
+    return placed(p.x, p.y, p.s, p.x - r, p.y - r, p.x + r, p.y + r);
+}
+
+var stills: [2]art.Still = .{ .{}, .{} };
+
+pub fn fade(p: look.Pen, which: u1, alpha: f32, time: i128) void {
+    if (alpha > 0) stills[which].paint(&art.near, around(p), time - @mod(time, wait_ms * std.time.ns_per_ms), alpha);
+}
+
 pub fn ring(p: look.Pen, steady: bool) bool {
     const s = near orelse return false;
-    const r = 30 * p.s;
-    var place = placed(p.x, p.y, p.s, p.x - r, p.y - r, p.x + r, p.y + r);
+    var place = around(p);
     place.shown = steady and moving;
     hand(s, place);
     return place.shown;

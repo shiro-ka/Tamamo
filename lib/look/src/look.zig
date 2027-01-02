@@ -50,7 +50,6 @@ const inside = hex(0x0b0d12);
 pub const stone = hex(0x272c37);
 const stone_lit = hex(0x3a414f);
 pub const icon_dim = hex(0xaeb1b9);
-const orbit = hex(0x5f6165);
 pub const off = hex(0x6f737d);
 pub const off_lit = hex(0xa3a7b1);
 
@@ -219,16 +218,6 @@ fn ring(p: Pen, r: f32, parts: [4]f32, turn: f32, w: f32, color: Color) void {
         if (i % 2 == 0) p.arc(0, 0, r, a, next, w, color);
         a = next;
     }
-}
-
-pub fn orbits(p: Pen, alpha: f32, now: i128) void {
-    if (alpha <= 0) return;
-    const turn = angle(now, lap);
-    const grey = orbit.opacity(alpha);
-    ring(p, 22.3, .{ 24.263, 10.766, 94.321, 10.766 }, -turn, 1, grey);
-    ring(p, 26.5, .{ 59.547, 14.455, 78.048, 14.455 }, turn, 1, grey);
-    const at = std.math.degreesToRadians(250) - turn;
-    p.dot(26.5 * @cos(at), 26.5 * @sin(at), 1.9, grey);
 }
 
 pub fn picked(p: Pen, alpha: f32) void {
