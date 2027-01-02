@@ -378,7 +378,7 @@ fn listArea(id_extra: usize, count: usize, comptime each: fn (usize, f32) void) 
     const from: usize = @intFromFloat(@max(0, si.viewport.y / row_h));
     const to = @min(count, from + @as(usize, @intFromFloat(si.viewport.h / row_h)) + 2);
     var i = from;
-    while (i < to) : (i += 1) each(i, si.viewport.w);
+    while (i < to) : (i += 1) each(i, si.viewport.w - kit.barRoom(&si));
 }
 
 fn findPage() void {

@@ -367,10 +367,10 @@ fn table() !void {
     const from: usize = @intFromFloat(@max(0, si.viewport.y / row_h));
     const to = @min(rows.items.len, from + @as(usize, @intFromFloat(si.viewport.h / row_h)) + 2);
     if (from >= to) return;
-    for (rows.items[from..to], from..) |r, i| drawRow(r, i, row_h, si.viewport.w);
+    for (rows.items[from..to], from..) |r, i| drawRow(r, i, row_h, si.viewport.w, kit.barRoom(&si));
 }
 
-fn drawRow(r: Row, i: usize, h: f32, w: f32) void {
+fn drawRow(r: Row, i: usize, h: f32, w: f32, bar_room: f32) void {
     const g = &list[r.group];
     const it: *const Item = if (r.member) |m| &items[m] else &items[g.lead];
     const many = g.members.items.len > 1;
@@ -378,8 +378,8 @@ fn drawRow(r: Row, i: usize, h: f32, w: f32) void {
     const key: usize = @truncate(if (r.member == null) g.key else g.key ^ (@as(u64, @intCast(it.pid)) *% 0x9e3779b97f4a7c15));
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .id_extra = key,
-        .rect = .{ .x = 0, .y = @as(f32, @floatFromInt(i)) * h, .w = w, .h = h },
-        .padding = .{ .x = if (r.member == null) 6 else 36, .w = 14 },
+        .rect = .{ .x = 0, .y = @as(f32, @floatFromInt(i)) * h, .w = w - bar_room, .h = h },
+        .padding = .{ .x = if (r.member == null) 6 else 36, .w = 14 - bar_room },
     });
     defer row.deinit();
     kit.row(row.data(), on, row.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt));

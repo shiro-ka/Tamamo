@@ -43,14 +43,23 @@ pub fn hair(p: look.Pen) f32 {
     return @max(1, @round(p.s)) / p.s;
 }
 
+pub fn barRoom(si: *const dvui.ScrollInfo) f32 {
+    return if (si.virtual_size.h > si.viewport.h) 12 else 0;
+}
+
 pub fn row(wd: *dvui.WidgetData, on: bool, hovered: bool) void {
-    if (!on and !hovered) return;
+    const lit = look.warm(wd.id, hovered);
+    if (!on and lit == 0) return;
     const rs = wd.borderRectScale();
-    rs.r.fill(.all(0), .{ .color = .{ .color = white(if (on) 0.12 else 0.05) } });
+    rs.r.fill(.all(0), .{ .color = .{ .color = white(if (on) 0.12 else 0.05 * lit) } });
     if (!on) return;
     var edge = rs.r;
     edge.w = @max(1, @round(2 * rs.s));
     edge.fill(.all(0), .{ .color = .{ .color = look.accent } });
+}
+
+fn glow(rs: dvui.RectScale, part: f32) void {
+    if (part > 0) rs.r.fill(.round(4 * rs.s), .{ .color = .{ .color = white(part) }, .fade = 1 });
 }
 
 pub fn small(src: std.lang.SourceLocation, which: Glyph, name: []const u8, on: bool, size: dvui.Size, icon: f32) bool {
@@ -58,7 +67,7 @@ pub fn small(src: std.lang.SourceLocation, which: Glyph, name: []const u8, on: b
     bw.init(src, .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = size, .gravity_y = 0.5, .label = .{ .text = name } });
     defer bw.deinit();
     if (on) bw.processEvents();
-    if (on and look.aimed(&bw)) bw.data().borderRectScale().r.fill(.all(4 * bw.data().borderRectScale().s), .{ .color = .{ .color = white(0.08) }, .fade = 1 });
+    glow(bw.data().borderRectScale(), 0.08 * look.warm(bw.data().id, on and look.aimed(&bw)));
     glyph(@src(), which, icon, look.ink.opacity(if (on) 1 else 0.28), .{ .gravity_x = 0.5 });
     return on and bw.clicked();
 }
@@ -70,10 +79,10 @@ pub fn plus(src: std.lang.SourceLocation, name: []const u8) bool {
     bw.processEvents();
     const rs = bw.data().borderRectScale();
     look.frame.solid(rs.r);
-    const lit = look.aimed(&bw);
-    if (lit) rs.r.fill(.all(4 * rs.s), .{ .color = .{ .color = white(0.08) }, .fade = 1 });
+    const lit = look.warm(bw.data().id, look.aimed(&bw));
+    glow(rs, 0.08 * lit);
     const p = look.Pen.middle(rs);
-    const c = if (lit) look.ink else look.dim;
+    const c = look.dim.lerp(look.ink, lit);
     p.stroke(&.{ .{ -6, 0 }, .{ 6, 0 } }, 1.2, c, false);
     p.stroke(&.{ .{ 0, -6 }, .{ 0, 6 } }, 1.2, c, false);
     return bw.clicked();
@@ -93,8 +102,9 @@ pub fn tab(idx: usize, name: []const u8, which: Glyph, on: bool, alone: bool, wi
     if (!alone) {
         const mouse = dvui.currentWindow().mouse_pt;
         hovered = rs.r.contains(mouse);
-        if (on or hovered) rs.r.fill(.all(4 * rs.s), .{ .color = .{ .color = white(if (on) 0.12 else 0.05) }, .fade = 1 });
     }
+    const lit = look.warm(box.data().id, hovered);
+    if (!alone) glow(rs, if (on) 0.12 else 0.05 * lit);
     glyph(@src(), which, 17, if (on) look.accent else look.dim, .{ .margin = .{ .w = 9 } });
     var hit: TabHit = .none;
     if (!alone and width > 60) {
@@ -104,15 +114,15 @@ pub fn tab(idx: usize, name: []const u8, which: Glyph, on: bool, alone: bool, wi
         bw.processEvents();
         if (on or hovered or look.keyed(bw.data().id)) {
             const p = look.Pen.middle(bw.data().contentRectScale());
-            const lit = look.aimed(&bw);
-            if (lit) p.dot(0, 0, 10, white(0.14));
-            const c = look.ink.opacity(if (lit) 1 else 0.75);
+            const near = look.warm(bw.data().id, look.aimed(&bw));
+            if (near > 0) p.dot(0, 0, 10, white(0.14 * near));
+            const c = look.ink.opacity(0.75 + 0.25 * near);
             p.stroke(&.{ .{ -3.4, -3.4 }, .{ 3.4, 3.4 } }, 1.1, c, false);
             p.stroke(&.{ .{ 3.4, -3.4 }, .{ -3.4, 3.4 } }, 1.1, c, false);
         }
         if (bw.clicked()) hit = .close;
     }
-    dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{}, .expand = .horizontal, .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = if (on or hovered) look.ink else look.dim } });
+    dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{}, .expand = .horizontal, .gravity_y = 0.5, .font = look.font(14), .color_text = .{ .color = if (on) look.ink else look.dim.lerp(look.ink, lit) } });
     if (hit == .none and !alone and dvui.clicked(box.data(), .{ .hover_cursor = null })) hit = .pick;
     return hit;
 }
@@ -236,8 +246,8 @@ pub fn choose(src: std.lang.SourceLocation, names: []const []const u8, on: ?usiz
         bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .background = false, .margin = .{}, .padding = .{}, .min_size_content = .{ .w = cellWidth(font, n), .h = 30 }, .label = .{ .text = n } });
         defer bw.deinit();
         bw.processEvents();
-        const lit = look.aimed(&bw);
-        dvui.labelNoFmt(@src(), n, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .font = font, .color_text = .{ .color = if (on == i) look.plate_ink else if (lit) look.ink else look.dim } });
+        const lit = look.warm(bw.data().id, look.aimed(&bw));
+        dvui.labelNoFmt(@src(), n, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .font = font, .color_text = .{ .color = if (on == i) look.plate_ink else look.dim.lerp(look.ink, lit) } });
         if (bw.clicked()) chosen = i;
     }
     return chosen;

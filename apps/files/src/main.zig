@@ -2842,10 +2842,10 @@ fn headCell(gpa: std.mem.Allocator, key: ?SortKey, text: []const u8, width: ?f32
     defer bw.deinit();
     if (key != null) bw.processEvents();
     const on = key != null and key.? == sort_key;
-    const lit = key != null and look.aimed(&bw);
+    const lit = look.warm(bw.data().id, key != null and look.aimed(&bw));
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = align_x, .gravity_y = 0.5 });
     defer line.deinit();
-    dvui.labelNoFmt(@src(), text, .{}, .{ .font = font, .padding = .{}, .gravity_y = 0.5, .color_text = .{ .color = if (on or lit) look.ink else look.dim } });
+    dvui.labelNoFmt(@src(), text, .{}, .{ .font = font, .padding = .{}, .gravity_y = 0.5, .color_text = .{ .color = if (on) look.ink else look.dim.lerp(look.ink, lit) } });
     if (on) {
         const mark = dvui.spacer(@src(), .{ .min_size_content = .{ .w = 8, .h = 8 }, .margin = .{ .x = 6 }, .gravity_y = 0.5 });
         look.Pen.middle(mark.contentRectScale()).diamond(0, 0, 3, look.accent);
@@ -2958,6 +2958,7 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
         lo = @min(n_vis, @as(usize, @intFromFloat(top / row_h)) * cols);
         hi = @min(n_vis, (@as(usize, @intFromFloat(bottom / row_h)) + 1) * cols);
     }
+    const bar_room = kit.barRoom(&si);
     var measure_id: ?dvui.Id = null;
     var thumb_seen: [2]usize = .{ std.math.maxInt(usize), 0 };
 
@@ -3038,7 +3039,8 @@ fn paneView(gpa: std.mem.Allocator, font: dvui.Font, small: dvui.Font, note: dvu
                 .id_extra = i,
                 .rect = .{ .x = 0, .y = line * row_h, .w = 0, .h = row_h },
                 .expand = .horizontal,
-                .padding = .{ .x = 16, .w = 18 },
+                .margin = .{ .w = bar_room },
+                .padding = .{ .x = 16, .w = 18 - bar_room },
                 .min_size_content = .{ .h = row_height },
             });
             defer row.deinit();
@@ -3644,6 +3646,14 @@ fn frame() !dvui.App.Result {
                         action = a;
                         e.handle(@src(), box.data());
                     }
+                },
+                .mouse => |me| if (me.action == .press and mode == .browse and !drag_active and onTop(me.p)) {
+                    action = switch (me.button) {
+                        .four => .back,
+                        .five => .forward,
+                        else => continue,
+                    };
+                    e.handle(@src(), box.data());
                 },
                 .text => |te| switch (te.action) {
                     .value => |v| if (mode == .browse and v.txt.len > 0 and v.txt[0] > ' ') {

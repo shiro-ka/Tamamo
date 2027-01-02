@@ -424,6 +424,10 @@ pub fn glide(id: dvui.Id, name: []const u8, target: f32, seconds: f32) f32 {
     return v;
 }
 
+pub fn warm(id: dvui.Id, on: bool) f32 {
+    return easeOut(glide(id, "lit", if (on) 1 else 0, 0.18));
+}
+
 test "the picked shape stays inside its own square" {
     var buf: [21]Spot = undefined;
     for (pickedShape(0, &buf)) |p| try std.testing.expect(@abs(p[0]) + @abs(p[1]) <= 25.46);

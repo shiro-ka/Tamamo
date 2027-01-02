@@ -62,15 +62,15 @@ fn crumb(src: std.lang.SourceLocation, idx: usize, name: []const u8, which: Glyp
     bw.init(src, .{ .draw_focus = false }, (dvui.Options{ .id_extra = idx, .background = false, .margin = .{}, .padding = .{ .w = 5 }, .min_size_content = .{ .w = hive + 5 + text, .h = 34 }, .max_size_content = .width(hive + 5 + text), .gravity_y = 0.5, .label = .{ .text = name } }).override(opts));
     defer bw.deinit();
     bw.processEvents();
-    const lit = look.aimed(&bw);
+    const lit = look.warm(bw.data().id, look.aimed(&bw));
     var inner = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer inner.deinit();
     {
         var spot = dvui.box(@src(), .{}, .{ .min_size_content = .all(hive), .gravity_y = 0.5 });
         defer spot.deinit();
-        cell(.middle(spot.data().contentRectScale()), which, now, if (lit and !now) 1 else 0);
+        cell(.middle(spot.data().contentRectScale()), which, now, if (now) 0 else lit);
     }
-    dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{ .x = 5 }, .expand = .horizontal, .gravity_y = 0.5, .font = look.font(15), .color_text = .{ .color = if (now or lit) look.ink else look.dim } });
+    dvui.labelNoFmt(@src(), name, .{}, .{ .padding = .{ .x = 5 }, .expand = .horizontal, .gravity_y = 0.5, .font = look.font(15), .color_text = .{ .color = if (now) look.ink else look.dim.lerp(look.ink, lit) } });
     return bw.clicked();
 }
 
@@ -139,8 +139,7 @@ fn folded(list: []const Crumb) ?usize {
     bw.init(@src(), .{ .draw_focus = false }, .{ .background = false, .margin = .{}, .padding = .{}, .min_size_content = .all(hive), .gravity_y = 0.5, .label = .{ .text = "たたんだフォルダー" } });
     bw.processEvents();
     const rs = bw.data().contentRectScale();
-    const lit = look.aimed(&bw) or folded_open;
-    cell(.middle(rs), null, false, if (lit) 1 else 0);
+    cell(.middle(rs), null, false, look.warm(bw.data().id, look.aimed(&bw) or folded_open));
     if (bw.clicked()) folded_open = !folded_open;
     bw.deinit();
 
@@ -202,8 +201,8 @@ pub fn place(src: std.lang.SourceLocation, idx: usize, name: []const u8, which: 
     defer bw.deinit();
     bw.processEvents();
     const rs = bw.data().borderRectScale();
-    const lit = look.aimed(&bw);
-    if (on or lit) look.Pen.middle(rs).fill(&wide(rs.r.w / rs.s / 2, 16.5, 9), if (on) look.plate else white(0.07));
+    const lit = look.warm(bw.data().id, look.aimed(&bw));
+    if (on or lit > 0) look.Pen.middle(rs).fill(&wide(rs.r.w / rs.s / 2, 16.5, 9), if (on) look.plate else white(0.07 * lit));
     var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer line.deinit();
     glyph(@src(), which, 19, if (on) look.plate_ink else look.dim, .{ .margin = .{ .w = 11 } });
@@ -234,18 +233,20 @@ pub fn views(grid: bool) ?bool {
         bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = i, .background = false, .margin = .{}, .padding = .{}, .min_size_content = .{ .w = 46, .h = 30 }, .label = .{ .text = name } });
         defer bw.deinit();
         bw.processEvents();
-        glyph(@src(), g, 18, if (v == grid) look.plate_ink else if (look.aimed(&bw)) look.ink else look.dim, .{ .gravity_x = 0.5 });
+        const lit = look.warm(bw.data().id, look.aimed(&bw));
+        glyph(@src(), g, 18, if (v == grid) look.plate_ink else look.dim.lerp(look.ink, lit), .{ .gravity_x = 0.5 });
         if (bw.clicked() and v != grid) chosen = v;
     }
     return chosen;
 }
 
 pub fn shadow(wd: *dvui.WidgetData, on: bool, hovered: bool) void {
-    if (!on and !hovered) return;
+    const lit = look.warm(wd.id, hovered);
+    if (!on and lit == 0) return;
     const rs = wd.borderRectScale();
     const w = rs.r.w / rs.s / 2;
     const h = rs.r.h / rs.s / 2;
-    look.Pen.middle(rs).fill(&wide(w, h, h * 0.577), white(if (on) 0.17 else 0.05));
+    look.Pen.middle(rs).fill(&wide(w, h, h * 0.577), white(if (on) 0.17 else 0.05 * lit));
 }
 
 const column = [_]usize{ 2, 3, 2, 3, 2, 3, 2 };

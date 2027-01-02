@@ -67,8 +67,7 @@ fn control(which: look.Control, name: []const u8, idx: usize) bool {
     bw.init(@src(), .{ .draw_focus = false }, .{ .id_extra = idx, .background = false, .margin = .{ .w = 4 }, .padding = .{}, .min_size_content = .{ .w = 28, .h = 28 }, .gravity_y = 0.5, .label = .{ .text = name } });
     defer bw.deinit();
     bw.processEvents();
-    const lit = look.glide(bw.data().id, "lit", if (look.aimed(&bw)) 1 else 0, 0.18);
-    look.control(.middle(bw.data().contentRectScale()), which, look.easeOut(lit));
+    look.control(.middle(bw.data().contentRectScale()), which, look.warm(bw.data().id, look.aimed(&bw)));
     return bw.clicked();
 }
 
