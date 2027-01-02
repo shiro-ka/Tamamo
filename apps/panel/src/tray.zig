@@ -102,6 +102,8 @@ pub const Item = struct {
     service: Text(96) = .{},
     path: Text(128) = .{},
     title: Text(128) = .{},
+    tip: Text(128) = .{},
+    id: Text(128) = .{},
     icon_name: Text(128) = .{},
     theme_path: Text(256) = .{},
     menu: Text(128) = .{},
@@ -112,6 +114,11 @@ pub const Item = struct {
     height: u32 = 0,
 
     pub fn key(self: *const Item) []const u8 {
+        return self.service.get();
+    }
+
+    pub fn name(self: *const Item) []const u8 {
+        for ([_][]const u8{ self.title.get(), self.tip.get(), self.id.get() }) |n| if (n.len > 0) return n;
         return self.service.get();
     }
 
@@ -405,6 +412,7 @@ pub const Tray = struct {
                     _ = self.sd.read_basic(r, sig[0], @ptrCast(&v));
                     const val = std.mem.span(v.?);
                     if (std.mem.eql(u8, k, "Title")) it.title.set(val);
+                    if (std.mem.eql(u8, k, "Id")) it.id.set(val);
                     if (std.mem.eql(u8, k, "IconName")) it.icon_name.set(val);
                     if (std.mem.eql(u8, k, "IconThemePath")) it.theme_path.set(val);
                     if (std.mem.eql(u8, k, "Status")) it.passive = std.mem.eql(u8, val, "Passive");
@@ -415,6 +423,14 @@ pub const Tray = struct {
                     if (std.mem.eql(u8, k, "ItemIsMenu")) it.item_is_menu = b != 0;
                 } else if (std.mem.eql(u8, sig, "a(iiay)") and std.mem.eql(u8, k, "IconPixmap")) {
                     self.readPixmap(r, it);
+                } else if (std.mem.eql(u8, sig, "(sa(iiay)ss)") and std.mem.eql(u8, k, "ToolTip")) {
+                    if (self.sd.enter(r, 'r', "sa(iiay)ss") > 0) {
+                        var tip: ?[*:0]const u8 = null;
+                        _ = self.sd.skip(r, "sa(iiay)");
+                        if (self.sd.read_basic(r, 's', @ptrCast(&tip)) > 0) it.tip.set(std.mem.span(tip.?));
+                        _ = self.sd.skip(r, "s");
+                        _ = self.sd.exit(r);
+                    }
                 } else {
                     _ = self.sd.skip(r, contents);
                 }

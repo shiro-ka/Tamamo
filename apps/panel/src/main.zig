@@ -1055,7 +1055,7 @@ fn trayPart(b: *Bar, bi: usize, at: dvui.Rect) bool {
         if (r.hovered) {
             var key_buf: [128]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buf, "tray:{s}", .{it.key()}) catch "tray";
-            const label = if (it.title.len > 0) it.title.get() else it.service.get();
+            const label = it.name();
             if (hover(b, bi, key, r, label, null)) hovered_any = true;
         }
     }
@@ -1085,7 +1085,7 @@ fn trayCell(it: *tray_mod.Item, i: usize, at: dvui.Rect, bi: usize, pos: ?f32) B
     bw.processEvents();
     opened(&bw, if (tray_menu) |m| m.bar == bi and m.item.eql(&it.address()) else false);
     if (trayIcon(it)) |ic| picked(ic, @min(@as(f32, @floatFromInt(set.tray_icon_size)), @min(at.w, at.h) - 2)) else {
-        dvui.labelNoFmt(@src(), firstChar(it.title.get()), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .color_text = .{ .color = hud.ink } });
+        dvui.labelNoFmt(@src(), firstChar(it.name()), .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .padding = .{}, .color_text = .{ .color = hud.ink } });
     }
     const y = pos orelse alongRect(bw.data().borderRectScale().r);
     const r: ButtonResult = .{ .click = bw.clicked(), .right = right, .hovered = bw.hovered(), .y = y, .id = bw.data().id };
